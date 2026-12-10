@@ -52,11 +52,14 @@ integration("PostgresExecutionStore integration", () => {
   });
 
   it("enforces tenant isolation in PostgreSQL for a non-superuser application role", async () => {
-    await store.saveRun(run, event(1, "run.created", "tenant-isolation-event"));
+    const isolatedRunId = `tenant-isolation-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    await store.saveRun(isolatedRun, { id: "tenant-isolation-event", runId: isolatedRunId, sequence: 1, type: "run.created", occurredAt: new Date().toISOString() });
     const otherTenantStore = new PostgresExecutionStore(appPool, "tenant-b");
-    expect(await otherTenantStore.getRun(runId)).toBeNull();
-    expect(await otherTenantStore.listRecoverableRuns()).not.toContainEqual(expect.objectContaining({ id: runId }));
-    await expect(otherTenantStore.beginCapability(`${runId}:foreign`, runId, "foreign", "hash", 1)).rejects.toThrow();
+    expect(await otherTenantStore.getRun(isolatedRunId)).toBeNull();
+    expect(await otherTenantStore.listRecoverableRuns()).not.toContainEqual(expect.objectContaining({ id: isolatedRunId }));
+    await expect(otherTenantStore.beginCapability(`${isolatedRunId}:foreign`, isolatedRunId, "foreign", "hash", 1)).rejects.toThrow();
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
   it("serializes concurrent writes and rejects stale event sequence numbers", async () => {
