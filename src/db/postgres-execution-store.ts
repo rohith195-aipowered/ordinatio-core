@@ -8,20 +8,39 @@ interface SqlClient {
 }
 interface SqlPool { connect(): Promise<SqlClient>; }
 
-/** PostgreSQL adapter compatible with pg.Pool; the caller owns the pool lifecycle. */
+/**
+ * PostgreSQL adapter compatible with pg.Pool.
+ * A per-run row lock serializes snapshot/event writes and allocates event sequence numbers safely.
+ */
 export class PostgresExecutionStore implements ExecutionStore {
   constructor(private readonly pool: SqlPool) {}
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
+    if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      // Create the lock row once. Concurrent first writers converge on the same row.
       await client.query(
         `INSERT INTO ordinatio_runs (id, status, objective_id, snapshot, created_at, updated_at)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6)
-         ON CONFLICT (id) DO UPDATE SET
-           status = EXCLUDED.status, snapshot = EXCLUDED.snapshot, updated_at = EXCLUDED.updated_at`,
+         ON CONFLICT (id) DO NOTHING`,
         [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt],
+      );
+      await client.query("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
+      const sequenceResult = await client.query<{ last_sequence: string }>(
+        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1",
+        [run.id],
+      );
+      const expected = Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1;
+      if (event.sequence !== expected) {
+        throw new Error(`Invalid event sequence for run ${run.id}; expected ${expected}, received ${event.sequence}.`);
+      }
+      await client.query(
+        `UPDATE ordinatio_runs
+         SET status = $2, objective_id = $3, snapshot = $4::jsonb, updated_at = $5
+         WHERE id = $1`,
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt],
       );
       await client.query(
         `INSERT INTO ordinatio_execution_events
@@ -30,6 +49,15 @@ export class PostgresExecutionStore implements ExecutionStore {
         [event.id, event.runId, event.sequence, event.type, event.occurredAt,
           event.stepId ?? null, JSON.stringify(event.payload ?? {})],
       );
+      if (event.type === "run.approved" || event.type === "run.rejected") {
+        await client.query(
+          `INSERT INTO ordinatio_approval_decisions (run_id, decision, decided_at, payload)
+           VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT (run_id) DO NOTHING`,
+          [run.id, event.type === "run.approved" ? "approved" : "rejected",
+            event.occurredAt, JSON.stringify(event.payload ?? {})],
+        );
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
