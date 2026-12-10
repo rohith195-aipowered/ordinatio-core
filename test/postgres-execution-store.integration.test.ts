@@ -23,9 +23,11 @@ integration("PostgresExecutionStore integration", () => {
     const migration1 = await readFile("src/db/migrations/001_execution_store.sql", "utf8");
     const migration2 = await readFile("src/db/migrations/002_approval_decisions.sql", "utf8");
     const migration3 = await readFile("src/db/migrations/003_worker_leases.sql", "utf8");
+    const migration4 = await readFile("src/db/migrations/004_capability_receipts.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
+    await pool.query(migration4);
   });
 
   afterAll(async () => {
@@ -56,6 +58,19 @@ integration("PostgresExecutionStore integration", () => {
     expect(await store.renewLease(lease, 60000)).not.toBeNull();
     expect(await store.releaseLease(lease)).toBe(true);
     expect(await store.renewLease(lease, 60000)).toBeNull();
+  });
+
+  it("persists capability receipts and enforces payload integrity", async () => {
+    const key = `${runId}:integration-step`;
+    const first = await store.beginCapability(key, runId, "integration-step", "hash-a", 1);
+    expect(first.created).toBe(true);
+    const duplicate = await store.beginCapability(key, runId, "integration-step", "hash-a", 1);
+    expect(duplicate.created).toBe(false);
+    expect(duplicate.receipt.status).toBe("started");
+    await expect(store.beginCapability(key, runId, "integration-step", "hash-b", 1)).rejects.toThrow(/integrity mismatch/i);
+    const result = { output: { externalId: "receipt-1" }, summary: "Persisted" };
+    await store.completeCapability(key, 1, result);
+    expect(await store.getCapabilityReceipt(key)).toMatchObject({ status: "completed", result });
   });
 
   it("persists approval decisions in the dedicated decision table", async () => {
