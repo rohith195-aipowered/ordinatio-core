@@ -1,0 +1,96 @@
+import { describe, expect, it, vi } from "vitest";
+import { Orchestrator } from "../src/core/orchestrator.js";
+import { validatePlan } from "../src/core/plan-validator.js";
+import type { ExecutionPlan, Objective, Planner } from "../src/core/types.js";
+
+const objective: Objective = {
+  id: "objective-1",
+  description: "Complete a task",
+  successCriteria: ["Task completed"],
+  requestedBy: "test",
+};
+
+const basePlan: ExecutionPlan = {
+  objectiveId: objective.id,
+  rationale: "Deterministic test plan.",
+  steps: [{
+    id: "step-1", description: "Do the task", capability: "task.run",
+    input: {}, dependsOn: [], risk: "low", requiresApproval: false,
+  }],
+};
+
+function makeOrchestrator(overrides: Partial<ConstructorParameters<typeof Orchestrator>[0]> = {}) {
+  const planner: Planner = { async createPlan() { return basePlan; } };
+  return new Orchestrator({
+    planner,
+    evaluator: {
+      async evaluate() {
+        return { passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Done." };
+      },
+    },
+    capabilities: [{
+      id: "task.run", description: "Runs task",
+      async execute() { return { output: { done: true }, summary: "Done" }; },
+    }],
+    approvalGate: { async requestApproval() { return true; } },
+    createId: () => "run-1",
+    ...overrides,
+  });
+}
+
+describe("Orchestrator", () => {
+  it("executes a valid plan and evaluates the outcome", async () => {
+    const result = await makeOrchestrator().run(objective);
+    expect(result.status).toBe("succeeded");
+    expect(result.steps[0]?.status).toBe("succeeded");
+    expect(result.evaluation?.passed).toBe(true);
+  });
+
+  it("requests approval for high-risk steps and stops when rejected", async () => {
+    const highRiskPlan: ExecutionPlan = {
+      ...basePlan, steps: [{ ...basePlan.steps[0]!, risk: "high" }],
+    };
+    const requestApproval = vi.fn(async () => false);
+    const execute = vi.fn(async () => ({ output: {}, summary: "should not run" }));
+    const result = await makeOrchestrator({
+      planner: { async createPlan() { return highRiskPlan; } },
+      approvalGate: { requestApproval },
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+    }).run(objective);
+    expect(requestApproval).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.status).toBe("rejected");
+  });
+
+  it("runs dependencies before dependents even when plan order is reversed", async () => {
+    const order: string[] = [];
+    const dependentFirst: ExecutionPlan = {
+      objectiveId: objective.id,
+      rationale: "Input order is not execution order.",
+      steps: [
+        { ...basePlan.steps[0]!, id: "second", dependsOn: ["first"] },
+        { ...basePlan.steps[0]!, id: "first", capability: "first.run", dependsOn: [] },
+      ],
+    };
+    const result = await makeOrchestrator({
+      planner: { async createPlan() { return dependentFirst; } },
+      capabilities: [
+        { id: "task.run", description: "Second", async execute() { order.push("second"); return { output: {}, summary: "second" }; } },
+        { id: "first.run", description: "First", async execute() { order.push("first"); return { output: {}, summary: "first" }; } },
+      ],
+    }).run(objective);
+    expect(order).toEqual(["first", "second"]);
+    expect(result.status).toBe("succeeded");
+  });
+
+  it("rejects dependency cycles before execution", () => {
+    const cyclic: ExecutionPlan = {
+      ...basePlan,
+      steps: [
+        { ...basePlan.steps[0]!, id: "a", dependsOn: ["b"] },
+        { ...basePlan.steps[0]!, id: "b", dependsOn: ["a"] },
+      ],
+    };
+    expect(() => validatePlan(cyclic)).toThrow(/cycle/i);
+  });
+});
