@@ -32,7 +32,7 @@ export class MemoryExecutionStore implements ExecutionStore {
     if (!Number.isFinite(leaseMs) || leaseMs <= 0) throw new Error("A positive lease duration is required.");
     const current = this.leases.get(lease.runId);
     if (!current || current.token !== lease.token || Date.parse(current.expiresAt) <= Date.now()) return null;
-    const renewed = { ...current, expiresAt: new Date(Date.now() + leaseMs).toISOString() };
+    const renewed = { ...current, expiresAt: new Date(Math.max(Date.now() + leaseMs, Date.parse(current.expiresAt) + 1)).toISOString() };
     this.leases.set(lease.runId, renewed);
     return structuredClone(renewed);
   }
@@ -55,7 +55,7 @@ export class MemoryExecutionStore implements ExecutionStore {
   }
   async listRecoverableRuns(): Promise<RunRecord[]> {
     return [...this.runs.values()]
-      .filter((run) => run.status === "interrupted")
+      .filter((run) => run.status === "running" || run.status === "awaiting_approval" || run.status === "interrupted")
       .map((run) => structuredClone(run));
   }
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
