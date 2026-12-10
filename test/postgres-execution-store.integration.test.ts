@@ -9,7 +9,7 @@ const integration = describe.skipIf(!connectionString);
 
 integration("PostgresExecutionStore integration", () => {
   const pool = new Pool({ connectionString });
-  const store = new PostgresExecutionStore(pool);
+  const store = new PostgresExecutionStore(pool, "tenant-a");
   const runId = `pg-integration-${crypto.randomUUID()}`;
   const run: RunRecord = {
     id: runId,
@@ -24,10 +24,12 @@ integration("PostgresExecutionStore integration", () => {
     const migration2 = await readFile("src/db/migrations/002_approval_decisions.sql", "utf8");
     const migration3 = await readFile("src/db/migrations/003_worker_leases.sql", "utf8");
     const migration4 = await readFile("src/db/migrations/004_capability_receipts.sql", "utf8");
+    const migration5 = await readFile("src/db/migrations/005_tenant_row_level_security.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
     await pool.query(migration4);
+    await pool.query(migration5);
   });
 
   afterAll(async () => {
