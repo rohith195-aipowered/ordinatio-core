@@ -6,7 +6,7 @@ import type { RunRecord } from "../src/core/types.js";
 function makeRun(id: string): RunRecord {
   const step = { id: "step-1", description: "Pending work", capability: "task.run", input: {}, dependsOn: [], risk: "low" as const, requiresApproval: false };
   return {
-    id, objective: { id: `obj-${id}`, description: "Test worker claim", successCriteria: ["Claim safely"], requestedBy: "test" },
+    id, objective: { id: `obj-${id}`, description: "Test worker claim", successCriteria: ["Claim safely"], tenantId: "tenant-a", requestedBy: "test" },
     plan: { objectiveId: `obj-${id}`, rationale: "worker test", steps: [step] },
     status: "interrupted", steps: [{ step, status: "pending" }],
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
