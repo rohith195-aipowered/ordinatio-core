@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { validatePlan } from "../src/core/plan-validator.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { DenyByDefaultPolicyEngine, StaticPolicyEngine } from "../src/core/policy.js";
 import type { ExecutionPlan, Objective, Planner } from "../src/core/types.js";
 
 const objective: Objective = {
@@ -34,6 +35,10 @@ function makeOrchestrator(overrides: Partial<ConstructorParameters<typeof Orches
       async execute() { return { output: { done: true }, summary: "Done" }; },
     }],
     approvalGate: { async requestApproval() { return true; } },
+    policyEngine: new StaticPolicyEngine([
+      { id: "test-grant", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
+      { id: "first-grant", principal: "test", capability: "first.run", permissions: [], maxRisk: "high" },
+    ]),
     createId: () => "run-1",
     ...overrides,
   });
@@ -82,6 +87,44 @@ describe("Orchestrator", () => {
     }).run(objective);
     expect(order).toEqual(["first", "second"]);
     expect(result.status).toBe("succeeded");
+  });
+
+
+  it("denies capabilities when no explicit policy grant exists", async () => {
+    const execute = vi.fn(async () => ({ output: {}, summary: "must not run" }));
+    const result = await makeOrchestrator({
+      policyEngine: new DenyByDefaultPolicyEngine(),
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+    }).run(objective);
+    expect(result.status).toBe("rejected");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("denies a grant that does not contain every required permission", async () => {
+    const execute = vi.fn(async () => ({ output: {}, summary: "must not run" }));
+    const result = await makeOrchestrator({
+      capabilities: [{ id: "task.run", description: "Runs task", requiredPermissions: ["billing.write"], execute }],
+      policyEngine: new StaticPolicyEngine([
+        { id: "read-only", principal: "test", capability: "task.run", permissions: ["billing.read"], maxRisk: "high" },
+      ]),
+    }).run(objective);
+    expect(result.status).toBe("rejected");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("derives approval from policy and trusted capability risk, not the planner flag", async () => {
+    const requestApproval = vi.fn(async () => false);
+    const execute = vi.fn(async () => ({ output: {}, summary: "must not run" }));
+    const result = await makeOrchestrator({
+      capabilities: [{ id: "task.run", description: "Runs task", risk: "high", execute }],
+      policyEngine: new StaticPolicyEngine([
+        { id: "high-risk-grant", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
+      ]),
+      approvalGate: { requestApproval },
+    }).run(objective);
+    expect(requestApproval).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.status).toBe("rejected");
   });
 
   it("rejects dependency cycles before execution", () => {
