@@ -1,8 +1,9 @@
 import { MissingCapabilityError } from "./errors.js";
+import type { ExecutionStore } from "./execution-store.js";
 import { validatePlan } from "./plan-validator.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
-  ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
+  ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
 } from "./types.js";
 
 export interface OrchestratorDependencies {
@@ -10,14 +11,12 @@ export interface OrchestratorDependencies {
   evaluator: Evaluator;
   capabilities: Capability[];
   approvalGate: ApprovalGate;
+  store?: ExecutionStore;
   now?: () => Date;
   createId?: () => string;
 }
 
-/**
- * Provider-agnostic runtime: objective -> plan -> approval -> capabilities -> evaluation.
- * It executes ready steps in dependency order and never invokes an unapproved gated step.
- */
+/** Objective -> plan -> approval -> capabilities -> evaluation, with optional durable journaling. */
 export class Orchestrator {
   private readonly capabilities: Map<string, Capability>;
   private readonly now: () => Date;
@@ -43,19 +42,23 @@ export class Orchestrator {
       id: this.createId(), objective, plan, status: "planned", steps: records,
       createdAt: timestamp, updatedAt: timestamp,
     };
+    await this.record(run, "run.created", { stepCount: records.length });
 
     const gatedSteps = plan.steps.filter((step) => step.requiresApproval || step.risk === "high");
     if (gatedSteps.length > 0) {
       run.status = "awaiting_approval";
-      run.updatedAt = this.now().toISOString();
-      if (!(await this.dependencies.approvalGate.requestApproval(run, gatedSteps))) {
+      await this.record(run, "run.awaiting_approval", { stepIds: gatedSteps.map((step) => step.id) });
+      const approved = await this.dependencies.approvalGate.requestApproval(run, gatedSteps);
+      if (!approved) {
         run.status = "rejected";
-        run.updatedAt = this.now().toISOString();
+        await this.record(run, "run.rejected");
         return run;
       }
+      await this.record(run, "run.approved");
     }
 
     run.status = "running";
+    await this.record(run, "run.started");
     const completed = new Map<string, CapabilityResult>();
     const recordsById = new Map(records.map((record) => [record.step.id, record]));
 
@@ -68,54 +71,84 @@ export class Orchestrator {
         const blocked = remaining.filter((record) =>
           record.step.dependsOn.some((id) => {
             const status = recordsById.get(id)?.status;
-            return status === "failed" || status === "skipped";
+            return status === "failed" || status === "skipped" || status === "interrupted";
           }),
         );
 
-        for (const record of blocked) record.status = "skipped";
+        for (const record of blocked) {
+          record.status = "skipped";
+          await this.record(run, "step.skipped", { reason: "A dependency did not succeed." }, record.step.id);
+        }
         remaining = remaining.filter((record) => !blocked.includes(record));
         if (remaining.length === 0) break;
-        if (ready.length === 0) {
-          throw new Error("Execution stalled: no pending step is ready to run.");
-        }
+        if (ready.length === 0) throw new Error("Execution stalled: no pending step is ready to run.");
 
-        // Stable, sequential execution keeps behavior predictable in the first runtime slice.
         const record = ready[0]!;
         const capability = this.capabilities.get(record.step.capability);
         if (!capability) throw new MissingCapabilityError(record.step.capability);
 
         record.status = "running";
+        await this.record(run, "step.started", { capability: record.step.capability }, record.step.id);
         const context: ExecutionContext = { objective, plan, completedSteps: completed };
         const result = await capability.execute(record.step.input, context);
         completed.set(record.step.id, result);
         record.result = result;
         record.status = "succeeded";
+        await this.record(run, "step.succeeded", { summary: result.summary }, record.step.id);
         remaining = remaining.filter((item) => item !== record);
       }
 
       const evaluation = await this.dependencies.evaluator.evaluate(objective, plan, completed);
       run.evaluation = evaluation;
       run.status = evaluation.passed ? "succeeded" : "failed";
+      await this.record(run, evaluation.passed ? "run.succeeded" : "run.failed", {
+        explanation: evaluation.explanation,
+        satisfiedCriteria: evaluation.satisfiedCriteria,
+        unmetCriteria: evaluation.unmetCriteria,
+      });
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       const active = records.find((record) => record.status === "running");
       if (active) {
         active.status = "failed";
-        active.error = error instanceof Error ? error.message : String(error);
+        active.error = message;
+        await this.record(run, "step.failed", { error: message }, active.step.id);
       } else {
         const firstPending = records.find((record) => record.status === "pending");
         if (firstPending) {
           firstPending.status = "failed";
-          firstPending.error = error instanceof Error ? error.message : String(error);
+          firstPending.error = message;
+          await this.record(run, "step.failed", { error: message }, firstPending.step.id);
         }
       }
       for (const record of records) {
-        if (record.status === "pending") record.status = "skipped";
+        if (record.status === "pending") {
+          record.status = "skipped";
+          await this.record(run, "step.skipped", { reason: "Execution stopped after a failure." }, record.step.id);
+        }
       }
       run.status = "failed";
+      await this.record(run, "run.failed", { error: message });
     }
-
-    run.updatedAt = this.now().toISOString();
     return run;
+  }
+
+  private async record(
+    run: RunRecord,
+    type: ExecutionEventType,
+    payload?: Record<string, unknown>,
+    stepId?: string,
+  ): Promise<void> {
+    run.updatedAt = this.now().toISOString();
+    if (!this.dependencies.store) return;
+    const history = await this.dependencies.store.listEvents(run.id);
+    const event: ExecutionEvent = {
+      id: this.createId(), runId: run.id, sequence: history.length + 1,
+      type, occurredAt: run.updatedAt,
+      ...(stepId ? { stepId } : {}),
+      ...(payload ? { payload } : {}),
+    };
+    await this.dependencies.store.saveRun(run, event);
   }
 
   private assertObjective(objective: Objective): void {
