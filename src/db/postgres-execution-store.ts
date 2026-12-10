@@ -1,5 +1,6 @@
 import type { ExecutionStore } from "../core/execution-store.js";
 import type { ExecutionEvent, RunRecord } from "../core/types.js";
+import type { WorkerLease } from "../core/execution-store.js";
 
 interface QueryResult<Row> { rows: Row[]; }
 interface SqlClient {
@@ -65,6 +66,41 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally {
       client.release();
     }
+  }
+
+  async acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null> {
+    if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("workerId and a positive integer lease duration are required.");
+    const token = crypto.randomUUID();
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
+        "INSERT INTO ordinatio_worker_leases (run_id, worker_id, lease_token, expires_at) VALUES ($1, $2, $3, NOW() + ($4 * INTERVAL '1 millisecond')) ON CONFLICT (run_id) DO UPDATE SET worker_id = EXCLUDED.worker_id, lease_token = EXCLUDED.lease_token, expires_at = EXCLUDED.expires_at WHERE ordinatio_worker_leases.expires_at <= NOW() RETURNING run_id, worker_id, lease_token, expires_at",
+        [runId, workerId, token, leaseMs],
+      );
+      const row = result.rows[0];
+      return row ? { runId: row.run_id, workerId: row.worker_id, token: row.lease_token, expiresAt: row.expires_at.toISOString() } : null;
+    } finally { client.release(); }
+  }
+
+  async renewLease(lease: WorkerLease, leaseMs: number): Promise<WorkerLease | null> {
+    if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("A positive integer lease duration is required.");
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
+        "UPDATE ordinatio_worker_leases SET expires_at = NOW() + ($3 * INTERVAL '1 millisecond') WHERE run_id = $1 AND lease_token = $2 AND expires_at > NOW() RETURNING run_id, worker_id, lease_token, expires_at",
+        [lease.runId, lease.token, leaseMs],
+      );
+      const row = result.rows[0];
+      return row ? { runId: row.run_id, workerId: row.worker_id, token: row.lease_token, expiresAt: row.expires_at.toISOString() } : null;
+    } finally { client.release(); }
+  }
+
+  async releaseLease(lease: WorkerLease): Promise<boolean> {
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query("DELETE FROM ordinatio_worker_leases WHERE run_id = $1 AND lease_token = $2 RETURNING run_id", [lease.runId, lease.token]);
+      return result.rows.length === 1;
+    } finally { client.release(); }
   }
 
   async getRun(runId: string): Promise<RunRecord | null> {
