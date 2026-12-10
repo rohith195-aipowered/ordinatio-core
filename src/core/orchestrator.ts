@@ -150,10 +150,12 @@ export class Orchestrator {
           await this.record(run, "step.failed", { error: message }, firstPending.step.id);
         }
       }
-      for (const record of records) {
-        if (record.status === "pending") {
-          record.status = "skipped";
-          await this.record(run, "step.skipped", { reason: "Execution stopped after a failure." }, record.step.id);
+      if (!active) {
+        for (const record of records) {
+          if (record.status === "pending") {
+            record.status = "skipped";
+            await this.record(run, "step.skipped", { reason: "Execution stopped after a definite failure." }, record.step.id);
+          }
         }
       }
       run.status = active ? "interrupted" : "failed";
