@@ -31,7 +31,9 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration3);
     await pool.query(migration4);
     await pool.query(migration5);
-    await pool.query("DO $ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app') THEN CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'; END IF; END $");
+    const role = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
+    if (role.rows.length === 0) await pool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
+    else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ordinatio_app");
     const appUrl = new URL(connectionString!);
@@ -43,7 +45,7 @@ integration("PostgresExecutionStore integration", () => {
 
   afterAll(async () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [runId]);
-    await appPool.end();
+    if (appPool) await appPool.end();
     await pool.end();
   });
 
