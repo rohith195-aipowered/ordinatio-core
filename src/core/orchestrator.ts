@@ -2,6 +2,8 @@ import { MissingCapabilityError } from "./errors.js";
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { validatePlan } from "./plan-validator.js";
 import { hashCapabilityPayload } from "./idempotency.js";
+import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js";
+import type { PolicyEngine } from "./policy.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
@@ -12,6 +14,7 @@ export interface OrchestratorDependencies {
   evaluator: Evaluator;
   capabilities: Capability[];
   approvalGate: ApprovalGate;
+  policyEngine?: PolicyEngine;
   store?: ExecutionStore;
   now?: () => Date;
   createId?: () => string;
@@ -45,7 +48,23 @@ export class Orchestrator {
     };
     await this.record(run, "run.created", { stepCount: records.length });
 
-    const gatedSteps = plan.steps.filter((step) => step.requiresApproval || step.risk === "high");
+    const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
+    const policyDecisions = new Map<string, { requiresApproval: boolean }>();
+    for (const step of plan.steps) {
+      const capability = this.capabilities.get(step.capability);
+      if (!capability) throw new MissingCapabilityError(step.capability);
+      const decision = await policyEngine.evaluate(capabilityPolicyRequest(objective.requestedBy, capability));
+      await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
+        policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval,
+      }, step.id);
+      if (decision.effect === "deny") {
+        run.status = "rejected";
+        await this.record(run, "run.rejected", { policyDenied: true, stepId: step.id, policyId: decision.policyId });
+        return run;
+      }
+      policyDecisions.set(step.id, { requiresApproval: decision.requiresApproval });
+    }
+    const gatedSteps = plan.steps.filter((step) => policyDecisions.get(step.id)?.requiresApproval);
     if (gatedSteps.length > 0) {
       run.status = "awaiting_approval";
       await this.record(run, "run.awaiting_approval", { stepIds: gatedSteps.map((step) => step.id) });
@@ -184,7 +203,16 @@ export class Orchestrator {
     }
 
     const events = await store.listEvents(runId);
-    const gated = run.plan.steps.some((step) => step.requiresApproval || step.risk === "high");
+    const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
+    const policyDecisions = new Map<string, { requiresApproval: boolean }>();
+    for (const step of run.plan.steps) {
+      const capability = this.capabilities.get(step.capability);
+      if (!capability) throw new MissingCapabilityError(step.capability);
+      const decision = await policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, capability));
+      if (decision.effect === "deny") throw new Error(`Policy denied resumed capability ${step.capability}: ${decision.reason}`);
+      policyDecisions.set(step.id, { requiresApproval: decision.requiresApproval });
+    }
+    const gated = [...policyDecisions.values()].some((decision) => decision.requiresApproval);
     if (gated && !events.some((event) => event.type === "run.approved")) {
       throw new Error("The original approval decision is missing; resumption is blocked.");
     }
