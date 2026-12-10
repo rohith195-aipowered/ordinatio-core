@@ -1,0 +1,81 @@
+import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore, WorkerLease } from "./execution-store.js";
+import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
+
+/**
+ * Tenant boundary for application code. Pass this scoped store to orchestrators,
+ * workers, recovery, and control-plane operations; never expose the backing store.
+ */
+export class TenantExecutionStore implements ExecutionStore {
+  constructor(
+    readonly tenantId: string,
+    private readonly backing: ExecutionStore,
+  ) {
+    if (!tenantId.trim()) throw new Error("tenantId is required.");
+  }
+
+  private assertRun(run: RunRecord): void {
+    if (run.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run belongs to another tenant.");
+  }
+
+  async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
+    this.assertRun(run);
+    const existing = await this.backing.getRun(run.id);
+    if (existing && existing.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run ID is owned by another tenant.");
+    return this.backing.saveRun(run, event);
+  }
+  async getRun(runId: string): Promise<RunRecord | null> {
+    const run = await this.backing.getRun(runId);
+    if (run && run.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run belongs to another tenant.");
+    return run;
+  }
+  async listRecoverableRuns(): Promise<RunRecord[]> {
+    return (await this.backing.listRecoverableRuns()).filter((run) => run.objective.tenantId === this.tenantId);
+  }
+  async listEvents(runId: string): Promise<ExecutionEvent[]> {
+    await this.requireOwnedRun(runId);
+    return this.backing.listEvents(runId);
+  }
+  async beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult> {
+    await this.requireOwnedRun(runId);
+    return this.backing.beginCapability(key, runId, stepId, payloadHash, attempt);
+  }
+  async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
+    await this.requireOwnedReceipt(key, attempt);
+    return this.backing.completeCapability(key, attempt, result);
+  }
+  async markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt> {
+    await this.requireOwnedReceipt(key, attempt);
+    return this.backing.markCapabilityUncertain(key, attempt, error);
+  }
+  async getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null> {
+    const receipt = await this.backing.getCapabilityReceipt(key, attempt);
+    if (receipt && (await this.getRun(receipt.runId)) === null) throw new Error("Tenant boundary violation: capability receipt has no visible owning run.");
+    return receipt;
+  }
+  async acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null> {
+    await this.requireOwnedRun(runId);
+    return this.backing.acquireLease(runId, workerId, leaseMs);
+  }
+  async renewLease(lease: WorkerLease, leaseMs: number): Promise<WorkerLease | null> {
+    await this.requireOwnedRun(lease.runId);
+    return this.backing.renewLease(lease, leaseMs);
+  }
+  async releaseLease(lease: WorkerLease): Promise<boolean> {
+    await this.requireOwnedRun(lease.runId);
+    return this.backing.releaseLease(lease);
+  }
+  async isLeaseActive(lease: WorkerLease): Promise<boolean> {
+    await this.requireOwnedRun(lease.runId);
+    return this.backing.isLeaseActive(lease);
+  }
+  private async requireOwnedRun(runId: string): Promise<RunRecord> {
+    const run = await this.getRun(runId);
+    if (!run) throw new Error("Run not found in this tenant.");
+    return run;
+  }
+  private async requireOwnedReceipt(key: string, attempt: number): Promise<void> {
+    const receipt = await this.backing.getCapabilityReceipt(key, attempt);
+    if (!receipt) throw new Error("Capability receipt not found.");
+    await this.requireOwnedRun(receipt.runId);
+  }
+}
