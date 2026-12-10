@@ -13,7 +13,7 @@ integration("PostgresExecutionStore integration", () => {
   const runId = `pg-integration-${crypto.randomUUID()}`;
   const run: RunRecord = {
     id: runId,
-    objective: { id: `obj-${runId}`, description: "Exercise durable storage", successCriteria: ["Persist safely"], requestedBy: "integration-test" },
+    objective: { id: `obj-${runId}`, description: "Exercise durable storage", successCriteria: ["Persist safely"], tenantId: "tenant-a", requestedBy: "integration-test" },
     plan: { objectiveId: `obj-${runId}`, rationale: "Postgres integration", steps: [] },
     status: "running", steps: [],
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
