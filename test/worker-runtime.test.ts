@@ -8,7 +8,7 @@ function makeRun(id: string): RunRecord {
   return {
     id, objective: { id: `obj-${id}`, description: "Test worker claim", successCriteria: ["Claim safely"], requestedBy: "test" },
     plan: { objectiveId: `obj-${id}`, rationale: "worker test", steps: [step] },
-    status: "running", steps: [{ step, status: "pending" }],
+    status: "interrupted", steps: [{ step, status: "pending" }],
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   };
 }
@@ -17,7 +17,7 @@ describe("WorkerRuntime", () => {
   it("allows only one concurrent worker to claim a run", async () => {
     const store = new MemoryExecutionStore();
     const run = makeRun("run-exclusive");
-    await store.saveRun(run, { id: "event-1", runId: run.id, sequence: 1, type: "run.started", occurredAt: run.createdAt });
+    await store.saveRun(run, { id: "event-1", runId: run.id, sequence: 1, type: "run.interrupted", occurredAt: run.createdAt });
     const first = new WorkerRuntime({ store, workerId: "worker-a" });
     const second = new WorkerRuntime({ store, workerId: "worker-b" });
     const claims = await Promise.all([first.claimNext(), second.claimNext()]);
@@ -37,6 +37,19 @@ describe("WorkerRuntime", () => {
     expect(await worker.release(claim!.lease)).toBe(true);
     expect(await worker.heartbeat(claim!.lease)).toBeNull();
     expect(await worker.release(claim!.lease)).toBe(false);
+  });
+
+  it("hands a valid lease to the orchestrator for execution", async () => {
+    const store = new MemoryExecutionStore();
+    const run = makeRun("run-execute");
+    await store.saveRun(run, { id: "event-1", runId: run.id, sequence: 1, type: "run.interrupted", occurredAt: run.createdAt });
+    const worker = new WorkerRuntime({ store, workerId: "worker-a" });
+    const claim = await worker.claimNext();
+    expect(claim).not.toBeNull();
+    let receivedLease: unknown;
+    const fakeOrchestrator = { resume: async (_runId: string, lease: unknown) => { receivedLease = lease; return run; } };
+    await worker.executeClaim(claim!, fakeOrchestrator);
+    expect(receivedLease).toEqual(claim!.lease);
   });
 
   it("rejects attempts to operate on another worker's lease", async () => {
