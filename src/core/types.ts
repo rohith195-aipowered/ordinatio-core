@@ -3,6 +3,8 @@ export type RunStatus = "planned" | "awaiting_approval" | "running" | "succeeded
 export type StepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped" | "interrupted";
 
 export interface Objective {
+  /** Mandatory tenant boundary for every objective and derived execution. */
+  tenantId: string;
   id: string;
   description: string;
   successCriteria: string[];
