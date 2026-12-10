@@ -1,6 +1,7 @@
 import { MissingCapabilityError } from "./errors.js";
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { validatePlan } from "./plan-validator.js";
+import { hashCapabilityPayload } from "./idempotency.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
@@ -87,14 +88,36 @@ export class Orchestrator {
         const capability = this.capabilities.get(record.step.capability);
         if (!capability) throw new MissingCapabilityError(record.step.capability);
 
+        const key = `${run.id}:${record.step.id}`;
+        const attempt = record.attempt ?? 1;
+        if (this.dependencies.store) {
+          const begun = await this.dependencies.store.beginCapability(key, run.id, record.step.id, hashCapabilityPayload(record.step.input), attempt);
+          if (!begun.created) {
+            if (begun.receipt.status === "completed" && begun.receipt.result) {
+              record.result = begun.receipt.result;
+              record.status = "succeeded";
+              completed.set(record.step.id, begun.receipt.result);
+              await this.record(run, "step.succeeded", { summary: begun.receipt.result.summary, receiptReused: true }, record.step.id);
+              remaining = remaining.filter((item) => item !== record);
+              continue;
+            }
+            record.status = "interrupted";
+            record.error = `Capability receipt is ${begun.receipt.status}; operator reconciliation is required before another attempt.`;
+            run.status = "interrupted";
+            await this.record(run, "step.interrupted", { receiptStatus: begun.receipt.status, automaticRetry: false }, record.step.id);
+            await this.record(run, "run.interrupted", { automaticRetry: false });
+            return run;
+          }
+        }
         record.status = "running";
-        await this.record(run, "step.started", { capability: record.step.capability }, record.step.id);
-        const context: ExecutionContext = { objective, plan, completedSteps: completed, idempotencyKey: `${run.id}:${record.step.id}` };
+        await this.record(run, "step.started", { capability: record.step.capability, attempt }, record.step.id);
+        const context: ExecutionContext = { objective, plan, completedSteps: completed, idempotencyKey: key };
         const result = await capability.execute(record.step.input, context);
+        if (this.dependencies.store) await this.dependencies.store.completeCapability(key, attempt, result);
         completed.set(record.step.id, result);
         record.result = result;
         record.status = "succeeded";
-        await this.record(run, "step.succeeded", { summary: result.summary }, record.step.id);
+        await this.record(run, "step.succeeded", { summary: result.summary, attempt }, record.step.id);
         remaining = remaining.filter((item) => item !== record);
       }
 
@@ -110,9 +133,19 @@ export class Orchestrator {
       const message = error instanceof Error ? error.message : String(error);
       const active = records.find((record) => record.status === "running");
       if (active) {
-        active.status = "failed";
-        active.error = message;
-        await this.record(run, "step.failed", { error: message }, active.step.id);
+        const key = `${run.id}:${active.step.id}`;
+        const attempt = active.attempt ?? 1;
+        if (this.dependencies.store) {
+          const receipt = await this.dependencies.store.getCapabilityReceipt(key, attempt);
+          if (receipt?.status === "started") await this.dependencies.store.markCapabilityUncertain(key, attempt, message);
+        }
+        const key = `${run.id}:${active.step.id}`;
+        const attempt = active.attempt ?? 1;
+        const receipt = await store.getCapabilityReceipt(key, attempt);
+        if (receipt?.status === "started") await store.markCapabilityUncertain(key, attempt, message);
+        active.status = "interrupted";
+        active.error = `Outcome uncertain: ${message}`;
+        await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id);
       } else {
         const firstPending = records.find((record) => record.status === "pending");
         if (firstPending) {
@@ -127,8 +160,8 @@ export class Orchestrator {
           await this.record(run, "step.skipped", { reason: "Execution stopped after a failure." }, record.step.id);
         }
       }
-      run.status = "failed";
-      await this.record(run, "run.failed", { error: message });
+      run.status = active ? "interrupted" : "failed";
+      await this.record(run, active ? "run.interrupted" : "run.failed", { error: message, automaticRetry: active ? false : undefined });
     }
     return run;
   }
@@ -197,17 +230,37 @@ export class Orchestrator {
         await this.record(run, "step.started", {
           capability: record.step.capability, resumed: true,
         }, record.step.id);
+        const key = `${run.id}:${record.step.id}`;
+        const attempt = record.attempt ?? 1;
+        const begun = await store.beginCapability(key, run.id, record.step.id, hashCapabilityPayload(record.step.input), attempt);
+        if (!begun.created) {
+          if (begun.receipt.status === "completed" && begun.receipt.result) {
+            record.result = begun.receipt.result;
+            record.status = "succeeded";
+            completed.set(record.step.id, begun.receipt.result);
+            await this.record(run, "step.succeeded", { summary: begun.receipt.result.summary, resumed: true, receiptReused: true }, record.step.id);
+            remaining = remaining.filter((item) => item !== record);
+            continue;
+          }
+          record.status = "interrupted";
+          record.error = `Capability receipt is ${begun.receipt.status}; operator reconciliation is required before another attempt.`;
+          await this.record(run, "step.interrupted", { receiptStatus: begun.receipt.status, automaticRetry: false }, record.step.id);
+          run.status = "interrupted";
+          await this.record(run, "run.interrupted", { automaticRetry: false });
+          return run;
+        }
         const context: ExecutionContext = {
           objective: run.objective, plan: run.plan, completedSteps: completed,
-          idempotencyKey: `${run.id}:${record.step.id}`,
+          idempotencyKey: key,
         };
         await assertLease();
         const result = await capability.execute(record.step.input, context);
         await assertLease();
+        await store.completeCapability(key, attempt, result);
         record.result = result;
         record.status = "succeeded";
         completed.set(record.step.id, result);
-        await this.record(run, "step.succeeded", { summary: result.summary, resumed: true }, record.step.id);
+        await this.record(run, "step.succeeded", { summary: result.summary, resumed: true, attempt }, record.step.id);
         remaining = remaining.filter((item) => item !== record);
       }
 
