@@ -11,6 +11,22 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ordinatio
+          POSTGRES_PASSWORD: ordinatio
+          POSTGRES_DB: ordinatio_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ordinatio -d ordinatio_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgres://ordinatio:ordinatio@localhost:5432/ordinatio_test
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
