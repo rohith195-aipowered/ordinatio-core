@@ -1,4 +1,19 @@
-import type { ExecutionEvent, RunRecord } from "./types.js";
+import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
+
+export type CapabilityReceiptStatus = "started" | "completed" | "uncertain" | "failed";
+export interface CapabilityReceipt {
+  key: string;
+  runId: string;
+  stepId: string;
+  payloadHash: string;
+  attempt: number;
+  status: CapabilityReceiptStatus;
+  result?: CapabilityResult;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface BeginCapabilityResult { receipt: CapabilityReceipt; created: boolean; }
 
 export interface WorkerLease {
   runId: string;
@@ -10,6 +25,10 @@ export interface WorkerLease {
 /** Persist snapshots and events atomically; implementations serialize writes per run. */
 export interface ExecutionStore {
   saveRun(run: RunRecord, event: ExecutionEvent): Promise<void>;
+  beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult>;
+  completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt>;
+  markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt>;
+  getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null>;
   getRun(runId: string): Promise<RunRecord | null>;
   listRecoverableRuns(): Promise<RunRecord[]>;
   listEvents(runId: string): Promise<ExecutionEvent[]>;
