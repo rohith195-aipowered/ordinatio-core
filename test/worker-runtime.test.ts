@@ -46,6 +46,6 @@ describe("WorkerRuntime", () => {
     const owner = new WorkerRuntime({ store, workerId: "worker-a" });
     const other = new WorkerRuntime({ store, workerId: "worker-b" });
     const claim = await owner.claimNext();
-    await expect(other.release(claim!.lease)).rejects.toThrow(/own lease/i);
+    expect(() => other.release(claim!.lease)).toThrow(/own lease/i);
   });
 });
