@@ -209,6 +209,9 @@ export class Orchestrator {
       const capability = this.capabilities.get(step.capability);
       if (!capability) throw new MissingCapabilityError(step.capability);
       const decision = await policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, capability));
+      await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
+        policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval, resumed: true,
+      }, step.id);
       if (decision.effect === "deny") throw new Error(`Policy denied resumed capability ${step.capability}: ${decision.reason}`);
       policyDecisions.set(step.id, { requiresApproval: decision.requiresApproval });
     }
