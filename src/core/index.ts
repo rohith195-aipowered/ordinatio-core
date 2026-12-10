@@ -9,3 +9,5 @@ export * from "./types.js";
 export * from "./control-plane.js";
 export * from "./worker-runtime.js";
 export * from "./idempotency.js";
+
+export * from "./policy.js";
