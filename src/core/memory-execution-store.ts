@@ -44,6 +44,11 @@ export class MemoryExecutionStore implements ExecutionStore {
     return true;
   }
 
+  async isLeaseActive(lease: WorkerLease): Promise<boolean> {
+    const current = this.leases.get(lease.runId);
+    return Boolean(current && current.token === lease.token && Date.parse(current.expiresAt) > Date.now());
+  }
+
   async getRun(runId: string): Promise<RunRecord | null> {
     const run = this.runs.get(runId);
     return run ? structuredClone(run) : null;
