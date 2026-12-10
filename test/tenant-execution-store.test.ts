@@ -24,8 +24,8 @@ describe("TenantExecutionStore", () => {
     await tenantB.saveRun(runB, { id: "event-b", runId: runB.id, sequence: 1, type: "run.interrupted", occurredAt: runB.createdAt });
 
     expect((await tenantA.listRecoverableRuns()).map((run) => run.id)).toEqual(["run-a"]);
-    expect(await tenantA.getRun("run-b")).rejects.toThrow(/tenant boundary/i);
-    expect(await tenantA.listEvents("run-b")).rejects.toThrow(/tenant boundary/i);
+    await expect(tenantA.getRun("run-b")).rejects.toThrow(/tenant boundary/i);
+    await expect(tenantA.listEvents("run-b")).rejects.toThrow(/tenant boundary/i);
     await expect(tenantA.saveRun(runB, { id: "event-b2", runId: runB.id, sequence: 2, type: "run.interrupted", occurredAt: runB.updatedAt }))
       .rejects.toThrow(/tenant boundary/i);
   });
