@@ -16,6 +16,9 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 - Atomic PostgreSQL run-snapshot + event writes
 - Append-only, per-run ordered event history
 - Crash recovery that marks in-flight capabilities interrupted instead of blindly retrying them
+- Operator reconciliation for completed, failed, and explicitly retry-authorized uncertain steps
+- Stable per-step idempotency keys exposed to capability adapters
+- Resumable execution that restores persisted results, skips completed work, and reevaluates the original objective
 - CI for typecheck, tests, and build
 
 ## Architecture boundary
@@ -46,8 +49,10 @@ Apply `src/db/migrations/001_execution_store.sql` to a PostgreSQL database, then
 
 ## Recovery safety
 
-A process can crash after a capability performs an external side effect but before the runtime records success. ORDИNATIO therefore marks such a step `interrupted` and requires reconciliation. It does not automatically retry uncertain side effects.
+A process can crash after a capability performs an external side effect but before the runtime records success. ORDINATIO marks such a step `interrupted` and requires operator reconciliation. A retry is only authorized after an operator confirms that no external effect occurred. The runtime exposes a stable `runId:stepId` idempotency key to capability adapters; adapters should pass it to providers that support idempotency.
 
-## Next slice
+After reconciliation, `Orchestrator.resume(runId)` restores persisted successful results, executes only pending steps, and evaluates the original objective. It refuses to resume while any step remains uncertain or unresolved.
 
-Add an explicit operator reconciliation API for interrupted steps, then implement durable approval decisions and safe retry semantics using capability idempotency keys.
+## Current limitation
+
+Approval decisions are journaled as events, but a dedicated approval-decision record and a production concurrency-safe event-sequence allocator remain future hardening work. The PostgreSQL adapter and migration are implemented; live-database integration tests are not yet configured.
