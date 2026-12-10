@@ -139,10 +139,6 @@ export class Orchestrator {
           const receipt = await this.dependencies.store.getCapabilityReceipt(key, attempt);
           if (receipt?.status === "started") await this.dependencies.store.markCapabilityUncertain(key, attempt, message);
         }
-        const key = `${run.id}:${active.step.id}`;
-        const attempt = active.attempt ?? 1;
-        const receipt = await store.getCapabilityReceipt(key, attempt);
-        if (receipt?.status === "started") await store.markCapabilityUncertain(key, attempt, message);
         active.status = "interrupted";
         active.error = `Outcome uncertain: ${message}`;
         await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id);
@@ -279,6 +275,10 @@ export class Orchestrator {
       const active = run.steps.find((step) => step.status === "running");
       if (active) {
         // A thrown capability may have performed its side effect before failing.
+        const key = `${run.id}:${active.step.id}`;
+        const attempt = active.attempt ?? 1;
+        const receipt = await store.getCapabilityReceipt(key, attempt);
+        if (receipt?.status === "started") await store.markCapabilityUncertain(key, attempt, message);
         active.status = "interrupted";
         active.error = `Outcome uncertain: ${message}`;
         await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id);
