@@ -9,7 +9,7 @@ const objective: Objective = {
   id: "objective-1",
   description: "Complete a task",
   successCriteria: ["Task completed"],
-  requestedBy: "test",
+  tenantId: "tenant-a", requestedBy: "test",
 };
 
 const basePlan: ExecutionPlan = {
