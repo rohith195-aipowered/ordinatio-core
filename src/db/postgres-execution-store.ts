@@ -87,7 +87,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.pool.connect();
     try {
       const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
-        "UPDATE ordinatio_worker_leases SET expires_at = NOW() + ($3 * INTERVAL '1 millisecond') WHERE run_id = $1 AND lease_token = $2 AND expires_at > NOW() RETURNING run_id, worker_id, lease_token, expires_at",
+        "UPDATE ordinatio_worker_leases SET expires_at = GREATEST(NOW() + ($3 * INTERVAL '1 millisecond'), expires_at + INTERVAL '1 millisecond') WHERE run_id = $1 AND lease_token = $2 AND expires_at > NOW() RETURNING run_id, worker_id, lease_token, expires_at",
         [lease.runId, lease.token, leaseMs],
       );
       const row = result.rows[0];
@@ -125,7 +125,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.pool.connect();
     try {
       const result = await client.query<{ snapshot: RunRecord }>(
-        "SELECT snapshot FROM ordinatio_runs WHERE status = 'interrupted' ORDER BY updated_at",
+        "SELECT snapshot FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval', 'interrupted') ORDER BY updated_at",
       );
       return result.rows.map((row) => row.snapshot);
     } finally { client.release(); }
