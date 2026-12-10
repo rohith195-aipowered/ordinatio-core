@@ -57,4 +57,4 @@ After reconciliation, `Orchestrator.resume(runId)` restores persisted successful
 
 ## Current limitation
 
-`WorkerRuntime` currently provides claim, heartbeat, and release primitives; application-specific capability execution remains the caller's responsibility. Lease expiry permits another worker to claim abandoned work, but operators must still reconcile uncertain in-flight capability effects before retrying them.
+`WorkerRuntime.claimNext()` claims only interrupted runs whose uncertain steps have already been reconciled and whose remaining work is pending. `executeClaim()` hands the lease to `Orchestrator.resume()`, renews it while execution is active, and releases it on completion. The orchestrator validates the lease before resuming and before each capability step, fencing off workers whose lease was lost. Lease expiry permits another worker to claim abandoned work, but operators must still reconcile uncertain in-flight capability effects before retrying them.
