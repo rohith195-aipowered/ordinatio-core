@@ -55,7 +55,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql`, `002_approval_decisions.sql`, `003_worker_leases.sql`, and `004_capability_receipts.sql` in order, then construct `PostgresExecutionStore` with a `pg.Pool` instance. The caller owns the pool lifecycle.
+Apply migrations `001_execution_store.sql` through `005_tenant_row_level_security.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
 ## Policy and execution governance
 
@@ -71,7 +71,7 @@ Every objective must carry a non-empty `tenantId`. Use `TenantExecutionStore(ten
 
 Treat the backing store as a privileged infrastructure dependency: do not expose it to application handlers, capability implementations, or tenant-facing code. Give each request the scoped facade for its authenticated tenant. Tenant identity must come from trusted authentication/session context, never from planner output or untrusted objective payloads.
 
-**Boundary:** this milestone adds application-layer tenant isolation. It is not yet database-enforced PostgreSQL row-level security. Production hardening still needs database RLS (or equivalent database credentials/schema isolation), authenticated principal-to-tenant resolution, and cross-tenant integration tests against the production database role.
+**Boundary:** PostgreSQL RLS now protects the durable execution tables, including runs, events, approval decisions, worker leases, and capability receipts. The adapter requires an explicit tenant context, and composite foreign keys prevent child records from being attached to a run in another tenant. The application must still resolve tenant identity from verified authentication claims and use a non-superuser, non-`BYPASSRLS` database role. The in-memory adapter and application facade remain useful defense-in-depth, not substitutes for database enforcement.
 
 ## Recovery safety
 
