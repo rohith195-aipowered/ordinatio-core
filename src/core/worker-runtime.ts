@@ -33,7 +33,25 @@ export class WorkerRuntime {
   async executeClaim(claim: ClaimedRun, orchestrator: { resume(runId: string, lease: WorkerLease): Promise<RunRecord> }): Promise<RunRecord> {
     if (claim.lease.workerId !== this.options.workerId || claim.run.id !== claim.lease.runId) throw new Error("Claim does not belong to this worker or run.");
     if (!(await this.options.store.isLeaseActive(claim.lease))) throw new Error("Cannot execute a claim with an expired or superseded lease.");
-    return orchestrator.resume(claim.run.id, claim.lease);
+    let currentLease = claim.lease;
+    let leaseLost = false;
+    const heartbeatMs = Math.max(250, Math.floor(this.leaseDurationMs / 3));
+    const timer = setInterval(async () => {
+      try {
+        const renewed = await this.options.store.renewLease(currentLease, this.leaseDurationMs);
+        if (!renewed) leaseLost = true;
+        else currentLease = renewed;
+      } catch {
+        leaseLost = true;
+      }
+    }, heartbeatMs);
+    try {
+      if (leaseLost) throw new Error("Worker lease was lost before execution.");
+      return await orchestrator.resume(claim.run.id, claim.lease);
+    } finally {
+      clearInterval(timer);
+      await this.options.store.releaseLease(currentLease);
+    }
   }
 
   heartbeat(lease: WorkerLease): Promise<WorkerLease | null> {
