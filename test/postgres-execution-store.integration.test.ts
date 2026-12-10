@@ -9,7 +9,8 @@ const integration = describe.skipIf(!connectionString);
 
 integration("PostgresExecutionStore integration", () => {
   const pool = new Pool({ connectionString });
-  const store = new PostgresExecutionStore(pool, "tenant-a");
+  let appPool: Pool;
+  let store: PostgresExecutionStore;
   const runId = `pg-integration-${crypto.randomUUID()}`;
   const run: RunRecord = {
     id: runId,
@@ -30,15 +31,32 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration3);
     await pool.query(migration4);
     await pool.query(migration5);
+    await pool.query("DO $ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app') THEN CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'; END IF; END $");
+    await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
+    await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ordinatio_app");
+    const appUrl = new URL(connectionString!);
+    appUrl.username = "ordinatio_app";
+    appUrl.password = "ordinatio_app";
+    appPool = new Pool({ connectionString: appUrl.toString() });
+    store = new PostgresExecutionStore(appPool, "tenant-a");
   });
 
   afterAll(async () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [runId]);
+    await appPool.end();
     await pool.end();
   });
 
   const event = (sequence: number, type: ExecutionEvent["type"], id: string): ExecutionEvent => ({
     id, runId, sequence, type, occurredAt: new Date().toISOString(),
+  });
+
+  it("enforces tenant isolation in PostgreSQL for a non-superuser application role", async () => {
+    await store.saveRun(run, event(1, "run.created", "tenant-isolation-event"));
+    const otherTenantStore = new PostgresExecutionStore(appPool, "tenant-b");
+    expect(await otherTenantStore.getRun(runId)).toBeNull();
+    expect(await otherTenantStore.listRecoverableRuns()).not.toContainEqual(expect.objectContaining({ id: runId }));
+    await expect(otherTenantStore.beginCapability(`${runId}:foreign`, runId, "foreign", "hash", 1)).rejects.toThrow();
   });
 
   it("serializes concurrent writes and rejects stale event sequence numbers", async () => {
