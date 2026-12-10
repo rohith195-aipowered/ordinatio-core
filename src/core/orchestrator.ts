@@ -89,7 +89,7 @@ export class Orchestrator {
 
         record.status = "running";
         await this.record(run, "step.started", { capability: record.step.capability }, record.step.id);
-        const context: ExecutionContext = { objective, plan, completedSteps: completed };
+        const context: ExecutionContext = { objective, plan, completedSteps: completed, idempotencyKey: `${run.id}:${record.step.id}` };
         const result = await capability.execute(record.step.input, context);
         completed.set(record.step.id, result);
         record.result = result;
