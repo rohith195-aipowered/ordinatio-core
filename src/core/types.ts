@@ -30,6 +30,8 @@ export interface ExecutionContext {
   objective: Objective;
   plan: ExecutionPlan;
   completedSteps: ReadonlyMap<string, CapabilityResult>;
+  /** Stable across retries of the same logical step; pass through to external providers. */
+  idempotencyKey: string;
 }
 export interface StepRecord {
   step: PlannedStep;
@@ -57,7 +59,7 @@ export type ExecutionEventType =
   | "run.created" | "run.awaiting_approval" | "run.approved" | "run.rejected"
   | "run.started" | "run.succeeded" | "run.failed" | "run.interrupted"
   | "step.started" | "step.succeeded" | "step.failed" | "step.skipped"
-  | "step.interrupted" | "run.recovered";
+  | "step.interrupted" | "run.recovered" | "step.reconciled" | "step.retry_authorized";
 export interface ExecutionEvent {
   id: string;
   runId: string;
