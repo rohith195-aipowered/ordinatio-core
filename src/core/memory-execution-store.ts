@@ -7,6 +7,7 @@ export class MemoryExecutionStore implements ExecutionStore {
   private readonly events = new Map<string, ExecutionEvent[]>();
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
+    if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     const current = this.events.get(run.id) ?? [];
     const expected = current.length + 1;
     if (event.runId !== run.id || event.sequence !== expected) {
