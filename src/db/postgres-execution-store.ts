@@ -125,7 +125,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.pool.connect();
     try {
       const result = await client.query<{ snapshot: RunRecord }>(
-        "SELECT snapshot FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval') ORDER BY updated_at",
+        "SELECT snapshot FROM ordinatio_runs WHERE status = 'interrupted' ORDER BY updated_at",
       );
       return result.rows.map((row) => row.snapshot);
     } finally { client.release(); }
