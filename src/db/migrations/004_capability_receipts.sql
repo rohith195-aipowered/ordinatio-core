@@ -14,3 +14,8 @@ CREATE TABLE IF NOT EXISTS ordinatio_capability_receipts (
 
 CREATE INDEX IF NOT EXISTS ordinatio_capability_receipts_run_step_idx
   ON ordinatio_capability_receipts (run_id, step_id, attempt DESC);
+
+DROP INDEX IF EXISTS ordinatio_runs_recovery_idx;
+CREATE INDEX IF NOT EXISTS ordinatio_runs_recovery_idx
+  ON ordinatio_runs (status, updated_at)
+  WHERE status IN ('running', 'awaiting_approval', 'interrupted');
