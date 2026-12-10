@@ -344,8 +344,8 @@ export class Orchestrator {
   }
 
   private assertObjective(objective: Objective): void {
-    if (!objective.id.trim() || !objective.description.trim() || !objective.requestedBy.trim()) {
-      throw new Error("Objective id, description, and requestedBy are required.");
+    if (!objective.tenantId?.trim() || !objective.id.trim() || !objective.description.trim() || !objective.requestedBy.trim()) {
+      throw new Error("Objective tenantId, id, description, and requestedBy are required.");
     }
     if (objective.successCriteria.length === 0 || objective.successCriteria.some((criterion) => !criterion.trim())) {
       throw new Error("At least one non-empty success criterion is required.");
