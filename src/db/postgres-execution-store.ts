@@ -20,7 +20,7 @@ export class PostgresExecutionStore implements ExecutionStore {
 
   /** Bind tenant context to one checked-out connection and clear it before returning it to the pool. */
   private async connect(): Promise<SqlClient> {
-    const client = await this.connect();
+    const client = await this.pool.connect();
     try {
       await client.query("SELECT set_config('ordinatio.tenant_id', $1, false)", [this.tenantId]);
     } catch (error) {
@@ -39,7 +39,7 @@ export class PostgresExecutionStore implements ExecutionStore {
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       await client.query("BEGIN");
       // Create the lock row once. Concurrent first writers converge on the same row.
@@ -91,7 +91,7 @@ export class PostgresExecutionStore implements ExecutionStore {
 
   async beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult> {
     if (!key.trim() || !runId.trim() || !stepId.trim() || !payloadHash.trim() || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error("Valid capability identity, payload hash, and positive attempt are required.");
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const inserted = await client.query(
         `INSERT INTO ordinatio_capability_receipts (tenant_id, logical_key, attempt, run_id, step_id, payload_hash, status)
@@ -116,7 +116,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const updated = await client.query<{
         logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
@@ -143,7 +143,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const updated = await client.query<{
         logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
@@ -170,7 +170,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = attempt === undefined
         ? await client.query<{ logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string; status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null; created_at: Date; updated_at: Date }>(
@@ -197,7 +197,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   async acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null> {
     if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("workerId and a positive integer lease duration are required.");
     const token = crypto.randomUUID();
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
         "INSERT INTO ordinatio_worker_leases (run_id, tenant_id, worker_id, lease_token, expires_at) VALUES ($1, $5, $2, $3, NOW() + ($4 * INTERVAL '1 millisecond')) ON CONFLICT (run_id) DO UPDATE SET worker_id = EXCLUDED.worker_id, lease_token = EXCLUDED.lease_token, expires_at = EXCLUDED.expires_at WHERE ordinatio_worker_leases.expires_at <= NOW() RETURNING run_id, worker_id, lease_token, expires_at",
@@ -210,7 +210,7 @@ export class PostgresExecutionStore implements ExecutionStore {
 
   async renewLease(lease: WorkerLease, leaseMs: number): Promise<WorkerLease | null> {
     if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("A positive integer lease duration is required.");
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
         "UPDATE ordinatio_worker_leases SET expires_at = GREATEST(NOW() + ($3 * INTERVAL '1 millisecond'), expires_at + INTERVAL '1 millisecond') WHERE run_id = $1 AND lease_token = $2 AND expires_at > NOW() RETURNING run_id, worker_id, lease_token, expires_at",
@@ -222,7 +222,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async releaseLease(lease: WorkerLease): Promise<boolean> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = await client.query("DELETE FROM ordinatio_worker_leases WHERE run_id = $1 AND lease_token = $2 RETURNING run_id", [lease.runId, lease.token]);
       return result.rows.length === 1;
@@ -230,7 +230,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async isLeaseActive(lease: WorkerLease): Promise<boolean> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = await client.query("SELECT 1 FROM ordinatio_worker_leases WHERE run_id = $1 AND lease_token = $2 AND expires_at > NOW()", [lease.runId, lease.token]);
       return result.rows.length === 1;
@@ -238,7 +238,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async getRun(runId: string): Promise<RunRecord | null> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = await client.query<{ snapshot: RunRecord }>(
         "SELECT snapshot FROM ordinatio_runs WHERE id = $1", [runId],
@@ -248,7 +248,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async listRecoverableRuns(): Promise<RunRecord[]> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = await client.query<{ snapshot: RunRecord }>(
         "SELECT snapshot FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval', 'interrupted') ORDER BY updated_at",
@@ -258,7 +258,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
-    const client = await this.pool.connect();
+    const client = await this.connect();
     try {
       const result = await client.query<{ id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"]; occurred_at: Date; step_id: string | null; payload: Record<string, unknown> | null }>(
         "SELECT id, run_id, sequence, event_type, occurred_at, step_id, payload FROM ordinatio_execution_events WHERE run_id = $1 ORDER BY sequence",
