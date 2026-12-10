@@ -1,5 +1,5 @@
-import type { ExecutionStore } from "./execution-store.js";
-import type { ExecutionEvent, RunRecord } from "./types.js";
+import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore } from "./execution-store.js";
+import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 import type { WorkerLease } from "./execution-store.js";
 
 /** Development/test adapter. Data is intentionally lost when the process exits. */
@@ -7,6 +7,7 @@ export class MemoryExecutionStore implements ExecutionStore {
   private readonly runs = new Map<string, RunRecord>();
   private readonly events = new Map<string, ExecutionEvent[]>();
   private readonly leases = new Map<string, WorkerLease>();
+  private readonly receipts = new Map<string, CapabilityReceipt>();
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
@@ -18,6 +19,47 @@ export class MemoryExecutionStore implements ExecutionStore {
     this.runs.set(run.id, structuredClone(run));
     this.events.set(run.id, [...current, structuredClone(event)]);
   }
+  async beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult> {
+    if (!key.trim() || !runId.trim() || !stepId.trim() || !payloadHash.trim() || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error("Valid capability identity, payload hash, and positive attempt are required.");
+    const id = `${key}:${attempt}`;
+    const existing = this.receipts.get(id);
+    if (existing) {
+      if (existing.payloadHash !== payloadHash) throw new Error("Capability payload integrity mismatch for the same logical step and attempt.");
+      return { receipt: structuredClone(existing), created: false };
+    }
+    const timestamp = new Date().toISOString();
+    const receipt: CapabilityReceipt = { key, runId, stepId, payloadHash, attempt, status: "started", createdAt: timestamp, updatedAt: timestamp };
+    this.receipts.set(id, receipt);
+    return { receipt: structuredClone(receipt), created: true };
+  }
+
+  async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
+    const id = `${key}:${attempt}`;
+    const current = this.receipts.get(id);
+    if (!current) throw new Error("Cannot complete a capability without a started receipt.");
+    if (current.status === "completed") return structuredClone(current);
+    if (current.status !== "started") throw new Error(`Cannot complete a capability receipt in ${current.status} state.`);
+    const receipt: CapabilityReceipt = { ...current, status: "completed", result: structuredClone(result), updatedAt: new Date().toISOString() };
+    this.receipts.set(id, receipt);
+    return structuredClone(receipt);
+  }
+
+  async markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt> {
+    const id = `${key}:${attempt}`;
+    const current = this.receipts.get(id);
+    if (!current) throw new Error("Cannot mark a capability uncertain without a started receipt.");
+    if (current.status === "completed") throw new Error("A completed capability receipt cannot become uncertain.");
+    const receipt: CapabilityReceipt = { ...current, status: "uncertain", error, updatedAt: new Date().toISOString() };
+    this.receipts.set(id, receipt);
+    return structuredClone(receipt);
+  }
+
+  async getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null> {
+    const matches = [...this.receipts.values()].filter((receipt) => receipt.key === key && (attempt === undefined || receipt.attempt === attempt));
+    const receipt = matches.sort((a, b) => b.attempt - a.attempt)[0];
+    return receipt ? structuredClone(receipt) : null;
+  }
+
   async acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null> {
     if (!workerId.trim() || !Number.isFinite(leaseMs) || leaseMs <= 0) throw new Error("workerId and a positive lease duration are required.");
     const now = Date.now();
