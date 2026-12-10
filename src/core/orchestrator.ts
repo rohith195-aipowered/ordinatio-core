@@ -190,6 +190,7 @@ export class Orchestrator {
         if (ready.length === 0) throw new Error("Resumed execution stalled: no pending step is ready.");
 
         const record = ready[0]!;
+        await assertLease();
         const capability = this.capabilities.get(record.step.capability);
         if (!capability) throw new MissingCapabilityError(record.step.capability);
         record.status = "running";
@@ -200,7 +201,9 @@ export class Orchestrator {
           objective: run.objective, plan: run.plan, completedSteps: completed,
           idempotencyKey: `${run.id}:${record.step.id}`,
         };
+        await assertLease();
         const result = await capability.execute(record.step.input, context);
+        await assertLease();
         record.result = result;
         record.status = "succeeded";
         completed.set(record.step.id, result);
@@ -263,4 +266,3 @@ export class Orchestrator {
     }
   }
 }
-        await assertLease();
