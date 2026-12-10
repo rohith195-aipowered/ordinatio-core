@@ -22,8 +22,10 @@ integration("PostgresExecutionStore integration", () => {
   beforeAll(async () => {
     const migration1 = await readFile("src/db/migrations/001_execution_store.sql", "utf8");
     const migration2 = await readFile("src/db/migrations/002_approval_decisions.sql", "utf8");
+    const migration3 = await readFile("src/db/migrations/003_worker_leases.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
+    await pool.query(migration3);
   });
 
   afterAll(async () => {
@@ -45,6 +47,15 @@ integration("PostgresExecutionStore integration", () => {
     expect(attempts.filter((item) => item.status === "rejected")).toHaveLength(1);
     const history = await store.listEvents(runId);
     expect(history.map((item) => item.sequence)).toEqual([1, 2]);
+  });
+
+  it("allows one concurrent worker lease and supports heartbeat and safe release", async () => {
+    const claims = await Promise.all([store.acquireLease(runId, "worker-a", 30000), store.acquireLease(runId, "worker-b", 30000)]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const lease = claims.find(Boolean)!;
+    expect(await store.renewLease(lease, 60000)).not.toBeNull();
+    expect(await store.releaseLease(lease)).toBe(true);
+    expect(await store.renewLease(lease, 60000)).toBeNull();
   });
 
   it("persists approval decisions in the dedicated decision table", async () => {
