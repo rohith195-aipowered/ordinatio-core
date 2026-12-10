@@ -124,16 +124,27 @@ export class PostgresExecutionStore implements ExecutionStore {
   async markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt> {
     const client = await this.pool.connect();
     try {
-      await client.query(
+      const updated = await client.query<{
+        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
+        created_at: Date; updated_at: Date;
+      }>(
         `UPDATE ordinatio_capability_receipts SET status = 'uncertain', error = $3, updated_at = NOW()
-         WHERE logical_key = $1 AND attempt = $2 AND status IN ('started', 'uncertain')`,
+         WHERE logical_key = $1 AND attempt = $2 AND status IN ('started', 'uncertain')
+         RETURNING *`,
         [key, attempt, error],
       );
-      const receipt = await this.getCapabilityReceipt(key, attempt);
-      if (!receipt) throw new Error("Capability receipt not found.");
-      if (receipt.status === "completed") throw new Error("A completed capability receipt cannot become uncertain.");
-      if (receipt.status !== "uncertain") throw new Error(`Cannot mark a capability receipt in ${receipt.status} state uncertain.`);
-      return receipt;
+      if (updated.rows[0]) return this.mapReceipt(updated.rows[0]);
+      const existing = await client.query<{
+        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
+        created_at: Date; updated_at: Date;
+      }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2", [key, attempt]);
+      const row = existing.rows[0];
+      if (!row) throw new Error("Capability receipt not found.");
+      if (row.status === "completed") throw new Error("A completed capability receipt cannot become uncertain.");
+      if (row.status !== "uncertain") throw new Error(`Cannot mark a capability receipt in ${row.status} state uncertain.`);
+      return this.mapReceipt(row);
     } finally { client.release(); }
   }
 
