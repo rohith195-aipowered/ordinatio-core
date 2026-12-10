@@ -58,6 +58,27 @@ describe("durable capability receipts", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it("leaves downstream steps pending when a provider outcome is uncertain", async () => {
+    const store = new MemoryExecutionStore();
+    const twoStepPlan: ExecutionPlan = {
+      ...plan,
+      steps: [
+        plan.steps[0]!,
+        { ...plan.steps[0]!, id: "step-b", description: "Follow-up", dependsOn: ["step-a"] },
+      ],
+    };
+    const orchestrator = new Orchestrator({
+      planner: { async createPlan() { return twoStepPlan; } },
+      evaluator: { async evaluate() { return { passed: true, satisfiedCriteria: ["Done"], unmetCriteria: [], explanation: "Done" }; } },
+      capabilities: [{ id: "provider.call", description: "Provider call", async execute() { throw new Error("connection dropped"); } }],
+      approvalGate: { async requestApproval() { return true; } },
+      store, createId: (() => { let index = 0; return () => index++ === 0 ? "run-1" : `event-${index}`; })(),
+    });
+    const run = await orchestrator.run(objective);
+    expect(run.status).toBe("interrupted");
+    expect(run.steps.map((step) => step.status)).toEqual(["interrupted", "pending"]);
+  });
+
   it("requires a new explicit attempt to create another receipt", async () => {
     const store = new MemoryExecutionStore();
     const hash = hashCapabilityPayload({ action: "send" });
