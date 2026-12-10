@@ -17,17 +17,23 @@ export class WorkerRuntime {
   async claimNext(): Promise<ClaimedRun | null> {
     const candidates = await this.options.store.listRecoverableRuns();
     for (const candidate of candidates) {
-      if (candidate.status !== "running" || !candidate.steps.some((step) => step.status === "pending")) continue;
+      if (candidate.status !== "interrupted" || candidate.steps.some((step) => ["interrupted", "running", "failed", "skipped"].includes(step.status)) || !candidate.steps.some((step) => step.status === "pending")) continue;
       const lease = await this.options.store.acquireLease(candidate.id, this.options.workerId, this.leaseDurationMs);
       if (!lease) continue;
       const run = await this.options.store.getRun(candidate.id);
-      if (!run || run.status !== "running" || !run.steps.some((step) => step.status === "pending")) {
+      if (!run || run.status !== "interrupted" || run.steps.some((step) => ["interrupted", "running", "failed", "skipped"].includes(step.status)) || !run.steps.some((step) => step.status === "pending")) {
         await this.options.store.releaseLease(lease);
         continue;
       }
       return { run, lease };
     }
     return null;
+  }
+
+  async executeClaim(claim: ClaimedRun, orchestrator: { resume(runId: string, lease: WorkerLease): Promise<RunRecord> }): Promise<RunRecord> {
+    if (claim.lease.workerId !== this.options.workerId || claim.run.id !== claim.lease.runId) throw new Error("Claim does not belong to this worker or run.");
+    if (!(await this.options.store.isLeaseActive(claim.lease))) throw new Error("Cannot execute a claim with an expired or superseded lease.");
+    return orchestrator.resume(claim.run.id, claim.lease);
   }
 
   heartbeat(lease: WorkerLease): Promise<WorkerLease | null> {
