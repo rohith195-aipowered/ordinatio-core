@@ -55,7 +55,7 @@ export class MemoryExecutionStore implements ExecutionStore {
   }
   async listRecoverableRuns(): Promise<RunRecord[]> {
     return [...this.runs.values()]
-      .filter((run) => run.status === "running" || run.status === "awaiting_approval")
+      .filter((run) => run.status === "interrupted")
       .map((run) => structuredClone(run));
   }
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
