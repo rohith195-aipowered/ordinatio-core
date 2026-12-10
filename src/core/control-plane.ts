@@ -47,6 +47,7 @@ export async function reconcileInterruptedStep(
     type = "step.reconciled";
   } else {
     step.status = "pending";
+    step.attempt = (step.attempt ?? 1) + 1;
     delete step.error;
     type = "step.retry_authorized";
   }
@@ -58,7 +59,7 @@ export async function reconcileInterruptedStep(
       outcome: request.resolution.outcome,
       operatorId: request.operatorId,
       reason: request.reason,
-      ...(request.resolution.outcome === "retry" ? { confirmNoExternalEffect: true } : {}),
+      ...(request.resolution.outcome === "retry" ? { confirmNoExternalEffect: true, attempt: step.attempt } : {}),
     },
   };
   await store.saveRun(run, event);
