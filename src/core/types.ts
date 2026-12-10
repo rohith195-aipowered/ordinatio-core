@@ -25,6 +25,10 @@ export interface Capability {
   id: string;
   description: string;
   execute(input: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult>;
+  /** Permissions required by this capability; policy grants must include every item. */
+  requiredPermissions?: string[];
+  /** Trusted capability metadata; planner-supplied step risk is not authoritative. */
+  risk?: RiskLevel;
 }
 export interface ExecutionContext {
   objective: Objective;
@@ -61,7 +65,8 @@ export type ExecutionEventType =
   | "run.created" | "run.awaiting_approval" | "run.approved" | "run.rejected"
   | "run.started" | "run.succeeded" | "run.failed" | "run.interrupted"
   | "step.started" | "step.succeeded" | "step.failed" | "step.skipped"
-  | "step.interrupted" | "run.recovered" | "step.reconciled" | "step.retry_authorized";
+  | "step.interrupted" | "run.recovered" | "step.reconciled" | "step.retry_authorized"
+  | "policy.allowed" | "policy.denied";
 export interface ExecutionEvent {
   id: string;
   runId: string;
