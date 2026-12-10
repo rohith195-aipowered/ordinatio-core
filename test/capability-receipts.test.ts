@@ -4,7 +4,7 @@ import { Orchestrator } from "../src/core/orchestrator.js";
 import { hashCapabilityPayload } from "../src/core/idempotency.js";
 import type { ExecutionPlan, Objective } from "../src/core/types.js";
 
-const objective: Objective = { id: "receipt-objective", description: "Execute one task", successCriteria: ["Done"], requestedBy: "test" };
+const objective: Objective = { id: "receipt-objective", description: "Execute one task", successCriteria: ["Done"], tenantId: "tenant-a", requestedBy: "test" };
 const plan: ExecutionPlan = {
   objectiveId: objective.id, rationale: "receipt test",
   steps: [{ id: "step-a", description: "Call provider", capability: "provider.call", input: { amount: 10, nested: { b: 2, a: 1 } }, dependsOn: [], risk: "low", requiresApproval: false }],
