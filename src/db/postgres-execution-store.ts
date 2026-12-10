@@ -103,6 +103,14 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally { client.release(); }
   }
 
+  async isLeaseActive(lease: WorkerLease): Promise<boolean> {
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query("SELECT 1 FROM ordinatio_worker_leases WHERE run_id = $1 AND lease_token = $2 AND expires_at > NOW()", [lease.runId, lease.token]);
+      return result.rows.length === 1;
+    } finally { client.release(); }
+  }
+
   async getRun(runId: string): Promise<RunRecord | null> {
     const client = await this.pool.connect();
     try {
