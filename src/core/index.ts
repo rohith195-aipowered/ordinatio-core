@@ -11,3 +11,5 @@ export * from "./worker-runtime.js";
 export * from "./idempotency.js";
 
 export * from "./policy.js";
+
+export * from "./tenant-execution-store.js";
