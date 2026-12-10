@@ -16,4 +16,5 @@ export interface ExecutionStore {
   acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null>;
   renewLease(lease: WorkerLease, leaseMs: number): Promise<WorkerLease | null>;
   releaseLease(lease: WorkerLease): Promise<boolean>;
+  isLeaseActive(lease: WorkerLease): Promise<boolean>;
 }
