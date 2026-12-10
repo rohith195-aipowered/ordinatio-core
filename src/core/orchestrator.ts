@@ -133,6 +133,107 @@ export class Orchestrator {
     return run;
   }
 
+  /**
+   * Resume a reconciled interrupted run without replanning or repeating successful steps.
+   * Any remaining interrupted/failed/skipped step blocks resumption.
+   */
+  async resume(runId: string): Promise<RunRecord> {
+    const store = this.dependencies.store;
+    if (!store) throw new Error("Resuming requires a persistent execution store.");
+    const run = await store.getRun(runId);
+    if (!run) throw new Error(`Run not found: ${runId}`);
+    if (run.status !== "interrupted") throw new Error("Only interrupted runs can be resumed.");
+    if (run.steps.some((step) => step.status === "interrupted" || step.status === "running")) {
+      throw new Error("Reconcile every uncertain in-flight step before resuming.");
+    }
+    if (run.steps.some((step) => step.status === "failed" || step.status === "skipped")) {
+      throw new Error("A failed or skipped step blocks this run; create a new objective or explicitly resolve the failure.");
+    }
+
+    const events = await store.listEvents(runId);
+    const gated = run.plan.steps.some((step) => step.requiresApproval || step.risk === "high");
+    if (gated && !events.some((event) => event.type === "run.approved")) {
+      throw new Error("The original approval decision is missing; resumption is blocked.");
+    }
+
+    const completed = new Map<string, CapabilityResult>();
+    for (const step of run.steps) {
+      if (step.status === "succeeded") {
+        if (!step.result) throw new Error(`Completed step ${step.step.id} has no persisted result.`);
+        completed.set(step.step.id, step.result);
+      }
+    }
+
+    run.status = "running";
+    await this.record(run, "run.started", { resumed: true, completedStepIds: [...completed.keys()] });
+    const byId = new Map(run.steps.map((step) => [step.step.id, step]));
+    try {
+      let remaining = run.steps.filter((step) => step.status === "pending");
+      while (remaining.length > 0) {
+        const ready = remaining.filter((record) =>
+          record.step.dependsOn.every((id) => byId.get(id)?.status === "succeeded"),
+        );
+        const blocked = remaining.filter((record) =>
+          record.step.dependsOn.some((id) => {
+            const status = byId.get(id)?.status;
+            return status === "failed" || status === "skipped" || status === "interrupted";
+          }),
+        );
+        for (const record of blocked) {
+          record.status = "skipped";
+          await this.record(run, "step.skipped", { reason: "A dependency did not succeed during resumed execution." }, record.step.id);
+        }
+        remaining = remaining.filter((record) => !blocked.includes(record));
+        if (remaining.length === 0) break;
+        if (ready.length === 0) throw new Error("Resumed execution stalled: no pending step is ready.");
+
+        const record = ready[0]!;
+        const capability = this.capabilities.get(record.step.capability);
+        if (!capability) throw new MissingCapabilityError(record.step.capability);
+        record.status = "running";
+        await this.record(run, "step.started", {
+          capability: record.step.capability, resumed: true,
+        }, record.step.id);
+        const context: ExecutionContext = {
+          objective: run.objective, plan: run.plan, completedSteps: completed,
+          idempotencyKey: `${run.id}:${record.step.id}`,
+        };
+        const result = await capability.execute(record.step.input, context);
+        record.result = result;
+        record.status = "succeeded";
+        completed.set(record.step.id, result);
+        await this.record(run, "step.succeeded", { summary: result.summary, resumed: true }, record.step.id);
+        remaining = remaining.filter((item) => item !== record);
+      }
+
+      if (run.steps.some((step) => step.status !== "succeeded")) {
+        throw new Error("Resumed execution did not complete every step.");
+      }
+      const evaluation = await this.dependencies.evaluator.evaluate(run.objective, run.plan, completed);
+      run.evaluation = evaluation;
+      run.status = evaluation.passed ? "succeeded" : "failed";
+      await this.record(run, evaluation.passed ? "run.succeeded" : "run.failed", {
+        resumed: true, explanation: evaluation.explanation,
+        satisfiedCriteria: evaluation.satisfiedCriteria, unmetCriteria: evaluation.unmetCriteria,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const active = run.steps.find((step) => step.status === "running");
+      if (active) {
+        // A thrown capability may have performed its side effect before failing.
+        active.status = "interrupted";
+        active.error = `Outcome uncertain: ${message}`;
+        await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id);
+        run.status = "interrupted";
+        await this.record(run, "run.interrupted", { error: message, automaticRetry: false });
+      } else {
+        run.status = "failed";
+        await this.record(run, "run.failed", { error: message, resumed: true });
+      }
+    }
+    return run;
+  }
+
   private async record(
     run: RunRecord,
     type: ExecutionEventType,
