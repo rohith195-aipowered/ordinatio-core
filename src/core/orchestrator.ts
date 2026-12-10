@@ -83,7 +83,6 @@ export class Orchestrator {
         if (remaining.length === 0) break;
         if (ready.length === 0) throw new Error("Execution stalled: no pending step is ready to run.");
 
-        await assertLease();
         const record = ready[0]!;
         const capability = this.capabilities.get(record.step.capability);
         if (!capability) throw new MissingCapabilityError(record.step.capability);
@@ -264,3 +263,4 @@ export class Orchestrator {
     }
   }
 }
+        await assertLease();
