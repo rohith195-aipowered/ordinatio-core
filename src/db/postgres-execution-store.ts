@@ -5,7 +5,7 @@ import type { WorkerLease } from "../core/execution-store.js";
 interface QueryResult<Row> { rows: Row[]; }
 interface SqlClient {
   query<Row = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<QueryResult<Row>>;
-  release(): void;
+  release(error?: Error): void;
 }
 interface SqlPool { connect(): Promise<SqlClient>; }
 
@@ -14,7 +14,28 @@ interface SqlPool { connect(): Promise<SqlClient>; }
  * A per-run row lock serializes snapshot/event writes and allocates event sequence numbers safely.
  */
 export class PostgresExecutionStore implements ExecutionStore {
-  constructor(private readonly pool: SqlPool) {}
+  constructor(private readonly pool: SqlPool, private readonly tenantId: string) {
+    if (!tenantId.trim()) throw new Error("A trusted tenantId is required for PostgreSQL execution storage.");
+  }
+
+  /** Bind tenant context to one checked-out connection and clear it before returning it to the pool. */
+  private async connect(): Promise<SqlClient> {
+    const client = await this.connect();
+    try {
+      await client.query("SELECT set_config('ordinatio.tenant_id', $1, false)", [this.tenantId]);
+    } catch (error) {
+      client.release(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
+    return {
+      query: (sql, values) => client.query(sql, values),
+      release: (error) => {
+        void client.query("RESET ordinatio.tenant_id")
+          .then(() => client.release(error))
+          .catch((resetError) => client.release(resetError instanceof Error ? resetError : new Error(String(resetError))));
+      },
+    };
+  }
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
@@ -23,10 +44,10 @@ export class PostgresExecutionStore implements ExecutionStore {
       await client.query("BEGIN");
       // Create the lock row once. Concurrent first writers converge on the same row.
       await client.query(
-        `INSERT INTO ordinatio_runs (id, status, objective_id, snapshot, created_at, updated_at)
-         VALUES ($1, $2, $3, $4::jsonb, $5, $6)
+        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, created_at, updated_at)
+         VALUES ($1, $7, $2, $3, $4::jsonb, $5, $6)
          ON CONFLICT (id) DO NOTHING`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt],
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId],
       );
       await client.query("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
       const sequenceResult = await client.query<{ last_sequence: string }>(
@@ -45,18 +66,18 @@ export class PostgresExecutionStore implements ExecutionStore {
       );
       await client.query(
         `INSERT INTO ordinatio_execution_events
-           (id, run_id, sequence, event_type, occurred_at, step_id, payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+           (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb)`,
         [event.id, event.runId, event.sequence, event.type, event.occurredAt,
-          event.stepId ?? null, JSON.stringify(event.payload ?? {})],
+          event.stepId ?? null, JSON.stringify(event.payload ?? {}), this.tenantId],
       );
       if (event.type === "run.approved" || event.type === "run.rejected") {
         await client.query(
-          `INSERT INTO ordinatio_approval_decisions (run_id, decision, decided_at, payload)
-           VALUES ($1, $2, $3, $4::jsonb)
+          `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
+           VALUES ($1, $5, $2, $3, $4::jsonb)
            ON CONFLICT (run_id) DO NOTHING`,
           [run.id, event.type === "run.approved" ? "approved" : "rejected",
-            event.occurredAt, JSON.stringify(event.payload ?? {})],
+            event.occurredAt, JSON.stringify(event.payload ?? {}), this.tenantId],
         );
       }
       await client.query("COMMIT");
@@ -73,11 +94,11 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.pool.connect();
     try {
       const inserted = await client.query(
-        `INSERT INTO ordinatio_capability_receipts (logical_key, attempt, run_id, step_id, payload_hash, status)
-         VALUES ($1, $2, $3, $4, $5, 'started')
-         ON CONFLICT (logical_key, attempt) DO NOTHING
+        `INSERT INTO ordinatio_capability_receipts (tenant_id, logical_key, attempt, run_id, step_id, payload_hash, status)
+         VALUES ($6, $1, $2, $3, $4, $5, 'started')
+         ON CONFLICT (tenant_id, logical_key, attempt) DO NOTHING
          RETURNING logical_key`,
-        [key, attempt, runId, stepId, payloadHash],
+        [key, attempt, runId, stepId, payloadHash, this.tenantId],
       );
       const result = await client.query<{
         logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
@@ -179,8 +200,8 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.pool.connect();
     try {
       const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
-        "INSERT INTO ordinatio_worker_leases (run_id, worker_id, lease_token, expires_at) VALUES ($1, $2, $3, NOW() + ($4 * INTERVAL '1 millisecond')) ON CONFLICT (run_id) DO UPDATE SET worker_id = EXCLUDED.worker_id, lease_token = EXCLUDED.lease_token, expires_at = EXCLUDED.expires_at WHERE ordinatio_worker_leases.expires_at <= NOW() RETURNING run_id, worker_id, lease_token, expires_at",
-        [runId, workerId, token, leaseMs],
+        "INSERT INTO ordinatio_worker_leases (run_id, tenant_id, worker_id, lease_token, expires_at) VALUES ($1, $5, $2, $3, NOW() + ($4 * INTERVAL '1 millisecond')) ON CONFLICT (run_id) DO UPDATE SET worker_id = EXCLUDED.worker_id, lease_token = EXCLUDED.lease_token, expires_at = EXCLUDED.expires_at WHERE ordinatio_worker_leases.expires_at <= NOW() RETURNING run_id, worker_id, lease_token, expires_at",
+        [runId, workerId, token, leaseMs, this.tenantId],
       );
       const row = result.rows[0];
       return row ? { runId: row.run_id, workerId: row.worker_id, token: row.lease_token, expiresAt: row.expires_at.toISOString() } : null;
