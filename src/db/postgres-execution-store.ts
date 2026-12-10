@@ -30,7 +30,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     return {
       query: (sql, values) => client.query(sql, values),
       release: (error) => {
-        void client.query("RESET ordinatio.tenant_id")
+        void client.query("SELECT set_config('ordinatio.tenant_id', '', false)")
           .then(() => client.release(error))
           .catch((resetError) => client.release(resetError instanceof Error ? resetError : new Error(String(resetError))));
       },
@@ -39,6 +39,7 @@ export class PostgresExecutionStore implements ExecutionStore {
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
+    if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
     const client = await this.connect();
     try {
       await client.query("BEGIN");
