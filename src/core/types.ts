@@ -1,0 +1,82 @@
+export type RiskLevel = "low" | "medium" | "high";
+export type RunStatus = "planned" | "awaiting_approval" | "running" | "succeeded" | "failed" | "rejected";
+export type StepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped";
+
+export interface Objective {
+  id: string;
+  description: string;
+  successCriteria: string[];
+  constraints?: string[];
+  requestedBy: string;
+  context?: Record<string, unknown>;
+}
+
+export interface PlannedStep {
+  id: string;
+  description: string;
+  capability: string;
+  input: Record<string, unknown>;
+  dependsOn: string[];
+  risk: RiskLevel;
+  requiresApproval: boolean;
+}
+
+export interface ExecutionPlan {
+  objectiveId: string;
+  rationale: string;
+  steps: PlannedStep[];
+}
+
+export interface CapabilityResult {
+  output: Record<string, unknown>;
+  summary: string;
+}
+
+export interface Capability {
+  id: string;
+  description: string;
+  execute(input: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult>;
+}
+
+export interface ExecutionContext {
+  objective: Objective;
+  plan: ExecutionPlan;
+  completedSteps: ReadonlyMap<string, CapabilityResult>;
+}
+
+export interface StepRecord {
+  step: PlannedStep;
+  status: StepStatus;
+  result?: CapabilityResult;
+  error?: string;
+}
+
+export interface RunRecord {
+  id: string;
+  objective: Objective;
+  plan: ExecutionPlan;
+  status: RunStatus;
+  steps: StepRecord[];
+  createdAt: string;
+  updatedAt: string;
+  evaluation?: Evaluation;
+}
+
+export interface Evaluation {
+  passed: boolean;
+  satisfiedCriteria: string[];
+  unmetCriteria: string[];
+  explanation: string;
+}
+
+export interface Planner {
+  createPlan(objective: Objective): Promise<ExecutionPlan>;
+}
+
+export interface Evaluator {
+  evaluate(objective: Objective, plan: ExecutionPlan, results: ReadonlyMap<string, CapabilityResult>): Promise<Evaluation>;
+}
+
+export interface ApprovalGate {
+  requestApproval(run: RunRecord, steps: PlannedStep[]): Promise<boolean>;
+}
