@@ -1,5 +1,5 @@
 import { MissingCapabilityError } from "./errors.js";
-import type { ExecutionStore } from "./execution-store.js";
+import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { validatePlan } from "./plan-validator.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
@@ -83,6 +83,7 @@ export class Orchestrator {
         if (remaining.length === 0) break;
         if (ready.length === 0) throw new Error("Execution stalled: no pending step is ready to run.");
 
+        await assertLease();
         const record = ready[0]!;
         const capability = this.capabilities.get(record.step.capability);
         if (!capability) throw new MissingCapabilityError(record.step.capability);
@@ -137,9 +138,11 @@ export class Orchestrator {
    * Resume a reconciled interrupted run without replanning or repeating successful steps.
    * Any remaining interrupted/failed/skipped step blocks resumption.
    */
-  async resume(runId: string): Promise<RunRecord> {
+  async resume(runId: string, lease?: WorkerLease): Promise<RunRecord> {
     const store = this.dependencies.store;
     if (!store) throw new Error("Resuming requires a persistent execution store.");
+    if (lease && (lease.runId !== runId || !(await store.isLeaseActive(lease)))) throw new Error("A valid active worker lease is required to resume this run.");
+    const assertLease = async () => { if (lease && !(await store.isLeaseActive(lease))) throw new Error("Worker lease was lost; execution is fenced off."); };
     const run = await store.getRun(runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     if (run.status !== "interrupted") throw new Error("Only interrupted runs can be resumed.");
