@@ -6,7 +6,7 @@ import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
 const run: RunRecord = {
   id: "run-crash-1",
-  objective: { id: "obj-1", description: "Perform an external action", successCriteria: ["Done"], requestedBy: "test" },
+  objective: { id: "obj-1", description: "Perform an external action", successCriteria: ["Done"], tenantId: "tenant-a", requestedBy: "test" },
   plan: { objectiveId: "obj-1", rationale: "test", steps: [{
     id: "send", description: "Send message", capability: "message.send", input: {},
     dependsOn: [], risk: "high", requiresApproval: true,
