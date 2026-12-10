@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { recoverInterruptedRuns } from "../src/core/recovery.js";
+import { reconcileInterruptedStep } from "../src/core/control-plane.js";
 import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
 const run: RunRecord = {
