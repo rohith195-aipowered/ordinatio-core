@@ -1,6 +1,6 @@
 export type RiskLevel = "low" | "medium" | "high";
-export type RunStatus = "planned" | "awaiting_approval" | "running" | "succeeded" | "failed" | "rejected";
-export type StepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped";
+export type RunStatus = "planned" | "awaiting_approval" | "running" | "succeeded" | "failed" | "rejected" | "interrupted";
+export type StepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped" | "interrupted";
 
 export interface Objective {
   id: string;
@@ -10,7 +10,6 @@ export interface Objective {
   requestedBy: string;
   context?: Record<string, unknown>;
 }
-
 export interface PlannedStep {
   id: string;
   description: string;
@@ -20,37 +19,24 @@ export interface PlannedStep {
   risk: RiskLevel;
   requiresApproval: boolean;
 }
-
-export interface ExecutionPlan {
-  objectiveId: string;
-  rationale: string;
-  steps: PlannedStep[];
-}
-
-export interface CapabilityResult {
-  output: Record<string, unknown>;
-  summary: string;
-}
-
+export interface ExecutionPlan { objectiveId: string; rationale: string; steps: PlannedStep[]; }
+export interface CapabilityResult { output: Record<string, unknown>; summary: string; }
 export interface Capability {
   id: string;
   description: string;
   execute(input: Record<string, unknown>, context: ExecutionContext): Promise<CapabilityResult>;
 }
-
 export interface ExecutionContext {
   objective: Objective;
   plan: ExecutionPlan;
   completedSteps: ReadonlyMap<string, CapabilityResult>;
 }
-
 export interface StepRecord {
   step: PlannedStep;
   status: StepStatus;
   result?: CapabilityResult;
   error?: string;
 }
-
 export interface RunRecord {
   id: string;
   objective: Objective;
@@ -61,22 +47,28 @@ export interface RunRecord {
   updatedAt: string;
   evaluation?: Evaluation;
 }
-
 export interface Evaluation {
   passed: boolean;
   satisfiedCriteria: string[];
   unmetCriteria: string[];
   explanation: string;
 }
-
-export interface Planner {
-  createPlan(objective: Objective): Promise<ExecutionPlan>;
+export type ExecutionEventType =
+  | "run.created" | "run.awaiting_approval" | "run.approved" | "run.rejected"
+  | "run.started" | "run.succeeded" | "run.failed" | "run.interrupted"
+  | "step.started" | "step.succeeded" | "step.failed" | "step.skipped"
+  | "step.interrupted" | "run.recovered";
+export interface ExecutionEvent {
+  id: string;
+  runId: string;
+  sequence: number;
+  type: ExecutionEventType;
+  occurredAt: string;
+  stepId?: string;
+  payload?: Record<string, unknown>;
 }
-
+export interface Planner { createPlan(objective: Objective): Promise<ExecutionPlan>; }
 export interface Evaluator {
   evaluate(objective: Objective, plan: ExecutionPlan, results: ReadonlyMap<string, CapabilityResult>): Promise<Evaluation>;
 }
-
-export interface ApprovalGate {
-  requestApproval(run: RunRecord, steps: PlannedStep[]): Promise<boolean>;
-}
+export interface ApprovalGate { requestApproval(run: RunRecord, steps: PlannedStep[]): Promise<boolean>; }
