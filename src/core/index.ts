@@ -5,3 +5,5 @@ export * from "./orchestrator.js";
 export * from "./plan-validator.js";
 export * from "./recovery.js";
 export * from "./types.js";
+
+export * from "./control-plane.js";
