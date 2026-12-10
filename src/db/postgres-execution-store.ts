@@ -1,5 +1,5 @@
-import type { ExecutionStore } from "../core/execution-store.js";
-import type { ExecutionEvent, RunRecord } from "../core/types.js";
+import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore } from "../core/execution-store.js";
+import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.js";
 import type { WorkerLease } from "../core/execution-store.js";
 
 interface QueryResult<Row> { rows: Row[]; }
@@ -66,6 +66,90 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally {
       client.release();
     }
+  }
+
+  async beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult> {
+    if (!key.trim() || !runId.trim() || !stepId.trim() || !payloadHash.trim() || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error("Valid capability identity, payload hash, and positive attempt are required.");
+    const client = await this.pool.connect();
+    try {
+      const inserted = await client.query(
+        `INSERT INTO ordinatio_capability_receipts (logical_key, attempt, run_id, step_id, payload_hash, status)
+         VALUES ($1, $2, $3, $4, $5, 'started')
+         ON CONFLICT (logical_key, attempt) DO NOTHING
+         RETURNING logical_key`,
+        [key, attempt, runId, stepId, payloadHash],
+      );
+      const result = await client.query<{
+        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
+        created_at: Date; updated_at: Date;
+      }>(
+        "SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2",
+        [key, attempt],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error("Capability receipt could not be read after insertion.");
+      if (row.payload_hash !== payloadHash || row.run_id !== runId || row.step_id !== stepId) throw new Error("Capability payload integrity mismatch for the same logical step and attempt.");
+      return { receipt: this.mapReceipt(row), created: inserted.rows.length === 1 };
+    } finally { client.release(); }
+  }
+
+  async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
+    const client = await this.pool.connect();
+    try {
+      const updated = await client.query(
+        `UPDATE ordinatio_capability_receipts
+         SET status = 'completed', result = $3::jsonb, error = NULL, updated_at = NOW()
+         WHERE logical_key = $1 AND attempt = $2 AND status = 'started'
+         RETURNING logical_key`,
+        [key, attempt, JSON.stringify(result)],
+      );
+      const receipt = await this.getCapabilityReceipt(key, attempt);
+      if (!receipt) throw new Error("Capability receipt not found.");
+      if (updated.rows.length === 0 && receipt.status !== "completed") throw new Error(`Cannot complete a capability receipt in ${receipt.status} state.`);
+      return receipt;
+    } finally { client.release(); }
+  }
+
+  async markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt> {
+    const client = await this.pool.connect();
+    try {
+      await client.query(
+        `UPDATE ordinatio_capability_receipts SET status = 'uncertain', error = $3, updated_at = NOW()
+         WHERE logical_key = $1 AND attempt = $2 AND status IN ('started', 'uncertain')`,
+        [key, attempt, error],
+      );
+      const receipt = await this.getCapabilityReceipt(key, attempt);
+      if (!receipt) throw new Error("Capability receipt not found.");
+      if (receipt.status === "completed") throw new Error("A completed capability receipt cannot become uncertain.");
+      if (receipt.status !== "uncertain") throw new Error(`Cannot mark a capability receipt in ${receipt.status} state uncertain.`);
+      return receipt;
+    } finally { client.release(); }
+  }
+
+  async getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null> {
+    const client = await this.pool.connect();
+    try {
+      const result = attempt === undefined
+        ? await client.query<{ logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string; status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null; created_at: Date; updated_at: Date }>(
+            "SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 ORDER BY attempt DESC LIMIT 1", [key])
+        : await client.query<{ logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string; status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null; created_at: Date; updated_at: Date }>(
+            "SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2", [key, attempt]);
+      return result.rows[0] ? this.mapReceipt(result.rows[0]) : null;
+    } finally { client.release(); }
+  }
+
+  private mapReceipt(row: {
+    logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+    status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
+    created_at: Date; updated_at: Date;
+  }): CapabilityReceipt {
+    return {
+      key: row.logical_key, attempt: row.attempt, runId: row.run_id, stepId: row.step_id,
+      payloadHash: row.payload_hash, status: row.status,
+      ...(row.result ? { result: row.result } : {}), ...(row.error ? { error: row.error } : {}),
+      createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+    };
   }
 
   async acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null> {
