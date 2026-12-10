@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { hashCapabilityPayload } from "../src/core/idempotency.js";
+import { StaticPolicyEngine } from "../src/core/policy.js";
 import type { ExecutionPlan, Objective } from "../src/core/types.js";
 
 const objective: Objective = { id: "receipt-objective", description: "Execute one task", successCriteria: ["Done"], tenantId: "tenant-a", requestedBy: "test" };
@@ -16,6 +17,7 @@ function makeOrchestrator(store: MemoryExecutionStore, execute: () => Promise<{ 
     evaluator: { async evaluate() { return { passed: true, satisfiedCriteria: ["Done"], unmetCriteria: [], explanation: "Done" }; } },
     capabilities: [{ id: "provider.call", description: "Provider call", async execute() { return execute(); } }],
     approvalGate: { async requestApproval() { return true; } },
+    policyEngine: new StaticPolicyEngine([{ id: "receipt-test-grant", principal: "test", capability: "provider.call", permissions: [], maxRisk: "high" }]),
     store, createId: (() => { let index = 0; return () => index++ === 0 ? "run-1" : `event-${index}`; })(),
   });
 }
