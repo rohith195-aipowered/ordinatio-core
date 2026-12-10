@@ -13,3 +13,5 @@ export * from "./idempotency.js";
 export * from "./policy.js";
 
 export * from "./tenant-execution-store.js";
+
+export * from "./tenant-identity.js";
