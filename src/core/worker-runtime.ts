@@ -1,0 +1,42 @@
+import type { ExecutionStore, WorkerLease } from "./execution-store.js";
+import type { RunRecord } from "./types.js";
+
+export interface ClaimedRun { run: RunRecord; lease: WorkerLease; }
+export interface WorkerRuntimeOptions { store: ExecutionStore; workerId: string; leaseDurationMs?: number; }
+
+/** Coordinates workers using expiring, token-fenced leases. */
+export class WorkerRuntime {
+  private readonly leaseDurationMs: number;
+
+  constructor(private readonly options: WorkerRuntimeOptions) {
+    if (!options.workerId.trim()) throw new Error("workerId is required.");
+    this.leaseDurationMs = options.leaseDurationMs ?? 30_000;
+    if (!Number.isSafeInteger(this.leaseDurationMs) || this.leaseDurationMs <= 0) throw new Error("leaseDurationMs must be a positive integer.");
+  }
+
+  async claimNext(): Promise<ClaimedRun | null> {
+    const candidates = await this.options.store.listRecoverableRuns();
+    for (const candidate of candidates) {
+      if (candidate.status !== "running" || !candidate.steps.some((step) => step.status === "pending")) continue;
+      const lease = await this.options.store.acquireLease(candidate.id, this.options.workerId, this.leaseDurationMs);
+      if (!lease) continue;
+      const run = await this.options.store.getRun(candidate.id);
+      if (!run || run.status !== "running" || !run.steps.some((step) => step.status === "pending")) {
+        await this.options.store.releaseLease(lease);
+        continue;
+      }
+      return { run, lease };
+    }
+    return null;
+  }
+
+  heartbeat(lease: WorkerLease): Promise<WorkerLease | null> {
+    if (lease.workerId !== this.options.workerId) throw new Error("A worker can only heartbeat its own lease.");
+    return this.options.store.renewLease(lease, this.leaseDurationMs);
+  }
+
+  release(lease: WorkerLease): Promise<boolean> {
+    if (lease.workerId !== this.options.workerId) throw new Error("A worker can only release its own lease.");
+    return this.options.store.releaseLease(lease);
+  }
+}
