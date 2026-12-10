@@ -5,6 +5,7 @@ const objective = {
   id: "demo-001",
   description: "Prepare a concise operational status report.",
   successCriteria: ["A report is produced with the requested title."],
+  tenantId: "demo-tenant",
   requestedBy: "local-demo",
 };
 
