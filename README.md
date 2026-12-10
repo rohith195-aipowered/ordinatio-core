@@ -19,7 +19,9 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 - Operator reconciliation for completed, failed, and explicitly retry-authorized uncertain steps
 - Stable per-step idempotency keys exposed to capability adapters
 - Resumable execution that restores persisted results, skips completed work, and reevaluates the original objective
-- CI for typecheck, tests, and build
+- Expiring worker leases with exclusive claims, token-fenced heartbeats, and safe release
+- PostgreSQL-backed worker lease coordination across processes
+- CI with PostgreSQL 16 integration tests for concurrency, approvals, and leases
 
 ## Architecture boundary
 
@@ -45,7 +47,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply `src/db/migrations/001_execution_store.sql` to a PostgreSQL database, then construct `PostgresExecutionStore` with a `pg.Pool` instance. The caller owns the pool lifecycle.
+Apply migrations `001_execution_store.sql`, `002_approval_decisions.sql`, and `003_worker_leases.sql` in order, then construct `PostgresExecutionStore` with a `pg.Pool` instance. The caller owns the pool lifecycle.
 
 ## Recovery safety
 
@@ -55,4 +57,4 @@ After reconciliation, `Orchestrator.resume(runId)` restores persisted successful
 
 ## Current limitation
 
-Approval decisions are journaled as events, but a dedicated approval-decision record and a production concurrency-safe event-sequence allocator remain future hardening work. The PostgreSQL adapter and migration are implemented; live-database integration tests are not yet configured.
+`WorkerRuntime` currently provides claim, heartbeat, and release primitives; application-specific capability execution remains the caller's responsibility. Lease expiry permits another worker to claim abandoned work, but operators must still reconcile uncertain in-flight capability effects before retrying them.
