@@ -97,17 +97,27 @@ export class PostgresExecutionStore implements ExecutionStore {
   async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
     const client = await this.pool.connect();
     try {
-      const updated = await client.query(
+      const updated = await client.query<{
+        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
+        created_at: Date; updated_at: Date;
+      }>(
         `UPDATE ordinatio_capability_receipts
          SET status = 'completed', result = $3::jsonb, error = NULL, updated_at = NOW()
          WHERE logical_key = $1 AND attempt = $2 AND status = 'started'
-         RETURNING logical_key`,
+         RETURNING *`,
         [key, attempt, JSON.stringify(result)],
       );
-      const receipt = await this.getCapabilityReceipt(key, attempt);
-      if (!receipt) throw new Error("Capability receipt not found.");
-      if (updated.rows.length === 0 && receipt.status !== "completed") throw new Error(`Cannot complete a capability receipt in ${receipt.status} state.`);
-      return receipt;
+      if (updated.rows[0]) return this.mapReceipt(updated.rows[0]);
+      const existing = await client.query<{
+        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
+        created_at: Date; updated_at: Date;
+      }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2", [key, attempt]);
+      const row = existing.rows[0];
+      if (!row) throw new Error("Capability receipt not found.");
+      if (row.status !== "completed") throw new Error(`Cannot complete a capability receipt in ${row.status} state.`);
+      return this.mapReceipt(row);
     } finally { client.release(); }
   }
 
