@@ -1,4 +1,7 @@
 export * from "./errors.js";
+export * from "./execution-store.js";
+export * from "./memory-execution-store.js";
 export * from "./orchestrator.js";
 export * from "./plan-validator.js";
+export * from "./recovery.js";
 export * from "./types.js";
