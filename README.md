@@ -10,7 +10,10 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 - Provider-independent planner and evaluator interfaces
 - Execution-plan validation and dependency-cycle detection
 - Capability registry and execution context
-- Human approval gate for high-risk actions
+- Deny-by-default policy engine with principal/capability grants and deny precedence
+- Capability-declared permission requirements and trusted risk classification
+- Policy decisions journaled before execution; approval requirements derived from policy
+- Human approval gate for policy-sensitive actions
 - Dependency-aware deterministic execution
 - Execution-store abstraction with in-memory and PostgreSQL adapters
 - Atomic PostgreSQL run-snapshot + event writes
@@ -29,7 +32,8 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 
 ```text
 Application -> Objective -> Planner -> Validated Plan
-                                   -> Approval / Policy
+                                   -> Policy Authorization (default deny)
+                                   -> Approval (policy-derived)
                                    -> Capability Runtime
                                    -> Outcome Evaluation
                                    -> Durable State + Event Journal
@@ -50,6 +54,14 @@ pnpm dev
 ## PostgreSQL setup
 
 Apply migrations `001_execution_store.sql`, `002_approval_decisions.sql`, `003_worker_leases.sql`, and `004_capability_receipts.sql` in order, then construct `PostgresExecutionStore` with a `pg.Pool` instance. The caller owns the pool lifecycle.
+
+## Policy and execution governance
+
+Every planned capability is evaluated against an explicit policy grant before execution. Grants bind a requesting principal to a capability, the permissions it may exercise, and the maximum risk it may execute. Explicit deny rules take precedence; missing grants, missing permissions, and risk above the grant maximum are denied. The runtime defaults to deny-all when no policy engine is configured.
+
+Required permissions and risk are declared by trusted capability metadata, not by planner output. An undeclared capability risk is treated as high. Policy decisions are written to the execution journal. Approval requirements are derived from policy grants and trusted capability risk; a planner cannot lower risk or bypass approval by setting its own plan flags. The original approval decision is required again when resuming a gated run.
+
+Configure `StaticPolicyEngine` with explicit `PolicyGrant` entries for the principal and capabilities your application intends to authorize. Production deployments should supply a policy engine backed by their identity, tenancy, and authorization source.
 
 ## Recovery safety
 
