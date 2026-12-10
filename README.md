@@ -17,7 +17,9 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 - Append-only, per-run ordered event history
 - Crash recovery that marks in-flight capabilities interrupted instead of blindly retrying them
 - Operator reconciliation for completed, failed, and explicitly retry-authorized uncertain steps
-- Stable per-step idempotency keys exposed to capability adapters
+- Stable per-step logical idempotency keys and canonical payload-hash integrity checks
+- Durable capability receipt ledger with started, completed, and uncertain states
+- Explicit attempt numbering: a new attempt is created only after operator-authorized retry
 - Resumable execution that restores persisted results, skips completed work, and reevaluates the original objective
 - Expiring worker leases with exclusive claims, token-fenced heartbeats, and safe release
 - PostgreSQL-backed worker lease coordination across processes
@@ -47,14 +49,14 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql`, `002_approval_decisions.sql`, and `003_worker_leases.sql` in order, then construct `PostgresExecutionStore` with a `pg.Pool` instance. The caller owns the pool lifecycle.
+Apply migrations `001_execution_store.sql`, `002_approval_decisions.sql`, `003_worker_leases.sql`, and `004_capability_receipts.sql` in order, then construct `PostgresExecutionStore` with a `pg.Pool` instance. The caller owns the pool lifecycle.
 
 ## Recovery safety
 
-A process can crash after a capability performs an external side effect but before the runtime records success. ORDINATIO marks such a step `interrupted` and requires operator reconciliation. A retry is only authorized after an operator confirms that no external effect occurred. The runtime exposes a stable `runId:stepId` idempotency key to capability adapters; adapters should pass it to providers that support idempotency.
+A process can crash after a capability performs an external side effect but before the runtime records success. ORDINATIO marks such a step `interrupted` and requires operator reconciliation. A retry is only authorized after an operator confirms that no external effect occurred. The runtime writes a durable `started` receipt before invoking a capability and persists the provider result as a `completed` receipt before marking the step successful. The logical idempotency key is always `runId:stepId`; the canonical SHA-256 payload hash is stored separately and rejects changed input for the same attempt. If the provider call throws or the process dies before completion is recorded, the receipt remains or becomes `uncertain` and blocks automatic re-execution. Capability adapters should pass the logical key to providers that support idempotency.
 
-After reconciliation, `Orchestrator.resume(runId)` restores persisted successful results, executes only pending steps, and evaluates the original objective. It refuses to resume while any step remains uncertain or unresolved.
+After reconciliation, `Orchestrator.resume(runId)` restores persisted successful results, executes only pending steps, and evaluates the original objective. It refuses to resume while any step remains uncertain or unresolved. An explicitly authorized retry increments the step attempt; it never overwrites the previous receipt.
 
 ## Current limitation
 
-`WorkerRuntime.claimNext()` claims only interrupted runs whose uncertain steps have already been reconciled and whose remaining work is pending. `executeClaim()` hands the lease to `Orchestrator.resume()`, renews it while execution is active, and releases it on completion. The orchestrator validates the lease before resuming and before each capability step, fencing off workers whose lease was lost. Lease expiry permits another worker to claim abandoned work, but operators must still reconcile uncertain in-flight capability effects before retrying them.
+`WorkerRuntime.claimNext()` claims only interrupted runs whose uncertain steps have already been reconciled and whose remaining work is pending. `executeClaim()` hands the lease to `Orchestrator.resume()`, renews it while execution is active, and releases it on completion. The orchestrator validates the lease before resuming and before each capability step, fencing off workers whose lease was lost. Lease expiry permits another worker to claim abandoned work, but operators must still reconcile uncertain in-flight capability effects before retrying them. Durable receipts narrow the crash window and prevent the runtime from blindly repeating an operation; they cannot guarantee exactly-once external side effects when a provider lacks idempotency support or when a provider accepts an action but its response is lost.
