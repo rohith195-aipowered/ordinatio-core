@@ -36,6 +36,8 @@ export interface ExecutionContext {
 export interface StepRecord {
   step: PlannedStep;
   status: StepStatus;
+  /** Explicit execution attempt; defaults to 1 and changes only after authorized reconciliation. */
+  attempt?: number;
   result?: CapabilityResult;
   error?: string;
 }
