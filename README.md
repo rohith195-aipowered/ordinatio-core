@@ -26,6 +26,8 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 - Resumable execution that restores persisted results, skips completed work, and reevaluates the original objective
 - Expiring worker leases with exclusive claims, token-fenced heartbeats, and safe release
 - PostgreSQL-backed worker lease coordination across processes
+- Mandatory tenant identity on objectives
+- Tenant-scoped execution-store facade isolating run snapshots, event history, receipts, recovery scans, and worker leases
 - CI with PostgreSQL 16 integration tests for concurrency, approvals, and leases
 
 ## Architecture boundary
@@ -62,6 +64,14 @@ Every planned capability is evaluated against an explicit policy grant before ex
 Required permissions and risk are declared by trusted capability metadata, not by planner output. An undeclared capability risk is treated as high. Policy decisions are written to the execution journal. Approval requirements are derived from policy grants and trusted capability risk; a planner cannot lower risk or bypass approval by setting its own plan flags. The original approval decision is required again when resuming a gated run.
 
 Configure `StaticPolicyEngine` with explicit `PolicyGrant` entries for the principal and capabilities your application intends to authorize. Production deployments should supply a policy engine backed by their identity, tenancy, and authorization source.
+
+## Tenant isolation
+
+Every objective must carry a non-empty `tenantId`. Use `TenantExecutionStore(tenantId, backingStore)` as the only execution-store instance supplied to an application's orchestrator, worker runtime, recovery process, and control-plane operations. The facade validates ownership on reads and writes, filters recovery scans, and checks receipt and lease ownership before allowing access. Run IDs are globally unique in the backing store; a tenant cannot overwrite an existing run owned by another tenant.
+
+Treat the backing store as a privileged infrastructure dependency: do not expose it to application handlers, capability implementations, or tenant-facing code. Give each request the scoped facade for its authenticated tenant. Tenant identity must come from trusted authentication/session context, never from planner output or untrusted objective payloads.
+
+**Boundary:** this milestone adds application-layer tenant isolation. It is not yet database-enforced PostgreSQL row-level security. Production hardening still needs database RLS (or equivalent database credentials/schema isolation), authenticated principal-to-tenant resolution, and cross-tenant integration tests against the production database role.
 
 ## Recovery safety
 
