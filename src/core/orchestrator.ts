@@ -1,4 +1,5 @@
 import { MissingCapabilityError } from "./errors.js";
+import { classifyCapabilityError } from "./capability-errors.js";
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { cloneAndFreezeJson, validateObjective, validatePlan } from "./plan-validator.js";
 import { hashCapabilityPayload } from "./idempotency.js";
@@ -292,6 +293,13 @@ export class Orchestrator {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const failure = classifyCapabilityError(error);
+      const failureContext = {
+        error: message,
+        errorCategory: failure.category,
+        retryable: failure.retryable,
+        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+      };
       const active = records.find((record) => record.status === "running");
       if (active) {
         const key = `${run.id}:${active.step.id}`;
@@ -302,13 +310,13 @@ export class Orchestrator {
         }
         active.status = "interrupted";
         active.error = `Outcome uncertain: ${message}`;
-        await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id);
+        await this.record(run, "step.interrupted", { ...failureContext, automaticRetry: false, effectOutcome: "unknown" }, active.step.id);
       } else {
         const firstPending = records.find((record) => record.status === "pending");
         if (firstPending) {
           firstPending.status = "failed";
           firstPending.error = message;
-          await this.record(run, "step.failed", { error: message }, firstPending.step.id);
+          await this.record(run, "step.failed", failureContext, firstPending.step.id);
         }
       }
       if (!active) {
@@ -320,7 +328,7 @@ export class Orchestrator {
         }
       }
       run.status = active ? "interrupted" : "failed";
-      await this.record(run, active ? "run.interrupted" : "run.failed", { error: message, automaticRetry: active ? false : undefined });
+      await this.record(run, active ? "run.interrupted" : "run.failed", { ...failureContext, automaticRetry: active ? false : undefined, effectOutcome: active ? "unknown" : "not_started" });
     }
     await this.finalizeFailedRun(run);
     return run;
@@ -475,6 +483,13 @@ export class Orchestrator {
       }, undefined, lease);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const failure = classifyCapabilityError(error);
+      const failureContext = {
+        error: message,
+        errorCategory: failure.category,
+        retryable: failure.retryable,
+        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+      };
       const active = run.steps.find((step) => step.status === "running");
       if (active) {
         // A thrown capability may have performed its side effect before failing.
@@ -484,12 +499,12 @@ export class Orchestrator {
         if (receipt?.status === "started") await store.markCapabilityUncertain(key, attempt, message);
         active.status = "interrupted";
         active.error = `Outcome uncertain: ${message}`;
-        await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id, lease);
+        await this.record(run, "step.interrupted", { ...failureContext, automaticRetry: false, effectOutcome: "unknown" }, active.step.id, lease);
         run.status = "interrupted";
-        await this.record(run, "run.interrupted", { error: message, automaticRetry: false }, undefined, lease);
+        await this.record(run, "run.interrupted", { ...failureContext, automaticRetry: false, effectOutcome: "unknown" }, undefined, lease);
       } else {
         run.status = "failed";
-        await this.record(run, "run.failed", { error: message, resumed: true }, undefined, lease);
+        await this.record(run, "run.failed", { ...failureContext, resumed: true, effectOutcome: "not_started" }, undefined, lease);
       }
     }
     await this.finalizeFailedRun(run, lease, signal);
