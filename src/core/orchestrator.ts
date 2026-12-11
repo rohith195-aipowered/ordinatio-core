@@ -333,14 +333,13 @@ export class Orchestrator {
   ): Promise<void> {
     run.updatedAt = this.now().toISOString();
     if (!this.dependencies.store) return;
-    const history = await this.dependencies.store.listEvents(run.id);
-    const event: ExecutionEvent = {
-      id: this.createId(), runId: run.id, sequence: history.length + 1,
+    const event: Omit<ExecutionEvent, "sequence"> = {
+      id: this.createId(), runId: run.id,
       type, occurredAt: run.updatedAt,
       ...(stepId ? { stepId } : {}),
       ...(payload ? { payload } : {}),
     };
-    await this.dependencies.store.saveRun(run, event);
+    await this.dependencies.store.appendRunEvent(run, event);
   }
 
   private assertObjective(objective: Objective): void {
