@@ -74,6 +74,14 @@ Treat the backing store as a privileged infrastructure dependency: do not expose
 
 **Boundary:** PostgreSQL RLS now protects the durable execution tables, including runs, events, approval decisions, worker leases, and capability receipts. The adapter requires an explicit tenant context, and composite foreign keys prevent child records from being attached to a run in another tenant. The application must still resolve tenant identity from verified authentication claims and use a non-superuser, non-`BYPASSRLS` database role. The in-memory adapter and application facade remain useful defense-in-depth, not substitutes for database enforcement.
 
+## Input and plan validation
+
+Planner output is treated as untrusted input. Before a run is created, the runtime validates the objective and complete plan: required identifiers and descriptions, objective binding, step-count limits, dependency array shape and uniqueness, dependency references and cycles, risk values, approval flags, and JSON input structure. Plans are limited to 100 steps and 256 KiB serialized; JSON values are bounded by depth and node-count limits.
+
+Capability inputs and objective context must be strict JSON. The canonicalizer rejects undefined values, non-finite numbers, BigInt, functions, symbols, circular references, sparse arrays, custom object prototypes, accessors, non-enumerable properties, and Unicode-normalized key collisions. Strings and keys are normalized to Unicode NFC, object keys are sorted, and negative zero is normalized before hashing. Capability payload hashes use this same canonical representation.
+
+The runtime clones and deeply freezes the validated objective and plan before passing them to the planner, capabilities, evaluator, or approval flow, preventing downstream code from mutating caller-owned input or changing the validated execution definition. Resumed runs validate their persisted objective and plan again before execution.
+
 ## Snapshot compatibility
 
 Every durable `RunRecord` carries a `schemaVersion`. The current format is version `1`; the PostgreSQL adapter stores the version both in the JSON snapshot and in the `snapshot_version` column, with a database check that keeps them consistent. Migration `006_run_snapshot_versioning.sql` upgrades historical unversioned snapshots (v0) to v1. Store reads pass snapshots through the upgrade boundary before exposing them to the runtime. Unknown future versions and inconsistent metadata fail closed; they are never silently interpreted as the current shape. When the snapshot contract changes, add an explicit version-to-version upgrader and a migration before incrementing `CURRENT_RUN_SNAPSHOT_VERSION`.
