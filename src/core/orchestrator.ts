@@ -77,6 +77,38 @@ export class Orchestrator {
     }
   }
 
+  private async executeCapability(
+    capability: Capability,
+    input: Record<string, unknown>,
+    context: ExecutionContext,
+    version?: string,
+  ): Promise<CapabilityResult> {
+    const timeoutMs = this.dependencies.capabilityRegistry
+      ? this.dependencies.capabilityRegistry.resolve(capability.id, version).timeoutMs
+      : undefined;
+    if (timeoutMs === undefined) return capability.execute(input, context);
+    if (context.signal?.aborted) throw context.signal.reason ?? new Error("Execution was cancelled.");
+
+    const controller = new AbortController();
+    const abortFromParent = () => controller.abort(context.signal?.reason ?? new Error("Execution was cancelled."));
+    context.signal?.addEventListener("abort", abortFromParent, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const execution = capability.execute(input, { ...context, signal: controller.signal });
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`Capability ${capability.id}@${version ?? "unversioned"} exceeded its ${timeoutMs}ms execution budget.`);
+          controller.abort(error);
+          reject(error);
+        }, timeoutMs);
+      });
+      return await Promise.race([execution, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      context.signal?.removeEventListener("abort", abortFromParent);
+    }
+  }
+
   async run(objective: Objective): Promise<RunRecord> {
     validateObjective(objective);
     const safeObjective = cloneAndFreezeJson(objective);
@@ -182,7 +214,7 @@ export class Orchestrator {
         record.status = "running";
         await this.record(run, "step.started", { capability: record.step.capability, attempt }, record.step.id);
         const context: ExecutionContext = { objective: safeObjective, plan, completedSteps: completed, idempotencyKey: key };
-        const result = await capability.execute(record.step.input, context);
+        const result = await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
         this.validateCapabilityResult(capability, result, record.step.capabilityVersion);
         if (this.dependencies.store) await this.dependencies.store.completeCapability(key, attempt, result);
         completed.set(record.step.id, result);
@@ -361,7 +393,7 @@ export class Orchestrator {
           idempotencyKey: key, ...(signal ? { signal } : {}),
         };
         await assertLease();
-        const result = await capability.execute(record.step.input, context);
+        const result = await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
         this.validateCapabilityResult(capability, result, record.step.capabilityVersion);
         await assertLease();
         await store.completeCapability(key, attempt, result, lease);
