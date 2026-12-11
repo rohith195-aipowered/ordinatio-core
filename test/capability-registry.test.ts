@@ -175,6 +175,59 @@ describe("CapabilityRegistry", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it("stops awaiting a provider that ignores cancellation after a worker signal aborts", async () => {
+    const store = new MemoryExecutionStore();
+    let signal: AbortSignal | undefined;
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const execute = vi.fn((_input: Record<string, unknown>, context: import("../src/core/types.js").ExecutionContext) => {
+      signal = context.signal;
+      markStarted();
+      return new Promise<{ output: Record<string, unknown>; summary: string }>(() => undefined);
+    });
+    const registered = registration({
+      sideEffect: "read_only", risk: "low", timeoutMs: 5_000, execute,
+    });
+    const registry = new CapabilityRegistry([registered]);
+    const objective: Objective = {
+      tenantId: "tenant-a", id: "objective-cancel", description: "Read billing status",
+      successCriteria: ["Status is read"], requestedBy: "billing-agent",
+    };
+    const step = {
+      id: "read", description: "Read status", capability: "billing.refund", capabilityVersion: "1.0.0",
+      input: { customerId: "cus-1", amount: 125 }, dependsOn: [], risk: "low" as const, requiresApproval: false,
+    };
+    const now = new Date().toISOString();
+    const run = {
+      schemaVersion: 1 as const, id: "run-cancel", objective,
+      plan: { objectiveId: objective.id, rationale: "Resume and cancel.", steps: [step] },
+      status: "interrupted" as const, steps: [{ step, status: "pending" as const }],
+      createdAt: now, updatedAt: now,
+    };
+    await store.saveRun(run, {
+      id: "event-cancel", runId: run.id, sequence: 1, type: "run.interrupted", occurredAt: now,
+    });
+    const orchestrator = new Orchestrator({
+      planner: { async createPlan() { return { objectiveId: objective.id, rationale: "unused", steps: [step] }; } },
+      evaluator: { async evaluate() { return { passed: true, satisfiedCriteria: ["Status is read"], unmetCriteria: [], explanation: "Read." }; } },
+      capabilityRegistry: registry,
+      approvalGate: { async requestApproval() { return true; } },
+      policyEngine: new StaticPolicyEngine([{
+        id: "billing-read-v1", principal: "billing-agent", capability: "billing.refund",
+        permissions: ["billing.refund"], maxRisk: "low", allowedSideEffects: ["read_only"],
+      }]),
+      store,
+    });
+    const controller = new AbortController();
+    const execution = orchestrator.resume(run.id, undefined, controller.signal);
+    await started;
+    controller.abort(new Error("Worker lease lost."));
+    const resumed = await execution;
+    expect(resumed.status).toBe("interrupted");
+    expect(signal?.aborted).toBe(true);
+    expect(await store.getCapabilityReceipt("run-cancel:read", 1)).toMatchObject({ status: "uncertain" });
+  });
+
   it("blocks malformed capability input before invoking the provider", async () => {
     const execute = vi.fn(registration().execute);
     const registry = new CapabilityRegistry([registration({ execute })]);
