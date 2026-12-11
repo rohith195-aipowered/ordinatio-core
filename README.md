@@ -60,6 +60,18 @@ pnpm dev
 
 Apply migrations `001_execution_store.sql` through `007_reconciliation_receipts.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
+## Capability-aware policy intelligence
+
+Policy evaluation receives trusted registry metadata alongside principal, capability identity, permissions, and effective risk:
+
+- Side-effect class must be explicitly authorized by the grant. If omitted, a grant permits only `read_only` and `reversible` operations.
+- Irreversible operations require an explicit `allowedSideEffects: ["irreversible"]` grant and always require approval.
+- Unsupported idempotency is denied unless the grant opts in with `allowUnsupportedIdempotency: true`; an allowed operation still requires approval.
+- Grants can require a compensation capability for irreversible actions and cap the declared timeout with `maxTimeoutMs`.
+- Explicit deny rules retain precedence over grants, and missing grants remain denied.
+
+Each policy decision journals the trusted policy context (capability version, risk, permissions, side effects, idempotency support, compensation identity, and timeout) for later audit. Planner-supplied step risk is not authoritative. Legacy capabilities without registry metadata are treated conservatively as irreversible; their grants must explicitly authorize that class.
+
 ## Capability registry and contracts
 
 Applications can provide a `CapabilityRegistry` instead of a loose capability list. Each registration binds an implementation to an immutable semantic version and trusted metadata:
