@@ -66,6 +66,7 @@ export async function compensateRun(
   const completed = new Map(run.steps.filter((item) => item.status === "succeeded" && item.result)
     .map((item) => [item.step.id, item.result!]));
   const skippedReadOnlyStepIds: string[] = [];
+  const alreadyCompensatedStepIds: string[] = [];
   const work: CompensationWork[] = [];
 
   // Derive reverse dependency order instead of trusting planner array order.
@@ -104,6 +105,18 @@ export async function compensateRun(
       originalIdempotencyKey: `${run.id}:${original.step.id}`,
     };
     dependencies.registry.validateInput(compensation, input);
+    const key = `${run.id}:${original.step.id}:compensation`;
+    const existingReceipt = await dependencies.store.getCapabilityReceipt(key);
+    const payloadHash = hashCapabilityPayload(input);
+    if (existingReceipt && existingReceipt.payloadHash !== payloadHash) {
+      throw new Error(`Compensation receipt integrity mismatch for step ${original.step.id}.`);
+    }
+    if (existingReceipt?.status === "completed") {
+      if (!existingReceipt.result) throw new Error(`Completed compensation receipt for step ${original.step.id} has no result.`);
+      dependencies.registry.validateResult(compensation, existingReceipt.result);
+      alreadyCompensatedStepIds.push(original.step.id);
+      continue;
+    }
     const policy = await dependencies.policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, compensation));
     if (policy.effect === "deny") {
       const reason = `Compensation policy denied ${compensation.id}: ${policy.reason}`;
@@ -152,7 +165,7 @@ export async function compensateRun(
     });
   }
 
-  const compensatedStepIds: string[] = [];
+  const compensatedStepIds: string[] = [...alreadyCompensatedStepIds];
   for (const item of work) {
     if (dependencies.signal?.aborted) {
       return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,

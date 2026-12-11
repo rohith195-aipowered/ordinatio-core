@@ -69,9 +69,14 @@ export class MemoryExecutionStore implements ExecutionStore {
     const receiptId = `${receiptUpdate.key}:${receiptUpdate.attempt}`;
     const currentReceipt = this.receipts.get(receiptId);
     if (!currentReceipt || currentReceipt.runId !== event.runId || currentReceipt.stepId !== receiptUpdate.stepId ||
-        !["started", "uncertain"].includes(currentReceipt.status) ||
+        (!["started", "uncertain"].includes(currentReceipt.status) &&
+          !(receiptUpdate.outcome === "retry" && currentReceipt.status === "failed")) ||
         receiptUpdate.key !== `${event.runId}:${event.stepId}:compensation`) {
-      throw new Error("A matching started or uncertain compensation receipt is required.");
+      throw new Error("A matching reconcilable compensation receipt is required.");
+    }
+    const activeLease = this.leases.get(event.runId);
+    if (activeLease && Date.parse(activeLease.expiresAt) > Date.now()) {
+      throw new Error("Cannot reconcile compensation while a worker lease is active.");
     }
     const sequence = (this.events.get(event.runId) ?? []).length + 1;
     const appended: ExecutionEvent = { ...structuredClone(event), sequence };
