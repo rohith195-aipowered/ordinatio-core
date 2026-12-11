@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
+import { recoverInterruptedRuns } from "../src/core/recovery.js";
+import { hashCapabilityPayload } from "../src/core/idempotency.js";
 import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
 const connectionString = process.env.TEST_DATABASE_URL;
