@@ -64,6 +64,58 @@ Application -> Objective -> Planner -> Validated Plan
 
 The core does not depend on a specific model provider, database, UI, or customer workflow. Those are adapters around the execution contract.
 
+## Thin reference host (GAP-003)
+
+`src/examples/reference-host.ts` is the application composition root. It is intentionally not an HTTP server or dashboard: the consuming application supplies verified authentication claims, a PostgreSQL-backed store factory, planner/evaluator, registered capabilities, policy and approval adapters, and an operator-authorization adapter.
+
+The host resolves tenant membership before constructing the store, wraps the backing store in `TenantExecutionStore`, and does not expose the backing store. Tenant and principal identifiers on submitted objectives are injected from the verified identity rather than accepted from the request payload. Operator reconciliation is unavailable unless the application's authorization adapter approves the authenticated context.
+
+Example composition from an application after its authentication middleware has verified the token:
+
+```ts
+import { Pool } from "pg";
+import { PostgresExecutionStore } from "../db/postgres-execution-store.js";
+import { createReferenceHost } from "./reference-host.js";
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+// req.auth.identity must be populated by trusted token-verification middleware.
+// Never construct VerifiedIdentity from request-body fields.
+const host = createReferenceHost({
+  identity: req.auth.identity,
+  tenantId: req.params.tenantId,
+  workerId: process.env.WORKER_ID!,
+  createStore: (trustedTenantId) => new PostgresExecutionStore(pool, trustedTenantId),
+  capabilities: capabilityRegistrations,
+  planner,
+  evaluator,
+  policyEngine,
+  approvalGate,
+  authorizeOperator: (context) => authorization.canOperate(context),
+});
+
+// Complete recovery before accepting new objectives or claiming work.
+const startup = await host.start();
+logger.info(startup, "ORDINATIO recovery complete");
+
+// The host injects tenantId and requestedBy from verified identity.
+const run = await host.submit({
+  id: crypto.randomUUID(),
+  description: "Prepare a launch research brief",
+  successCriteria: ["The brief contains verified market evidence"],
+});
+
+// The application worker loop can call executeNext() on each polling cycle.
+const resumed = await host.executeNext();
+const execution = await host.inspect(run.id);
+
+// For uncertain effects, expose reconcileStep/reconcileCompensation only
+// through an operator-authorized application route. Never retry uncertain
+// external effects without explicit confirmation that no effect occurred.
+```
+
+The reference host exposes `start`, `submit`, `executeNext`, `inspect`, `reconcileStep`, `reconcileCompensation`, and `resumeCompensation`. The application owns the PostgreSQL pool lifecycle and must use a non-superuser, non-`BYPASSRLS` database role. See `test/reference-host.test.ts` for tenant identity, approval, execution, event inspection, startup ordering, and operator authorization coverage.
+
 ## Run locally
 
 ```bash
