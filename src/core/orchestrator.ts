@@ -4,6 +4,7 @@ import { cloneAndFreezeJson, validateObjective, validatePlan } from "./plan-vali
 import { hashCapabilityPayload } from "./idempotency.js";
 import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js";
 import type { PolicyEngine } from "./policy.js";
+import { CapabilityRegistry } from "./capability-registry.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
@@ -30,7 +31,8 @@ function approvalBinding(
 export interface OrchestratorDependencies {
   planner: Planner;
   evaluator: Evaluator;
-  capabilities: Capability[];
+  capabilities?: Capability[];
+  capabilityRegistry?: CapabilityRegistry;
   approvalGate: ApprovalGate;
   policyEngine?: PolicyEngine;
   store?: ExecutionStore;
@@ -45,9 +47,34 @@ export class Orchestrator {
   private readonly createId: () => string;
 
   constructor(private readonly dependencies: OrchestratorDependencies) {
-    this.capabilities = new Map(dependencies.capabilities.map((capability) => [capability.id, capability]));
+    this.capabilities = new Map((dependencies.capabilities ?? []).map((capability) => [capability.id, capability]));
+    if (!dependencies.capabilityRegistry && this.capabilities.size === 0) {
+      throw new Error("At least one capability or a capability registry must be configured.");
+    }
     this.now = dependencies.now ?? (() => new Date());
     this.createId = dependencies.createId ?? (() => crypto.randomUUID());
+  }
+
+  private resolveCapability(id: string, version?: string): Capability {
+    if (this.dependencies.capabilityRegistry) return this.dependencies.capabilityRegistry.resolve(id, version);
+    if (version) throw new Error(`Capability version ${version} requires a capability registry.`);
+    const capability = this.capabilities.get(id);
+    if (!capability) throw new MissingCapabilityError(id);
+    return capability;
+  }
+
+  private validateCapabilityInput(capability: Capability, input: Record<string, unknown>): void {
+    if (this.dependencies.capabilityRegistry) {
+      const registered = this.dependencies.capabilityRegistry.resolve(capability.id);
+      this.dependencies.capabilityRegistry.validateInput(registered, input);
+    }
+  }
+
+  private validateCapabilityResult(capability: Capability, result: CapabilityResult): void {
+    if (this.dependencies.capabilityRegistry) {
+      const registered = this.dependencies.capabilityRegistry.resolve(capability.id);
+      this.dependencies.capabilityRegistry.validateResult(registered, result);
+    }
   }
 
   async run(objective: Objective): Promise<RunRecord> {
@@ -70,8 +97,8 @@ export class Orchestrator {
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
     const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>();
     for (const step of plan.steps) {
-      const capability = this.capabilities.get(step.capability);
-      if (!capability) throw new MissingCapabilityError(step.capability);
+      const capability = this.resolveCapability(step.capability, step.capabilityVersion);
+      this.validateCapabilityInput(capability, step.input);
       const decision = await policyEngine.evaluate(capabilityPolicyRequest(safeObjective.requestedBy, capability));
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
         policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval,
@@ -126,8 +153,8 @@ export class Orchestrator {
         if (ready.length === 0) throw new Error("Execution stalled: no pending step is ready to run.");
 
         const record = ready[0]!;
-        const capability = this.capabilities.get(record.step.capability);
-        if (!capability) throw new MissingCapabilityError(record.step.capability);
+        const capability = this.resolveCapability(record.step.capability, record.step.capabilityVersion);
+        this.validateCapabilityInput(capability, record.step.input);
 
         const key = `${run.id}:${record.step.id}`;
         const attempt = record.attempt ?? 1;
@@ -154,6 +181,7 @@ export class Orchestrator {
         await this.record(run, "step.started", { capability: record.step.capability, attempt }, record.step.id);
         const context: ExecutionContext = { objective: safeObjective, plan, completedSteps: completed, idempotencyKey: key };
         const result = await capability.execute(record.step.input, context);
+        this.validateCapabilityResult(capability, result);
         if (this.dependencies.store) await this.dependencies.store.completeCapability(key, attempt, result);
         completed.set(record.step.id, result);
         record.result = result;
@@ -240,8 +268,8 @@ export class Orchestrator {
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
     const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>();
     for (const step of run.plan.steps) {
-      const capability = this.capabilities.get(step.capability);
-      if (!capability) throw new MissingCapabilityError(step.capability);
+      const capability = this.resolveCapability(step.capability, step.capabilityVersion);
+      this.validateCapabilityInput(capability, step.input);
       const decision = await policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, capability));
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
         policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval, resumed: true,
@@ -299,8 +327,8 @@ export class Orchestrator {
 
         const record = ready[0]!;
         await assertLease();
-        const capability = this.capabilities.get(record.step.capability);
-        if (!capability) throw new MissingCapabilityError(record.step.capability);
+        const capability = this.resolveCapability(record.step.capability, record.step.capabilityVersion);
+        this.validateCapabilityInput(capability, record.step.input);
         record.status = "running";
         await this.record(run, "step.started", {
           capability: record.step.capability, resumed: true,
@@ -330,6 +358,7 @@ export class Orchestrator {
         };
         await assertLease();
         const result = await capability.execute(record.step.input, context);
+        this.validateCapabilityResult(capability, result);
         await assertLease();
         await store.completeCapability(key, attempt, result, lease);
         record.result = result;
