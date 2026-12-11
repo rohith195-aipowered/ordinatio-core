@@ -318,28 +318,28 @@ integration("PostgresExecutionStore integration", () => {
     );
     await store.completeCapability(receiptKey, 1, researchResult);
 
-    let eventNumber = 0;
+    // A crashed process may still own an unexpired lease when this process starts.
+    const abandonedLease = await store.acquireLease(isolatedRunId, `crashed-worker-${isolatedRunId}`, 100);
+    expect(abandonedLease).not.toBeNull();
     const recoveryWorkers = [
       new WorkerRuntime({ store, workerId: `recovery-worker-a-${isolatedRunId}`, leaseDurationMs: 30_000 }),
       new WorkerRuntime({ store, workerId: `recovery-worker-b-${isolatedRunId}`, leaseDurationMs: 30_000 }),
     ];
-    const recoveryResults = await Promise.all(recoveryWorkers.map((recoveryWorker, index) =>
-      recoveryWorker.recoverRunsOnStartup({
-        createId: () => `recovered-${isolatedRunId}-${index}-${++eventNumber}`,
-      }),
+    const startupRecoveries = await Promise.all(recoveryWorkers.map((recoveryWorker) =>
+      recoveryWorker.recoverRunsOnStartup(),
     ));
-    const recovered = recoveryResults.flat();
-    const recoveredRun = recovered.find((item) => item.id === isolatedRunId);
-    expect(recovered.filter((item) => item.id === isolatedRunId)).toHaveLength(1);
-    expect((await store.listEvents(isolatedRunId)).filter((event) => event.type === "run.recovered")).toHaveLength(1);
+    expect(startupRecoveries.flat().some((item) => item.id === isolatedRunId)).toBe(false);
+
+    // A later polling cycle must recover the run after the abandoned lease expires.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const worker = new WorkerRuntime({ store, workerId: `restart-worker-${isolatedRunId}`, leaseDurationMs: 30_000 });
+    const claim = await worker.claimNext();
+    const recoveredRun = await store.getRun(isolatedRunId);
     expect(recoveredRun?.steps[0]).toMatchObject({
       status: "succeeded", attempt: 1, result: researchResult,
     });
     expect(recoveredRun?.steps[1]?.status).toBe("pending");
-
-    // A fresh worker process claims the recovered run and resumes it under a new lease.
-    const worker = new WorkerRuntime({ store, workerId: `restart-worker-${isolatedRunId}`, leaseDurationMs: 30_000 });
-    const claim = await worker.claimNext();
+    expect((await store.listEvents(isolatedRunId)).filter((event) => event.type === "run.recovered")).toHaveLength(1);
     expect(claim?.run.id).toBe(isolatedRunId);
     const competingLease = await store.acquireLease(isolatedRunId, "competing-worker", 30_000);
     expect(competingLease).toBeNull();
