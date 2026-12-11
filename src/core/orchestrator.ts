@@ -194,6 +194,18 @@ export class Orchestrator {
     const assertLease = async () => { if (lease && !(await store.isLeaseActive(lease))) throw new Error("Worker lease was lost; execution is fenced off."); };
     const run = await store.getRun(runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
+    validateObjective(run.objective);
+    validatePlan(run.plan, run.objective.id);
+    const safeObjective = cloneAndFreezeJson(run.objective);
+    const safePlan = cloneAndFreezeJson(run.plan);
+    run.objective = safeObjective;
+    run.plan = safePlan;
+    const validatedSteps = new Map(safePlan.steps.map((step) => [step.id, step]));
+    for (const stepRecord of run.steps) {
+      const validatedStep = validatedSteps.get(stepRecord.step.id);
+      if (!validatedStep) throw new Error(`Persisted step ${stepRecord.step.id} is not present in the validated plan.`);
+      stepRecord.step = validatedStep;
+    }
     if (run.status !== "interrupted") throw new Error("Only interrupted runs can be resumed.");
     if (run.steps.some((step) => step.status === "interrupted" || step.status === "running")) {
       throw new Error("Reconcile every uncertain in-flight step before resuming.");
@@ -342,12 +354,4 @@ export class Orchestrator {
     await this.dependencies.store.appendRunEvent(run, event);
   }
 
-  private assertObjective(objective: Objective): void {
-    if (!objective.tenantId?.trim() || !objective.id.trim() || !objective.description.trim() || !objective.requestedBy.trim()) {
-      throw new Error("Objective tenantId, id, description, and requestedBy are required.");
-    }
-    if (objective.successCriteria.length === 0 || objective.successCriteria.some((criterion) => !criterion.trim())) {
-      throw new Error("At least one non-empty success criterion is required.");
-    }
-  }
 }
