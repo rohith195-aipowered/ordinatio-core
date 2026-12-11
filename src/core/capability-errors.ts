@@ -31,10 +31,11 @@ export class CapabilityExecutionError extends Error {
     this.category = options.category;
 
     if (options.category === "rate_limited") {
-      if (!Number.isSafeInteger(options.retryAfterMs) || (options.retryAfterMs ?? 0) < 0) {
+      const retryAfterMs = options.retryAfterMs;
+      if (typeof retryAfterMs !== "number" || !Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0) {
         throw new Error("A rate-limited capability error requires a non-negative integer retryAfterMs.");
       }
-      this.retryAfterMs = options.retryAfterMs;
+      this.retryAfterMs = retryAfterMs;
     } else if (options.retryAfterMs !== undefined) {
       throw new Error("retryAfterMs is only valid for rate-limited capability errors.");
     }
