@@ -25,6 +25,8 @@ export interface WorkerLease {
 /** Persist snapshots and events atomically; implementations serialize writes per run. */
 export interface ExecutionStore {
   saveRun(run: RunRecord, event: ExecutionEvent): Promise<void>;
+  /** Atomically allocates the next per-run event sequence and persists its snapshot. */
+  appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent>;
   beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult>;
   completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt>;
   markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt>;
