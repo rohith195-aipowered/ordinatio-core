@@ -48,8 +48,10 @@ export async function compensateRun(
   if (!["failed", "interrupted"].includes(run.status)) throw new Error("Only failed or interrupted runs can enter compensation.");
   const now = dependencies.now ?? (() => new Date());
   const createId = dependencies.createId ?? (() => crypto.randomUUID());
-  const appendEvent = (event: Omit<ExecutionEvent, "sequence">) =>
-    dependencies.store.appendRunEvent(run, event, dependencies.lease);
+  const appendEvent = (event: Omit<ExecutionEvent, "sequence">) => {
+    run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+    return dependencies.store.appendRunEvent(run, { ...event, occurredAt: run.updatedAt }, dependencies.lease);
+  };
   const assertLease = async () => {
     if (dependencies.lease && !(await dependencies.store.isLeaseActive(dependencies.lease))) {
       throw new Error("Worker lease was lost; saga compensation is fenced off.");
