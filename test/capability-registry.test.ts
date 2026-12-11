@@ -120,7 +120,7 @@ describe("CapabilityRegistry", () => {
       approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
       policyEngine: new StaticPolicyEngine([{
         id: "refund-policy-v1", principal: "billing-agent", capability: "billing.refund",
-        permissions: ["billing.refund"], maxRisk: "high",
+        permissions: ["billing.refund"], maxRisk: "high", allowedSideEffects: ["irreversible"],
       }]),
     });
     const result = await orchestrator.run(objective);
