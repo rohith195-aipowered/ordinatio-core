@@ -150,6 +150,7 @@ integration("PostgresExecutionStore integration", () => {
     await store.beginCapability(key, isolatedRunId, "send", "payload-hash", 1);
     await store.markCapabilityUncertain(key, 1, "provider timeout");
     const result = { output: { providerId: "pg-123" }, summary: "Confirmed by operator" };
+    const expectedRunUpdatedAt = interrupted.updatedAt;
     interrupted.steps[0] = { step, status: "succeeded", attempt: 1, result };
     interrupted.updatedAt = new Date().toISOString();
     await store.reconcileInterruptedStep(interrupted, {
@@ -157,7 +158,7 @@ integration("PostgresExecutionStore integration", () => {
       occurredAt: interrupted.updatedAt, stepId: "send",
       payload: { outcome: "completed", operatorId: "operator-1", reason: "Provider record verified" },
     }, {
-      key, runId: isolatedRunId, stepId: "send", attempt: 1, outcome: "completed", result,
+      key, runId: isolatedRunId, stepId: "send", attempt: 1, expectedRunUpdatedAt, outcome: "completed", result,
     });
     expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({ status: "succeeded", result });
     expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
