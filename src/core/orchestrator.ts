@@ -99,9 +99,11 @@ export class Orchestrator {
     for (const step of plan.steps) {
       const capability = this.resolveCapability(step.capability, step.capabilityVersion);
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
-      const decision = await policyEngine.evaluate(capabilityPolicyRequest(safeObjective.requestedBy, capability));
+      const policyContext = capabilityPolicyRequest(safeObjective.requestedBy, capability);
+      const decision = await policyEngine.evaluate(policyContext);
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
         policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval,
+        policyContext,
       }, step.id);
       if (decision.effect === "deny") {
         run.status = "rejected";
@@ -270,9 +272,11 @@ export class Orchestrator {
     for (const step of run.plan.steps) {
       const capability = this.resolveCapability(step.capability, step.capabilityVersion);
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
-      const decision = await policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, capability));
+      const policyContext = capabilityPolicyRequest(run.objective.requestedBy, capability);
+      const decision = await policyEngine.evaluate(policyContext);
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
-        policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval, resumed: true,
+        policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval,
+        policyContext, resumed: true,
       }, step.id, lease);
       if (decision.effect === "deny") throw new Error(`Policy denied resumed capability ${step.capability}: ${decision.reason}`);
       policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval });
