@@ -1,4 +1,4 @@
-import type { ExecutionStore } from "./execution-store.js";
+import type { CapabilityReceiptReconciliation, ExecutionStore } from "./execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 
 export type InterruptedStepResolution =
@@ -61,6 +61,13 @@ export async function reconcileInterruptedStep(
       ...(request.resolution.outcome === "retry" ? { confirmNoExternalEffect: true, attempt: step.attempt } : {}),
     },
   };
-  await store.appendRunEvent(run, event);
+  const attempt = step.attempt ?? 1;
+  const key = run.id + ":" + step.step.id;
+  const receipt: CapabilityReceiptReconciliation = request.resolution.outcome === "completed"
+    ? { key, runId: run.id, stepId: step.step.id, attempt, outcome: "completed", result: request.resolution.result }
+    : request.resolution.outcome === "failed"
+      ? { key, runId: run.id, stepId: step.step.id, attempt, outcome: "failed", error: "Operator confirmed failure: " + request.reason }
+      : { key, runId: run.id, stepId: step.step.id, attempt, outcome: "retry", error: "Operator authorized retry after confirming no external effect: " + request.reason };
+  await store.reconcileInterruptedStep(run, event, receipt);
   return run;
 }
