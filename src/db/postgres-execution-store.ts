@@ -91,10 +91,10 @@ export class PostgresExecutionStore implements ExecutionStore {
       await client.query("BEGIN");
       // Create the lock row once. Concurrent first writers converge on the same row.
       await client.query(
-        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, created_at, updated_at)
-         VALUES ($1, $7, $2, $3, $4::jsonb, $5, $6)
+        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
+         VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6)
          ON CONFLICT (id) DO NOTHING`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId],
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
       );
       await client.query("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
       const sequenceResult = await client.query<{ last_sequence: string }>(
@@ -107,9 +107,9 @@ export class PostgresExecutionStore implements ExecutionStore {
       }
       await client.query(
         `UPDATE ordinatio_runs
-         SET status = $2, objective_id = $3, snapshot = $4::jsonb, updated_at = $5
+         SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5
          WHERE id = $1`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt],
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
       );
       await client.query(
         `INSERT INTO ordinatio_execution_events
