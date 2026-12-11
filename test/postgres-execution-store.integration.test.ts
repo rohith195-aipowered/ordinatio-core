@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
+import type { CapabilityReceiptReconciliation } from "../src/core/execution-store.js";
 import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -178,6 +179,59 @@ integration("PostgresExecutionStore integration", () => {
     expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({ type: "step.reconciled", sequence: 2 });
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
+
+  it("atomically reconciles an uncertain compensation receipt and refuses active-worker races", async () => {
+    const isolatedRunId = `saga-reconcile-${crypto.randomUUID()}`;
+    const step = {
+      id: "create", description: "Create external record", capability: "provider.create",
+      input: { externalId: "x-1" }, dependsOn: [], risk: "low" as const, requiresApproval: false,
+    };
+    const sagaRun: RunRecord = {
+      ...run, id: isolatedRunId,
+      objective: { ...run.objective, id: `obj-${isolatedRunId}` },
+      plan: { objectiveId: `obj-${isolatedRunId}`, rationale: "Saga reconciliation", steps: [step] },
+      status: "failed",
+      steps: [{ step, status: "succeeded", result: { output: { id: "x-1" }, summary: "Created" } }],
+    };
+    await store.appendRunEvent(sagaRun, {
+      id: `created-${isolatedRunId}`, runId: isolatedRunId, type: "run.created", occurredAt: sagaRun.createdAt,
+    });
+    const key = `${isolatedRunId}:create:compensation`;
+    await store.beginCapability(key, isolatedRunId, "create::compensation", "compensation-hash", 1);
+    await store.markCapabilityUncertain(key, 1, "provider timeout");
+
+    const activeLease = await store.acquireLease(isolatedRunId, "saga-worker", 30_000);
+    expect(activeLease).not.toBeNull();
+    const expectedRunUpdatedAt = sagaRun.updatedAt;
+    const result = { output: { cancelled: true }, summary: "Cancellation verified" };
+    const update: CapabilityReceiptReconciliation = {
+      key, runId: isolatedRunId, stepId: "create::compensation", attempt: 1,
+      expectedRunUpdatedAt, outcome: "completed", result,
+    };
+    await expect(store.reconcileCompensationReceipt({
+      id: `blocked-${isolatedRunId}`, runId: isolatedRunId,
+      type: "saga.compensation.reconciled", occurredAt: new Date().toISOString(),
+      stepId: "create", payload: { outcome: "completed", operatorId: "operator-1", reason: "Verified" },
+    }, update)).rejects.toThrow(/worker lease is active/i);
+    await store.releaseLease(activeLease!);
+
+    await store.reconcileCompensationReceipt({
+      id: `reconciled-${isolatedRunId}`, runId: isolatedRunId,
+      type: "saga.compensation.reconciled", occurredAt: new Date().toISOString(),
+      stepId: "create", payload: { outcome: "completed", operatorId: "operator-1", reason: "Verified" },
+    }, update);
+    expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
+    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({
+      type: "saga.compensation.reconciled", stepId: "create",
+    });
+    await expect(store.reconcileCompensationReceipt({
+      id: `duplicate-${isolatedRunId}`, runId: isolatedRunId,
+      type: "saga.compensation.reconciled", occurredAt: new Date().toISOString(),
+      stepId: "create", payload: { outcome: "completed", operatorId: "operator-1", reason: "Duplicate" },
+    }, update)).rejects.toThrow(/reconcilable compensation receipt/i);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
   it("persists approval decisions in the dedicated decision table", async () => {
     const current = await store.getRun(runId);
     if (!current) throw new Error("Expected seeded run.");

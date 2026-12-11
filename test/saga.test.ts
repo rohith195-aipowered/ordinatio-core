@@ -4,7 +4,7 @@ import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { compensateRun } from "../src/core/saga.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
-import { reconcileInterruptedCompensation, reconcileInterruptedStep } from "../src/core/control-plane.js";
+import { reconcileInterruptedCompensation, reconcileInterruptedStep, resumeSagaCompensation } from "../src/core/control-plane.js";
 import type { ExecutionEvent, Objective, RunRecord } from "../src/core/types.js";
 
 const objective: Objective = {
@@ -226,6 +226,192 @@ describe("Saga compensation", () => {
     expect(events.find((event) => event.type === "saga.completed")?.payload).toMatchObject({
       status: "compensated", compensatedStepIds: ["create-b", "create-a"],
     });
+  });
+
+  it("resumes an interrupted saga after an operator confirms compensation completed without replaying it", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const order: string[] = [];
+    const cancel = vi.fn(async (input: Record<string, unknown>) => {
+      order.push(String(input.originalStepId));
+      if (input.originalStepId === "create-b") throw new Error("connection lost after request");
+      return { output: { cancelled: true }, summary: "Cancelled" };
+    });
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    const append = async (type: ExecutionEvent["type"], id: string) => {
+      run.updatedAt = new Date(Date.parse(run.updatedAt) + 1).toISOString();
+      await store.appendRunEvent(run, {
+        id, runId: run.id, type, occurredAt: run.updatedAt,
+      });
+    };
+    await append("saga.started", "saga-started-1");
+    const interrupted = await compensateRun(run, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+      store,
+    });
+    expect(interrupted.status).toBe("interrupted");
+    await append("saga.interrupted", "saga-interrupted-1");
+
+    await reconcileInterruptedCompensation(store, {
+      runId: run.id, originalStepId: "create-b", operatorId: "operator-1",
+      reason: "Provider dashboard confirms the cancellation completed.",
+      resolution: { outcome: "completed", result: { output: { cancelled: true }, summary: "Confirmed cancelled" } },
+    });
+    // Simulate a process crash immediately after the operator-authorized saga start was journaled.
+    run.updatedAt = new Date(Date.parse(run.updatedAt) + 1).toISOString();
+    await store.appendRunEvent(run, {
+      id: "operator-resume-started-before-crash", runId: run.id,
+      type: "saga.started", occurredAt: run.updatedAt,
+      payload: { trigger: "operator_reconciliation", operatorId: "operator-1" },
+    });
+    const resumed = await resumeSagaCompensation(store, { runId: run.id, workerId: "operator-worker" }, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+    });
+
+    expect(resumed.status).toBe("compensated");
+    expect(resumed.compensatedStepIds).toEqual(["create-b", "create-a"]);
+    expect(order).toEqual(["create-b", "create-a"]);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(await store.getCapabilityReceipt(`${run.id}:create-b:compensation`, 1)).toMatchObject({ status: "completed" });
+    const events = await store.listEvents(run.id);
+    expect(events.map((event) => event.type)).toContain("saga.compensation.reconciled");
+    expect(events.filter((event) => event.type === "saga.started")).toHaveLength(3);
+    expect(events.at(-1)?.type).toBe("saga.completed");
+  });
+
+  it("requires a second explicit no-effect confirmation before retrying a failed compensation", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async () => {
+      if (cancel.mock.calls.length === 1) throw new Error("provider rejected before applying cancellation");
+      return { output: { cancelled: true }, summary: "Cancelled on retry" };
+    });
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    const append = async (type: ExecutionEvent["type"], id: string) => {
+      run.updatedAt = new Date(Date.parse(run.updatedAt) + 1).toISOString();
+      await store.appendRunEvent(run, { id, runId: run.id, type, occurredAt: run.updatedAt });
+    };
+    await append("saga.started", "saga-started-retry");
+    const interrupted = await compensateRun(run, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+      store,
+    });
+    expect(interrupted.status).toBe("interrupted");
+    await append("saga.interrupted", "saga-interrupted-retry");
+
+    await reconcileInterruptedCompensation(store, {
+      runId: run.id, originalStepId: "create-b", operatorId: "operator-1",
+      reason: "Provider returned a definitive rejection.",
+      resolution: { outcome: "failed" },
+    });
+    expect(await store.getCapabilityReceipt(`${run.id}:create-b:compensation`, 1)).toMatchObject({ status: "failed" });
+
+    await reconcileInterruptedCompensation(store, {
+      runId: run.id, originalStepId: "create-b", operatorId: "operator-1",
+      reason: "Provider confirms no cancellation was applied; retry is safe.",
+      resolution: { outcome: "retry", confirmNoExternalEffect: true },
+    });
+    const resumed = await resumeSagaCompensation(store, { runId: run.id, workerId: "operator-worker" }, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+    });
+
+    expect(resumed.status).toBe("compensated");
+    expect(cancel).toHaveBeenCalledTimes(3);
+    expect(await store.getCapabilityReceipt(`${run.id}:create-b:compensation`, 1)).toMatchObject({ status: "reconciled" });
+    expect(await store.getCapabilityReceipt(`${run.id}:create-b:compensation`, 2)).toMatchObject({ status: "completed" });
+    const events = await store.listEvents(run.id);
+    expect(events.map((event) => event.type)).toContain("saga.compensation.retry_authorized");
+    expect(events.at(-1)?.type).toBe("saga.completed");
+  });
+
+  it("rejects saga resume without a fresh operator reconciliation or while another worker owns the lease", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async () => { throw new Error("provider timeout"); });
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    await store.appendRunEvent(run, {
+      id: "saga-started-guard", runId: run.id, type: "saga.started", occurredAt: new Date(2).toISOString(),
+    });
+    run.updatedAt = new Date(2).toISOString();
+    const interrupted = await compensateRun(run, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } }, store,
+    });
+    expect(interrupted.status).toBe("interrupted");
+    run.updatedAt = new Date(Date.parse(run.updatedAt) + 1).toISOString();
+    await store.appendRunEvent(run, {
+      id: "saga-interrupted-guard", runId: run.id, type: "saga.interrupted", occurredAt: run.updatedAt,
+    });
+
+    const dependencies = {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+    };
+    await expect(resumeSagaCompensation(store, { runId: run.id, workerId: "worker-a" }, dependencies))
+      .rejects.toThrow(/operator reconciliation/i);
+    await reconcileInterruptedCompensation(store, {
+      runId: run.id, originalStepId: "create-b", operatorId: "operator-1",
+      reason: "Provider confirms cancellation completed.",
+      resolution: { outcome: "completed", result: { output: { cancelled: true }, summary: "Verified" } },
+    });
+    const lease = await store.acquireLease(run.id, "worker-b", 60_000);
+    expect(lease).not.toBeNull();
+    await expect(resumeSagaCompensation(store, { runId: run.id, workerId: "worker-a" }, dependencies))
+      .rejects.toThrow(/another worker/i);
+    await store.releaseLease(lease!);
+  });
+
+  it("reconciles a saga interrupted by process death before its first terminal saga event", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async () => {
+      if (cancel.mock.calls.length === 1) throw new Error("process lost provider response");
+      return { output: { cancelled: true }, summary: "Cancelled" };
+    });
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    run.updatedAt = new Date(Date.parse(run.updatedAt) + 1).toISOString();
+    await store.appendRunEvent(run, {
+      id: "initial-saga-started", runId: run.id, type: "saga.started",
+      occurredAt: run.updatedAt, payload: { trigger: "forward_failure" },
+    });
+    const first = await compensateRun(run, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } }, store,
+    });
+    expect(first.status).toBe("interrupted");
+    // Simulate a crash here: no saga.interrupted terminal event was written.
+    await reconcileInterruptedCompensation(store, {
+      runId: run.id, originalStepId: "create-b", operatorId: "operator-1",
+      reason: "Provider audit confirms the cancellation completed.",
+      resolution: { outcome: "completed", result: { output: { cancelled: true }, summary: "Verified" } },
+    });
+    const resumed = await resumeSagaCompensation(store, { runId: run.id, workerId: "recovery-worker" }, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+    });
+    expect(resumed.status).toBe("compensated");
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
   });
 
 });

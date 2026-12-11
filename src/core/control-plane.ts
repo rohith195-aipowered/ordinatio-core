@@ -1,5 +1,9 @@
 import type { CapabilityReceiptReconciliation, ExecutionStore } from "./execution-store.js";
-import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
+import type { CapabilityRegistry } from "./capability-registry.js";
+import { hashCapabilityPayload } from "./idempotency.js";
+import { compensateRun, type SagaCompensationResult } from "./saga.js";
+import type { PolicyEngine } from "./policy.js";
+import type { ApprovalGate, CapabilityResult, ExecutionEvent, ExecutionEventType, RunRecord } from "./types.js";
 
 export type InterruptedStepResolution =
   | { outcome: "completed"; result: CapabilityResult }
@@ -100,9 +104,10 @@ export async function reconcileInterruptedCompensation(
   if (!original || original.status !== "succeeded") throw new Error("The original forward step must be a persisted successful step.");
   const key = `${run.id}:${request.originalStepId}:compensation`;
   const receipt = await store.getCapabilityReceipt(key);
+  const retryingKnownFailure = request.resolution.outcome === "retry" && receipt?.status === "failed";
   if (!receipt || receipt.stepId !== `${request.originalStepId}::compensation` ||
-      !["started", "uncertain"].includes(receipt.status)) {
-    throw new Error("No uncertain compensation receipt exists for this forward step.");
+      (!["started", "uncertain"].includes(receipt.status) && !retryingKnownFailure)) {
+    throw new Error("No reconcilable compensation receipt exists for this forward step.");
   }
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? (() => crypto.randomUUID());
@@ -124,4 +129,157 @@ export async function reconcileInterruptedCompensation(
       ? { key, runId: run.id, stepId: receipt.stepId, attempt: receipt.attempt, expectedRunUpdatedAt: run.updatedAt, outcome: "failed", error: `Operator confirmed compensation failure: ${request.reason}` }
       : { key, runId: run.id, stepId: receipt.stepId, attempt: receipt.attempt, expectedRunUpdatedAt: run.updatedAt, outcome: "retry", error: `Operator authorized compensation retry after confirming no external effect: ${request.reason}` };
   await store.reconcileCompensationReceipt(event, update);
+}
+
+export interface ResumeSagaCompensationRequest {
+  runId: string;
+  workerId: string;
+}
+
+/**
+ * Continue a previously interrupted saga after an operator has reconciled its
+ * uncertain compensation receipt. The reconciliation event is the authorization;
+ * this function verifies it, fences execution with a worker lease, and resumes
+ * from durable receipts without replaying completed reversals.
+ */
+export async function resumeSagaCompensation(
+  store: ExecutionStore,
+  request: ResumeSagaCompensationRequest,
+  dependencies: {
+    registry: CapabilityRegistry;
+    policyEngine: PolicyEngine;
+    approvalGate: ApprovalGate;
+    now?: () => Date;
+    createId?: () => string;
+    leaseMs?: number;
+  },
+): Promise<SagaCompensationResult> {
+  if (!request.workerId.trim()) throw new Error("A worker identity is required to resume saga compensation.");
+  const run = await store.getRun(request.runId);
+  if (!run) throw new Error(`Run not found: ${request.runId}`);
+  if (run.status !== "failed" && run.status !== "interrupted") {
+    throw new Error("Only failed or interrupted runs can resume saga compensation.");
+  }
+  const events = await store.listEvents(run.id);
+  const lifecycle = events.filter((event) =>
+    ["saga.started", "saga.completed", "saga.failed", "saga.interrupted", "saga.rejected"].includes(event.type),
+  );
+  const lastLifecycle = lifecycle.at(-1);
+  const lastInterrupted = lifecycle.filter((event) => event.type === "saga.interrupted").at(-1);
+  const lastSagaStart = lifecycle.filter((event) => event.type === "saga.started").at(-1);
+  const recoveringOperatorResume = lastLifecycle?.type === "saga.started" &&
+    lastLifecycle.payload?.trigger === "operator_reconciliation" &&
+    Boolean(lastInterrupted && lastInterrupted.sequence < lastLifecycle.sequence);
+  const recoveringInitialSaga = lastLifecycle?.type === "saga.started" &&
+    lastLifecycle.payload?.trigger === "forward_failure";
+  const recoveringSagaFailure = lastLifecycle?.type === "saga.failed" && Boolean(lastSagaStart);
+  const awaitingInterruption = lastLifecycle?.type === "saga.interrupted";
+  if (!awaitingInterruption && !recoveringOperatorResume && !recoveringInitialSaga && !recoveringSagaFailure) {
+    throw new Error("Saga is not awaiting operator reconciliation or recovery of an interrupted saga attempt.");
+  }
+  if (!lastInterrupted && !recoveringInitialSaga && !recoveringSagaFailure) {
+    throw new Error("No interrupted saga attempt exists to reconcile.");
+  }
+  const reconciliationBoundary = recoveringInitialSaga || recoveringSagaFailure
+    ? (lastLifecycle?.sequence ?? 0)
+    : (lastInterrupted?.sequence ?? 0);
+  const reconciliation = events.filter((event) =>
+    (event.type === "saga.compensation.reconciled" || event.type === "saga.compensation.retry_authorized") &&
+    event.sequence > reconciliationBoundary,
+  ).at(-1);
+  if (!reconciliation || !reconciliation.stepId) {
+    throw new Error("A durable operator reconciliation is required before resuming the saga.");
+  }
+  const payload = reconciliation.payload ?? {};
+  const outcome = payload.outcome;
+  const operatorId = typeof payload.operatorId === "string" ? payload.operatorId.trim() : "";
+  const reason = typeof payload.reason === "string" ? payload.reason.trim() : "";
+  if (!operatorId || !reason || (outcome !== "completed" && outcome !== "retry")) {
+    throw new Error("The latest saga reconciliation must be an audited completed or retry authorization.");
+  }
+
+  const original = run.steps.find((item) => item.step.id === reconciliation.stepId);
+  if (!original || original.status !== "succeeded" || !original.result) {
+    throw new Error("The reconciled compensation must reference a successful forward step.");
+  }
+  const forward = dependencies.registry.resolve(original.step.capability, original.step.capabilityVersion);
+  if (!forward.compensationCapability) throw new Error("The forward capability has no registered compensation.");
+  const compensation = dependencies.registry.resolve(forward.compensationCapability);
+  const compensationInput = {
+    originalStepId: original.step.id,
+    originalInput: original.step.input,
+    originalOutput: original.result.output,
+    originalSummary: original.result.summary,
+    originalIdempotencyKey: `${run.id}:${original.step.id}`,
+  };
+  const key = `${run.id}:${original.step.id}:compensation`;
+  const receipt = await store.getCapabilityReceipt(key);
+  if (!receipt || receipt.stepId !== `${original.step.id}::compensation` ||
+      receipt.payloadHash !== hashCapabilityPayload(compensationInput)) {
+    throw new Error("The compensation receipt does not match the canonical compensation payload.");
+  }
+  if (outcome === "completed") {
+    if (reconciliation.type !== "saga.compensation.reconciled" ||
+        receipt.status !== "completed" || !receipt.result) {
+      throw new Error("The operator marked compensation complete, but no completed receipt is persisted.");
+    }
+    dependencies.registry.validateResult(compensation, receipt.result);
+  } else if (reconciliation.type !== "saga.compensation.retry_authorized" ||
+      receipt.status !== "reconciled" || !receipt.error ||
+      payload.confirmNoExternalEffect !== true) {
+    throw new Error("A retry requires a durable authorization and confirmation that no external effect occurred.");
+  }
+
+  const now = dependencies.now ?? (() => new Date());
+  const createId = dependencies.createId ?? (() => crypto.randomUUID());
+  const lease = await store.acquireLease(run.id, request.workerId, dependencies.leaseMs ?? 60_000);
+  if (!lease) throw new Error("Another worker currently owns this run; saga resume was not started.");
+  const appendLifecycle = async (type: ExecutionEventType, eventPayload: Record<string, unknown>) => {
+    if (!(await store.isLeaseActive(lease))) throw new Error("Worker lease lost; saga resume is fenced off.");
+    run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+    await store.appendRunEvent(run, {
+      id: createId(), runId: run.id, type, occurredAt: run.updatedAt, payload: eventPayload,
+    }, lease);
+  };
+
+  try {
+    const previousStarts = lifecycle.filter((event) => event.type === "saga.started").length;
+    await appendLifecycle("saga.started", {
+      sagaAttempt: previousStarts + 1,
+      trigger: "operator_reconciliation",
+      resumedFromStepId: original.step.id,
+      operatorId,
+      reason,
+    });
+    const result = await compensateRun(run, {
+      registry: dependencies.registry,
+      policyEngine: dependencies.policyEngine,
+      approvalGate: dependencies.approvalGate,
+      store,
+      now,
+      createId,
+      lease,
+    });
+    const terminalType: ExecutionEventType = result.status === "compensated"
+      ? "saga.completed" : `saga.${result.status}`;
+    await appendLifecycle(terminalType, {
+      sagaAttempt: previousStarts + 1,
+      status: result.status,
+      compensatedStepIds: result.compensatedStepIds,
+      skippedReadOnlyStepIds: result.skippedReadOnlyStepIds,
+      ...(result.failedStepId ? { failedStepId: result.failedStepId } : {}),
+      ...(result.reason ? { reason: result.reason } : {}),
+    });
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await appendLifecycle("saga.failed", {
+      sagaAttempt: lifecycle.filter((event) => event.type === "saga.started").length + 1,
+      reason: message,
+      orchestrationError: true,
+    });
+    throw error;
+  } finally {
+    await store.releaseLease(lease);
+  }
 }
