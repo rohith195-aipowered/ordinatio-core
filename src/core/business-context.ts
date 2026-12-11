@@ -46,6 +46,7 @@ export interface ContextSnapshot {
   id: string;
   contentHash: string;
   facts: BusinessFact[];
+  permissions: string[];
   createdAt: string;
   runId?: string;
 }
@@ -105,6 +106,7 @@ function snapshotHash(snapshot: Pick<ContextSnapshot, "tenantId" | "id" | "facts
   const payload = {
     tenantId: snapshot.tenantId,
     id: snapshot.id,
+    permissions: snapshot.permissions,
     facts: snapshot.facts.map((fact) => ({
       tenantId: fact.tenantId, id: fact.id, entityType: fact.entityType, entityId: fact.entityId,
       key: fact.key, version: fact.version, value: fact.value, source: fact.source,
@@ -121,13 +123,14 @@ export function validateContextSnapshot(snapshot: ContextSnapshot, tenantId: str
   if (snapshot.tenantId !== tenantId || snapshot.facts.some((fact) => fact.tenantId !== tenantId)) {
     throw new Error("Context snapshot tenant identity is invalid.");
   }
+  if (snapshot.facts.some((fact) => !factIsVisible(fact, snapshot.permissions))) throw new Error("Context snapshot contains facts outside its recorded permission scope.");
   if (snapshotHash(snapshot) !== snapshot.contentHash) throw new Error("Context snapshot content hash is invalid.");
 }
 
 export function makeContextSnapshot(
   tenantId: string,
   facts: BusinessFact[],
-  options: { id?: string; runId?: string; now?: () => Date } = {},
+  options: { id?: string; runId?: string; permissions?: string[]; now?: () => Date } = {},
 ): ContextSnapshot {
   requiredString(tenantId, "tenantId");
   if (options.runId !== undefined) requiredString(options.runId, "runId");
@@ -137,6 +140,7 @@ export function makeContextSnapshot(
   );
   const snapshot: ContextSnapshot = {
     tenantId, id: options.id ?? randomUUID(), contentHash: "", facts: structuredClone(ordered),
+    permissions: [...(options.permissions ?? [])].sort(),
     createdAt: (options.now ?? (() => new Date()))().toISOString(),
     ...(options.runId ? { runId: options.runId } : {}),
   };
@@ -157,6 +161,7 @@ export class BusinessContextResolver {
     }
     const snapshot = makeContextSnapshot(this.store.tenantId, facts, {
       id: this.createId(),
+      permissions: query.permissions ?? [],
       ...(query.runId ? { runId: query.runId } : {}),
     });
     return this.store.saveSnapshot(snapshot);
