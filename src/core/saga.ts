@@ -22,7 +22,8 @@ interface CompensationWork {
   capability: ReturnType<CapabilityRegistry["resolve"]>;
   input: Record<string, unknown>;
   step: PlannedStep;
-  policyRequiresApproval: boolean;\n  policyId: string;
+  policyRequiresApproval: boolean;
+  policyId: string;
 }
 
 /**
