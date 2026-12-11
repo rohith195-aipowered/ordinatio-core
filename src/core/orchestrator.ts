@@ -245,7 +245,7 @@ export class Orchestrator {
       const decision = await policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, capability));
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
         policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval, resumed: true,
-      }, step.id);
+      }, step.id, lease);
       if (decision.effect === "deny") throw new Error(`Policy denied resumed capability ${step.capability}: ${decision.reason}`);
       policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval });
     }
@@ -275,7 +275,7 @@ export class Orchestrator {
     }
 
     run.status = "running";
-    await this.record(run, "run.started", { resumed: true, completedStepIds: [...completed.keys()] });
+    await this.record(run, "run.started", { resumed: true, completedStepIds: [...completed.keys()] }, undefined, lease);
     const byId = new Map(run.steps.map((step) => [step.step.id, step]));
     try {
       let remaining = run.steps.filter((step) => step.status === "pending");
@@ -291,7 +291,7 @@ export class Orchestrator {
         );
         for (const record of blocked) {
           record.status = "skipped";
-          await this.record(run, "step.skipped", { reason: "A dependency did not succeed during resumed execution." }, record.step.id);
+          await this.record(run, "step.skipped", { reason: "A dependency did not succeed during resumed execution." }, record.step.id, lease);
         }
         remaining = remaining.filter((record) => !blocked.includes(record));
         if (remaining.length === 0) break;
@@ -304,7 +304,7 @@ export class Orchestrator {
         record.status = "running";
         await this.record(run, "step.started", {
           capability: record.step.capability, resumed: true,
-        }, record.step.id);
+        }, record.step.id, lease);
         const key = `${run.id}:${record.step.id}`;
         const attempt = record.attempt ?? 1;
         const begun = await store.beginCapability(key, run.id, record.step.id, hashCapabilityPayload(record.step.input), attempt);
@@ -313,15 +313,15 @@ export class Orchestrator {
             record.result = begun.receipt.result;
             record.status = "succeeded";
             completed.set(record.step.id, begun.receipt.result);
-            await this.record(run, "step.succeeded", { summary: begun.receipt.result.summary, resumed: true, receiptReused: true }, record.step.id);
+            await this.record(run, "step.succeeded", { summary: begun.receipt.result.summary, resumed: true, receiptReused: true }, record.step.id, lease);
             remaining = remaining.filter((item) => item !== record);
             continue;
           }
           record.status = "interrupted";
           record.error = `Capability receipt is ${begun.receipt.status}; operator reconciliation is required before another attempt.`;
-          await this.record(run, "step.interrupted", { receiptStatus: begun.receipt.status, automaticRetry: false }, record.step.id);
+          await this.record(run, "step.interrupted", { receiptStatus: begun.receipt.status, automaticRetry: false }, record.step.id, lease);
           run.status = "interrupted";
-          await this.record(run, "run.interrupted", { automaticRetry: false });
+          await this.record(run, "run.interrupted", { automaticRetry: false }, undefined, lease);
           return run;
         }
         const context: ExecutionContext = {
@@ -348,7 +348,7 @@ export class Orchestrator {
       await this.record(run, evaluation.passed ? "run.succeeded" : "run.failed", {
         resumed: true, explanation: evaluation.explanation,
         satisfiedCriteria: evaluation.satisfiedCriteria, unmetCriteria: evaluation.unmetCriteria,
-      });
+      }, undefined, lease);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const active = run.steps.find((step) => step.status === "running");
@@ -360,12 +360,12 @@ export class Orchestrator {
         if (receipt?.status === "started") await store.markCapabilityUncertain(key, attempt, message);
         active.status = "interrupted";
         active.error = `Outcome uncertain: ${message}`;
-        await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id);
+        await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id, lease);
         run.status = "interrupted";
-        await this.record(run, "run.interrupted", { error: message, automaticRetry: false });
+        await this.record(run, "run.interrupted", { error: message, automaticRetry: false }, undefined, lease);
       } else {
         run.status = "failed";
-        await this.record(run, "run.failed", { error: message, resumed: true });
+        await this.record(run, "run.failed", { error: message, resumed: true }, undefined, lease);
       }
     }
     return run;
