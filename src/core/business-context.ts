@@ -120,6 +120,15 @@ function snapshotHash(snapshot: Pick<ContextSnapshot, "tenantId" | "id" | "facts
 }
 
 export function validateContextSnapshot(snapshot: ContextSnapshot, tenantId: string): void {
+  requiredString(snapshot.id, "snapshot.id");
+  requiredString(snapshot.createdAt, "snapshot.createdAt");
+  if (!Number.isFinite(Date.parse(snapshot.createdAt))) throw new Error("Context snapshot timestamp is invalid.");
+  if (snapshot.runId !== undefined) requiredString(snapshot.runId, "snapshot.runId");
+  if (!Array.isArray(snapshot.permissions) ||
+      snapshot.permissions.some((permission) => typeof permission !== "string" || !permission.trim()) ||
+      new Set(snapshot.permissions).size !== snapshot.permissions.length) {
+    throw new Error("Context snapshot permissions must be unique non-empty strings.");
+  }
   if (snapshot.tenantId !== tenantId || snapshot.facts.some((fact) => fact.tenantId !== tenantId)) {
     throw new Error("Context snapshot tenant identity is invalid.");
   }
