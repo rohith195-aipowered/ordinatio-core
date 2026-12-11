@@ -4,6 +4,7 @@ import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { compensateRun } from "../src/core/saga.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
+import { reconcileInterruptedCompensation } from "../src/core/control-plane.js";
 import type { ExecutionEvent, Objective, RunRecord } from "../src/core/types.js";
 
 const objective: Objective = {
