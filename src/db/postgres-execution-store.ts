@@ -37,6 +37,49 @@ export class PostgresExecutionStore implements ExecutionStore {
     };
   }
 
+  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+    if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
+    if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
+    const client = await this.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, created_at, updated_at)
+         VALUES ($1, $7, $2, $3, $4::jsonb, $5, $6) ON CONFLICT (id) DO NOTHING`,
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId],
+      );
+      const locked = await client.query<{ id: string }>("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
+      if (!locked.rows[0]) throw new Error("Run does not exist in the current tenant context.");
+      const sequenceResult = await client.query<{ last_sequence: string }>(
+        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
+      );
+      const appended: ExecutionEvent = { ...event, sequence: Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1 };
+      await client.query(
+        `UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, updated_at = $5 WHERE id = $1`,
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt],
+      );
+      await client.query(
+        `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb)`,
+        [appended.id, appended.runId, appended.sequence, appended.type, appended.occurredAt,
+          appended.stepId ?? null, JSON.stringify(appended.payload ?? {}), this.tenantId],
+      );
+      if (appended.type === "run.approved" || appended.type === "run.rejected") {
+        await client.query(
+          `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
+           VALUES ($1, $5, $2, $3, $4::jsonb) ON CONFLICT (run_id) DO NOTHING`,
+          [run.id, appended.type === "run.approved" ? "approved" : "rejected", appended.occurredAt,
+            JSON.stringify(appended.payload ?? {}), this.tenantId],
+        );
+      }
+      await client.query("COMMIT");
+      return appended;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
