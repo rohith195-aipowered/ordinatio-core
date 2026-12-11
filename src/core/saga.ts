@@ -107,13 +107,29 @@ export async function compensateRun(
     work.push({ original, capability: compensation, input, step, policyRequiresApproval: policy.requiresApproval, policyId: policy.policyId });
   }
 
+  for (const item of work) {
+    await dependencies.store.appendRunEvent(run, {
+      id: createId(), runId: run.id, type: "policy.allowed", occurredAt: now().toISOString(),
+      stepId: item.original.step.id,
+      payload: { policyId: item.policyId, compensationCapability: item.capability.id, requiresApproval: item.policyRequiresApproval, saga: true },
+    });
+  }
   if (work.some((item) => item.policyRequiresApproval)) {
     const approval = await dependencies.approvalGate.requestApproval(run, work.filter((item) => item.policyRequiresApproval).map((item) => item.step));
     const approved = typeof approval === "boolean" ? approval : approval.approved;
-    if (!approved) return { status: "rejected", compensatedStepIds: [], skippedReadOnlyStepIds, reason: "Saga compensation approval was rejected." };
-    if (typeof approval !== "boolean" && !approval.approverId.trim()) {
-      throw new Error("An approving identity is required for saga compensation.");
+    const approverId = typeof approval === "boolean" ? "approval-gate" : approval.approverId.trim();
+    if (!approved) {
+      await dependencies.store.appendRunEvent(run, {
+        id: createId(), runId: run.id, type: "saga.compensation.rejected", occurredAt: now().toISOString(),
+        payload: { compensationStepIds: work.filter((item) => item.policyRequiresApproval).map((item) => item.step.id) },
+      });
+      return { status: "rejected", compensatedStepIds: [], skippedReadOnlyStepIds, reason: "Saga compensation approval was rejected." };
     }
+    if (!approverId) throw new Error("An approving identity is required for saga compensation.");
+    await dependencies.store.appendRunEvent(run, {
+      id: createId(), runId: run.id, type: "saga.compensation.approved", occurredAt: now().toISOString(),
+      payload: { approverId, compensationStepIds: work.filter((item) => item.policyRequiresApproval).map((item) => item.step.id) },
+    });
   }
 
   const compensatedStepIds: string[] = [];
