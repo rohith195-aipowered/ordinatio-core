@@ -319,11 +319,19 @@ integration("PostgresExecutionStore integration", () => {
     await store.completeCapability(receiptKey, 1, researchResult);
 
     let eventNumber = 0;
-    const recoveryWorker = new WorkerRuntime({ store, workerId: `recovery-worker-${isolatedRunId}`, leaseDurationMs: 30_000 });
-    const recovered = await recoveryWorker.recoverRunsOnStartup({
-      createId: () => `recovered-${isolatedRunId}-${++eventNumber}`,
-    });
+    const recoveryWorkers = [
+      new WorkerRuntime({ store, workerId: `recovery-worker-a-${isolatedRunId}`, leaseDurationMs: 30_000 }),
+      new WorkerRuntime({ store, workerId: `recovery-worker-b-${isolatedRunId}`, leaseDurationMs: 30_000 }),
+    ];
+    const recoveryResults = await Promise.all(recoveryWorkers.map((recoveryWorker, index) =>
+      recoveryWorker.recoverRunsOnStartup({
+        createId: () => `recovered-${isolatedRunId}-${index}-${++eventNumber}`,
+      }),
+    ));
+    const recovered = recoveryResults.flat();
     const recoveredRun = recovered.find((item) => item.id === isolatedRunId);
+    expect(recovered.filter((item) => item.id === isolatedRunId)).toHaveLength(1);
+    expect((await store.listEvents(isolatedRunId)).filter((event) => event.type === "run.recovered")).toHaveLength(1);
     expect(recoveredRun?.steps[0]).toMatchObject({
       status: "succeeded", attempt: 1, result: researchResult,
     });
