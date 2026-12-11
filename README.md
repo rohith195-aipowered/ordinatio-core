@@ -101,3 +101,8 @@ After reconciliation, `Orchestrator.resume(runId)` restores persisted successful
 ## Current limitation
 
 `WorkerRuntime.claimNext()` claims only interrupted runs whose uncertain steps have already been reconciled and whose remaining work is pending. `executeClaim()` hands the lease to `Orchestrator.resume()`, renews it while execution is active, and releases it on completion. The orchestrator validates the lease before resuming and before each capability step, fencing off workers whose lease was lost. Lease expiry permits another worker to claim abandoned work, but operators must still reconcile uncertain in-flight capability effects before retrying them. Durable receipts narrow the crash window and prevent the runtime from blindly repeating an operation; they cannot guarantee exactly-once external side effects when a provider lacks idempotency support or when a provider accepts an action but its response is lost.
+
+
+### Worker lease fencing
+
+During resumed execution, heartbeat failure aborts the execution signal exposed to capability providers. Snapshot/event writes and capability completion are fenced against the active lease token in both memory and PostgreSQL adapters; PostgreSQL locks the lease row while committing fenced writes. Providers should honor `ExecutionContext.signal` promptly. A provider that ignores cancellation may still finish an external side effect; the runtime then refuses stale completion writes and leaves the outcome for reconciliation.
