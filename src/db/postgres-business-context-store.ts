@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   canonicalFactValue, factIsVisible, validateBusinessFactInput, validateContextSnapshot,
   type BusinessContextStore, type BusinessFact, type BusinessFactInput,
@@ -195,6 +195,26 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
     validateContextSnapshot(snapshot, this.tenantId);
     const client = await this.connect();
     try {
+      for (const fact of snapshot.facts) {
+        const result = await client.query<FactRow>(
+          `SELECT f.fact_id, f.entity_type, f.entity_id, f.fact_key, v.version, v.value,
+                  v.source_type, v.source_reference, v.status, v.recorded_by, v.required_permissions,
+                  v.created_at, f.current_version
+           FROM ordinatio_business_facts f JOIN ordinatio_business_fact_versions v
+             ON v.tenant_id = f.tenant_id AND v.fact_id = f.fact_id AND v.version = $2
+           WHERE f.fact_id = $1`,
+          [fact.id, fact.version],
+        );
+        const row = result.rows[0];
+        if (!row) throw new Error("Context snapshot references a fact version that does not exist in this tenant.");
+        const persisted = this.mapFact(row);
+        // The snapshot's current flag records what the resolver observed; a later revision
+        // may supersede that version without invalidating the historical snapshot.
+        const expected = { ...persisted, current: fact.current, status: fact.status };
+        if (canonicalJson(expected) !== canonicalJson(fact)) {
+          throw new Error("Context snapshot fact content does not match its persisted version.");
+        }
+      }
       await client.query(
         `INSERT INTO ordinatio_context_snapshots (tenant_id, snapshot_id, content_hash, snapshot, run_id, created_at)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,
@@ -210,7 +230,10 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
       const result = await client.query<{ snapshot: ContextSnapshot }>(
         "SELECT snapshot FROM ordinatio_context_snapshots WHERE snapshot_id = $1", [snapshotId],
       );
-      return result.rows[0] ? structuredClone(result.rows[0].snapshot) : null;
+      if (!result.rows[0]) return null;
+      const snapshot = result.rows[0].snapshot;
+      validateContextSnapshot(snapshot, this.tenantId);
+      return structuredClone(snapshot);
     } finally { client.release(); }
   }
 }
