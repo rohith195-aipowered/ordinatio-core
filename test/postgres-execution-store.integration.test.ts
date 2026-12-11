@@ -67,6 +67,15 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
+  it("persists matching snapshot version metadata in the row and JSON payload", async () => {
+    await store.appendRunEvent(run, { id: "snapshot-version-event", runId, type: "run.created", occurredAt: new Date().toISOString() });
+    const result = await pool.query<{ snapshot_version: number; embedded_version: number }>(
+      "SELECT snapshot_version, (snapshot ->> 'schemaVersion')::integer AS embedded_version FROM ordinatio_runs WHERE id = $1", [runId],
+    );
+    expect(result.rows[0]).toEqual({ snapshot_version: 1, embedded_version: 1 });
+    expect((await store.getRun(runId))?.schemaVersion).toBe(1);
+  });
+
   it("serializes concurrent writes and rejects stale event sequence numbers", async () => {
     await store.saveRun(run, event(1, "run.created", "event-1"));
     const attempts = await Promise.allSettled([
