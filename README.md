@@ -4,6 +4,24 @@
 
 An objective-to-execution orchestration runtime. Applications express outcomes; the runtime plans work, validates dependencies, gates sensitive actions for approval, invokes capabilities, records execution history, and evaluates whether the outcome was achieved.
 
+## Product direction — Autonomous Business System
+
+ORDINATIO is being developed toward an **autonomous business system** that helps founders create, launch, operate, and grow businesses. Its accepted workforce architecture is **hybrid: central governance with specialist execution**.
+
+- **Central intelligence** understands business context, interprets objectives, plans work, delegates to specialists, monitors execution, and reports outcomes.
+- **Specialist agents and capabilities** perform bounded domain work such as research, brand, development, marketing, sales, customer experience, operations, and finance.
+- **ORDINATIO Core runtime** governs durable execution, permissions, approvals, state, leases, recovery, compensation, reconciliation, and verification.
+- **Shared business context** provides structured, permission-scoped organizational knowledge across agents and workflows.
+- **Human governance** provides visibility, approvals, autonomy limits, and intervention.
+
+The long-term product serves both aspiring founders and existing businesses. The first proposed end-to-end MVP is a Business Launch System: business setup and research, brand preparation, website creation and verified deployment, followed by prospect research and approval-governed outreach. This is a product direction, not a claim that those application capabilities already exist in this repository.
+
+**Architecture decision AD-001 (accepted):** central governance with specialist execution. The LLM proposes plans and decisions; the runtime remains authoritative for execution state and must govern consequential actions. Agents cannot bypass runtime policy or treat generated text as proof of external completion.
+
+See [ORDINATIO Product & Technical Specification](./PRODUCT_SPEC.md) for the product definition, six capability domains, six-layer architecture, agent and capability contracts, data/context model, governance, MVP, roadmap, and acceptance criteria.
+
+
+
 ## Current engineering slice
 
 - Structured objective and success-criteria contract
