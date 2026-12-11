@@ -74,3 +74,54 @@ export async function reconcileInterruptedStep(
   await store.reconcileInterruptedStep(run, event, receipt);
   return run;
 }
+
+export interface CompensationReconciliationRequest {
+  runId: string;
+  originalStepId: string;
+  operatorId: string;
+  reason: string;
+  resolution: InterruptedStepResolution;
+}
+
+/** Resolve an uncertain compensation receipt without mutating the forward run snapshot. */
+export async function reconcileInterruptedCompensation(
+  store: ExecutionStore,
+  request: CompensationReconciliationRequest,
+  options: { now?: () => Date; createId?: () => string } = {},
+): Promise<void> {
+  if (!request.operatorId.trim() || !request.reason.trim()) throw new Error("An operator identity and reconciliation reason are required.");
+  if (request.resolution.outcome === "retry" && request.resolution.confirmNoExternalEffect !== true) {
+    throw new Error("Compensation retry requires explicit confirmation that no external effect occurred.");
+  }
+  const run = await store.getRun(request.runId);
+  if (!run) throw new Error(`Run not found: ${request.runId}`);
+  if (run.status !== "failed" && run.status !== "interrupted") throw new Error("Only failed or interrupted runs can reconcile compensation.");
+  const original = run.steps.find((item) => item.step.id === request.originalStepId);
+  if (!original || original.status !== "succeeded") throw new Error("The original forward step must be a persisted successful step.");
+  const key = `${run.id}:${request.originalStepId}:compensation`;
+  const receipt = await store.getCapabilityReceipt(key);
+  if (!receipt || receipt.stepId !== `${request.originalStepId}::compensation` ||
+      !["started", "uncertain"].includes(receipt.status)) {
+    throw new Error("No uncertain compensation receipt exists for this forward step.");
+  }
+  const now = options.now ?? (() => new Date());
+  const createId = options.createId ?? (() => crypto.randomUUID());
+  const timestamp = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+  const type: ExecutionEvent["type"] = request.resolution.outcome === "retry"
+    ? "saga.compensation.retry_authorized" : "saga.compensation.reconciled";
+  const event: Omit<ExecutionEvent, "sequence"> = {
+    id: createId(), runId: run.id, type, occurredAt: timestamp, stepId: request.originalStepId,
+    payload: {
+      outcome: request.resolution.outcome, operatorId: request.operatorId, reason: request.reason,
+      compensationAttempt: receipt.attempt,
+      ...(request.resolution.outcome === "retry" ? { confirmNoExternalEffect: true, nextAttempt: receipt.attempt + 1 } : {}),
+      ...(request.resolution.outcome === "completed" ? { result: request.resolution.result } : {}),
+    },
+  };
+  const update: CapabilityReceiptReconciliation = request.resolution.outcome === "completed"
+    ? { key, runId: run.id, stepId: receipt.stepId, attempt: receipt.attempt, expectedRunUpdatedAt: run.updatedAt, outcome: "completed", result: request.resolution.result }
+    : request.resolution.outcome === "failed"
+      ? { key, runId: run.id, stepId: receipt.stepId, attempt: receipt.attempt, expectedRunUpdatedAt: run.updatedAt, outcome: "failed", error: `Operator confirmed compensation failure: ${request.reason}` }
+      : { key, runId: run.id, stepId: receipt.stepId, attempt: receipt.attempt, expectedRunUpdatedAt: run.updatedAt, outcome: "retry", error: `Operator authorized compensation retry after confirming no external effect: ${request.reason}` };
+  await store.reconcileCompensationReceipt(event, update);
+}
