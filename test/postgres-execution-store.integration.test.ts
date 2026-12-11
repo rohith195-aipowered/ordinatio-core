@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
 import { CapabilityRegistry } from "../src/core/capability-registry.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
-import { recoverInterruptedSagas } from "../src/core/recovery.js";
+import { recoverInterruptedSagas, recoverInterruptedRuns } from "../src/core/recovery.js";
+import { hashCapabilityPayload } from "../src/core/idempotency.js";
 import type { CapabilityReceiptReconciliation } from "../src/core/execution-store.js";
 import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
@@ -146,6 +147,48 @@ integration("PostgresExecutionStore integration", () => {
     const result = { output: { externalId: "receipt-1" }, summary: "Persisted" };
     await store.completeCapability(key, 1, result);
     expect(await store.getCapabilityReceipt(key)).toMatchObject({ status: "completed", result });
+  });
+
+  it("recovers a completed receipt after a crash before step success is journaled", async () => {
+    const isolatedRunId = `receipt-crash-${crypto.randomUUID()}`;
+    const step = {
+      id: "send", description: "Send external message", capability: "message.send",
+      input: { recipient: "customer-1" }, dependsOn: [], risk: "low" as const, requiresApproval: false,
+    };
+    const timestamp = new Date().toISOString();
+    const inFlight: RunRecord = {
+      ...run,
+      id: isolatedRunId,
+      objective: { ...run.objective, id: `obj-${isolatedRunId}` },
+      plan: { objectiveId: `obj-${isolatedRunId}`, rationale: "Receipt crash recovery", steps: [step] },
+      status: "running",
+      steps: [{ step, status: "running", attempt: 1 }],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await store.appendRunEvent(inFlight, {
+      id: `started-${isolatedRunId}`, runId: isolatedRunId, type: "step.started",
+      occurredAt: timestamp, stepId: "send",
+    });
+    const key = `${isolatedRunId}:send`;
+    const result = { output: { providerId: "pg-provider-123" }, summary: "Accepted" };
+    await store.beginCapability(key, isolatedRunId, "send", hashCapabilityPayload(step.input), 1);
+    await store.completeCapability(key, 1, result);
+    let eventNumber = 0;
+    const recovered = await recoverInterruptedRuns(store, {
+      now: () => new Date(Date.parse(timestamp) + 5000),
+      createId: () => `recovered-${isolatedRunId}-${++eventNumber}`,
+    });
+    const target = recovered.find((item) => item.id === isolatedRunId);
+    expect(target).toBeDefined();
+    expect(target?.steps[0]).toMatchObject({ status: "succeeded", attempt: 1, result });
+    expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({ status: "succeeded", result });
+    expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
+    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({
+      type: "run.recovered",
+      payload: { recoveredCompletedStepIds: ["send"], interruptedStepIds: [], automaticRetry: false },
+    });
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
   it("atomically reconciles the run snapshot, event journal, and capability receipt", async () => {
