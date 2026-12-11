@@ -16,6 +16,8 @@ export interface PlannedStep {
   id: string;
   description: string;
   capability: string;
+  /** Exact registered capability contract version when a registry is configured. */
+  capabilityVersion?: string;
   input: Record<string, unknown>;
   dependsOn: string[];
   risk: RiskLevel;
