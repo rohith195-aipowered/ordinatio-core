@@ -1,6 +1,7 @@
 import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore } from "./execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 import type { WorkerLease } from "./execution-store.js";
+import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "./snapshot.js";
 
 /** Development/test adapter. Data is intentionally lost when the process exits. */
 export class MemoryExecutionStore implements ExecutionStore {
@@ -10,6 +11,7 @@ export class MemoryExecutionStore implements ExecutionStore {
   private readonly receipts = new Map<string, CapabilityReceipt>();
 
   async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+    assertCurrentRunSnapshot(run);
     const current = this.events.get(run.id) ?? [];
     const appended: ExecutionEvent = { ...structuredClone(event), sequence: current.length + 1 };
     await this.saveRun(run, appended);
@@ -17,6 +19,7 @@ export class MemoryExecutionStore implements ExecutionStore {
   }
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
+    assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     const current = this.events.get(run.id) ?? [];
     const expected = current.length + 1;
@@ -100,12 +103,12 @@ export class MemoryExecutionStore implements ExecutionStore {
 
   async getRun(runId: string): Promise<RunRecord | null> {
     const run = this.runs.get(runId);
-    return run ? structuredClone(run) : null;
+    return run ? structuredClone(upgradeRunSnapshot(run)) : null;
   }
   async listRecoverableRuns(): Promise<RunRecord[]> {
     return [...this.runs.values()]
       .filter((run) => run.status === "running" || run.status === "awaiting_approval" || run.status === "interrupted")
-      .map((run) => structuredClone(run));
+      .map((run) => structuredClone(upgradeRunSnapshot(run)));
   }
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
     return structuredClone(this.events.get(runId) ?? []);
