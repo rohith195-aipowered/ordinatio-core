@@ -161,6 +161,12 @@ A durable worker should recover interrupted forward executions and unfinished sa
 First recover forward execution snapshots. The hook acquires a per-run lease, rereads the snapshot after acquiring it, and atomically records the recovered state and event. Matching completed receipts restore successful step results; uncertain, started, missing, or mismatched receipts remain interrupted for operator reconciliation.
 
 ```ts
+const worker = new WorkerRuntime({
+  store: tenantScopedStore,
+  workerId: process.env.WORKER_ID!,
+  leaseDurationMs: 30_000,
+});
+
 const forwardRecoveries = await worker.recoverRunsOnStartup();
 // Alert on recovered runs whose steps remain interrupted.
 // Do not retry uncertain external effects automatically.
@@ -169,12 +175,6 @@ const forwardRecoveries = await worker.recoverRunsOnStartup();
 Then recover unfinished sagas:
 
 ```ts
-const worker = new WorkerRuntime({
-  store: tenantScopedStore,
-  workerId: process.env.WORKER_ID!,
-  leaseDurationMs: 30_000,
-});
-
 const recoveryOutcomes = await worker.recoverSagasOnStartup({
   registry: capabilityRegistry,
   policyEngine,
