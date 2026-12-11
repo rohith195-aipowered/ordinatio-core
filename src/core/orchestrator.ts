@@ -90,10 +90,18 @@ export class Orchestrator {
     if (context.signal?.aborted) throw context.signal.reason ?? new Error("Execution was cancelled.");
 
     const controller = new AbortController();
-    const abortFromParent = () => controller.abort(context.signal?.reason ?? new Error("Execution was cancelled."));
+    let rejectCancellation: (reason?: unknown) => void = () => undefined;
+    const cancellation = new Promise<never>((_, reject) => { rejectCancellation = reject; });
+    const abortFromParent = () => {
+      const reason = context.signal?.reason ?? new Error("Execution was cancelled.");
+      controller.abort(reason);
+      rejectCancellation(reason);
+    };
     context.signal?.addEventListener("abort", abortFromParent, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (context.signal?.aborted) abortFromParent();
+      if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Execution was cancelled.");
       const execution = capability.execute(input, { ...context, signal: controller.signal });
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -102,7 +110,7 @@ export class Orchestrator {
           reject(error);
         }, timeoutMs);
       });
-      return await Promise.race([execution, timeout]);
+      return await Promise.race([execution, timeout, cancellation]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       context.signal?.removeEventListener("abort", abortFromParent);
