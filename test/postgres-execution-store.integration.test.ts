@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
+import { createReferenceHost } from "../src/examples/reference-host.js";
+import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { WorkerRuntime } from "../src/core/worker-runtime.js";
 import { CapabilityRegistry } from "../src/core/capability-registry.js";
@@ -383,6 +385,175 @@ integration("PostgresExecutionStore integration", () => {
       Array.from({ length: history.length }, (_, index) => index + 1),
     );
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
+  it("boots a fresh reference host, recovers persisted work, and submits a new objective", async () => {
+    const recoveredRunId = `reference-host-recovery-${crypto.randomUUID()}`;
+    const researchStep = {
+      id: "research", description: "Fetch market evidence", capability: "research.fetch",
+      capabilityVersion: "1.0.0", input: { query: "home services" }, dependsOn: [],
+      risk: "low" as const, requiresApproval: false,
+    };
+    const composeStep = {
+      id: "compose", description: "Compose research brief", capability: "brief.compose",
+      capabilityVersion: "1.0.0", input: { title: "Market brief" }, dependsOn: ["research"],
+      risk: "low" as const, requiresApproval: false,
+    };
+    const objective = {
+      id: `objective-${recoveredRunId}`, tenantId: "tenant-a",
+      description: "Prepare a verified market brief",
+      successCriteria: ["The brief includes both research sources"],
+      requestedBy: "reference-host-user",
+    };
+    const plan = {
+      objectiveId: objective.id,
+      rationale: "Research is required before the brief can be composed.",
+      steps: [researchStep, composeStep],
+    };
+    const timestamp = new Date().toISOString();
+    const interrupted: RunRecord = {
+      schemaVersion: 1, id: recoveredRunId, objective, plan, status: "running",
+      steps: [
+        { step: researchStep, status: "running", attempt: 1 },
+        { step: composeStep, status: "pending" },
+      ],
+      createdAt: timestamp, updatedAt: timestamp,
+    };
+    await store.appendRunEvent(interrupted, {
+      id: `created-${recoveredRunId}`, runId: recoveredRunId,
+      type: "run.created", occurredAt: timestamp,
+    });
+    await store.appendRunEvent(interrupted, {
+      id: `started-${recoveredRunId}`, runId: recoveredRunId,
+      type: "step.started", occurredAt: timestamp, stepId: "research",
+    });
+    const researchResult = {
+      output: { evidence: ["source-one", "source-two"] },
+      summary: "Research completed",
+    };
+    const receiptKey = `${recoveredRunId}:research`;
+    await store.beginCapability(
+      receiptKey, recoveredRunId, "research",
+      hashCapabilityPayload(researchStep.input), 1,
+    );
+    await store.completeCapability(receiptKey, 1, researchResult);
+
+    let researchExecutions = 0;
+    let composeExecutions = 0;
+    const capabilities: CapabilityRegistration[] = [
+      {
+        id: "research.fetch", version: "1.0.0", description: "Fetch market evidence",
+        risk: "low", requiredPermissions: [], sideEffect: "read_only",
+        idempotencySupport: "native", timeoutMs: 2_000,
+        inputSchema: {
+          type: "object", properties: { query: { type: "string" } },
+          required: ["query"], additionalProperties: false,
+        },
+        outputSchema: {
+          type: "object", properties: { evidence: { type: "array", items: { type: "string" } } },
+          required: ["evidence"], additionalProperties: false,
+        },
+        async execute() {
+          researchExecutions += 1;
+          return { output: { evidence: ["new-source-one", "new-source-two"] }, summary: "Research fetched" };
+        },
+      },
+      {
+        id: "brief.compose", version: "1.0.0", description: "Compose market brief",
+        risk: "low", requiredPermissions: [], sideEffect: "reversible",
+        idempotencySupport: "native", timeoutMs: 2_000,
+        inputSchema: {
+          type: "object", properties: { title: { type: "string" } },
+          required: ["title"], additionalProperties: false,
+        },
+        outputSchema: {
+          type: "object",
+          properties: { brief: { type: "string" }, evidence: { type: "array", items: { type: "string" } } },
+          required: ["brief", "evidence"], additionalProperties: false,
+        },
+        async execute(_input, context) {
+          composeExecutions += 1;
+          const evidence = context.completedSteps.get("research")?.output.evidence;
+          return {
+            output: { brief: "Market brief", evidence: Array.isArray(evidence) ? evidence : [] },
+            summary: "Brief composed",
+          };
+        },
+      },
+    ];
+    const planner: Planner = {
+      async createPlan(input) {
+        return {
+          objectiveId: input.id,
+          rationale: "Research is required before the brief can be composed.",
+          steps: [
+            { ...researchStep, input: { query: "home services" } },
+            { ...composeStep, input: { title: "Market brief" } },
+          ],
+        };
+      },
+    };
+    const evaluator: Evaluator = {
+      async evaluate(_objective, _plan, results) {
+        const evidence = results.get("compose")?.output.evidence;
+        const passed = Array.isArray(evidence) && evidence.length === 2;
+        return {
+          passed,
+          satisfiedCriteria: passed ? ["The brief includes both research sources"] : [],
+          unmetCriteria: passed ? [] : ["The brief includes both research sources"],
+          explanation: passed ? "The brief includes verified research." : "Research evidence is missing.",
+        };
+      },
+    };
+    const policyEngine = new StaticPolicyEngine([
+      {
+        id: "research-read-v1", principal: "reference-host-user", capability: "research.fetch",
+        permissions: [], maxRisk: "low", allowedSideEffects: ["read_only"],
+      },
+      {
+        id: "brief-compose-v1", principal: "reference-host-user", capability: "brief.compose",
+        permissions: [], maxRisk: "low", allowedSideEffects: ["reversible"],
+      },
+    ]);
+    const host = createReferenceHost({
+      identity: { subject: "reference-host-user", tenantIds: ["tenant-a"] },
+      tenantId: "tenant-a",
+      workerId: `reference-host-worker-${crypto.randomUUID()}`,
+      createStore: (tenantId) => new PostgresExecutionStore(appPool, tenantId),
+      capabilities,
+      planner,
+      evaluator,
+      policyEngine,
+      approvalGate: { async requestApproval() { return { approved: false, approverId: "unused" }; } },
+      authorizeOperator: async () => true,
+    });
+
+    const startup = await host.start();
+    expect(startup.recoveredRuns.map((item) => item.id)).toContain(recoveredRunId);
+    const resumed = await host.executeNext();
+    expect(resumed?.id).toBe(recoveredRunId);
+    expect(resumed?.status).toBe("succeeded");
+    expect(resumed?.evaluation?.passed).toBe(true);
+    expect(researchExecutions).toBe(0);
+    expect(composeExecutions).toBe(1);
+    const recoveredHistory = await host.inspect(recoveredRunId);
+    expect(recoveredHistory?.events.map((item) => item.type)).toContain("run.recovered");
+    expect(recoveredHistory?.events.at(-1)?.type).toBe("run.succeeded");
+
+    const freshObjective = await host.submit({
+      id: `fresh-objective-${crypto.randomUUID()}`,
+      description: "Prepare another market brief",
+      successCriteria: ["The brief includes both research sources"],
+    });
+    expect(freshObjective.status).toBe("succeeded");
+    expect(freshObjective.objective.tenantId).toBe("tenant-a");
+    expect(freshObjective.objective.requestedBy).toBe("reference-host-user");
+    expect(researchExecutions).toBe(1);
+    expect(composeExecutions).toBe(2);
+
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [
+      [recoveredRunId, freshObjective.id],
+    ]);
   });
 
   it("atomically reconciles the run snapshot, event journal, and capability receipt", async () => {

@@ -1,0 +1,176 @@
+import type { CapabilityRegistration } from "../core/capability-registry.js";
+import type { ExecutionStore } from "../core/execution-store.js";
+import {
+  reconcileInterruptedCompensation,
+  reconcileInterruptedStep,
+  resumeSagaCompensation,
+  type CompensationReconciliationRequest,
+  type ReconciliationRequest,
+} from "../core/control-plane.js";
+import type { SagaCompensationResult } from "../core/saga.js";
+import { Orchestrator } from "../core/orchestrator.js";
+import type { PolicyEngine } from "../core/policy.js";
+import { TenantExecutionStore } from "../core/tenant-execution-store.js";
+import type { TenantContext, VerifiedIdentity } from "../core/tenant-identity.js";
+import { resolveTenantContext } from "../core/tenant-identity.js";
+import type {
+  ApprovalGate,
+  Evaluator,
+  Objective,
+  Planner,
+  RunRecord,
+} from "../core/types.js";
+import { CapabilityRegistry } from "../core/capability-registry.js";
+import { WorkerRuntime } from "../core/worker-runtime.js";
+import type { SagaRecoveryOutcome } from "../core/recovery.js";
+
+export interface ReferenceHostOptions {
+  /** Claims created by trusted authentication middleware after token verification. */
+  identity: VerifiedIdentity;
+  /** Requested tenant; membership is checked against the verified identity. */
+  tenantId: string;
+  /** Application-owned worker identity, unique per running worker process. */
+  workerId: string;
+  /** Construct the backing store only after the trusted tenant context is resolved. */
+  createStore(tenantId: string): ExecutionStore;
+  capabilities: CapabilityRegistration[];
+  planner: Planner;
+  evaluator: Evaluator;
+  policyEngine: PolicyEngine;
+  approvalGate: ApprovalGate;
+  /** Must consult the application's authorization source, not request-body fields. */
+  authorizeOperator(context: TenantContext): Promise<boolean>;
+  leaseDurationMs?: number;
+}
+
+export type ObjectiveSubmission = Omit<Objective, "tenantId" | "requestedBy">;
+
+export interface ReferenceHostStartup {
+  recoveredRuns: RunRecord[];
+  sagaRecovery: SagaRecoveryOutcome[];
+}
+
+/**
+ * Thin application composition root for ORDINATIO Core.
+ *
+ * The host owns authentication integration, tenant selection, capability
+ * implementations, policy/approval adapters, and infrastructure construction.
+ * The runtime remains authoritative for planning validation, policy, approval,
+ * durable execution, leases, recovery, receipts, and event history.
+ */
+export function createReferenceHost(options: ReferenceHostOptions) {
+  if (!options.workerId.trim()) throw new Error("workerId is required.");
+
+  const context = resolveTenantContext(options.identity, options.tenantId);
+  const backingStore = options.createStore(context.tenantId);
+  const store = new TenantExecutionStore(context.tenantId, backingStore);
+  const registry = new CapabilityRegistry(options.capabilities);
+  const orchestrator = new Orchestrator({
+    planner: options.planner,
+    evaluator: options.evaluator,
+    capabilityRegistry: registry,
+    policyEngine: options.policyEngine,
+    approvalGate: options.approvalGate,
+    store,
+  });
+  const worker = new WorkerRuntime({
+    store,
+    workerId: options.workerId,
+    ...(options.leaseDurationMs !== undefined ? { leaseDurationMs: options.leaseDurationMs } : {}),
+  });
+
+  let started = false;
+
+  const assertStarted = () => {
+    if (!started) throw new Error("Reference host has not completed startup recovery. Call start() first.");
+  };
+
+  const assertOperator = async () => {
+    if (!(await options.authorizeOperator(context))) {
+      throw new Error("Authenticated principal is not authorized for operator control-plane actions.");
+    }
+  };
+
+  return {
+    context,
+
+    /** Run forward and saga recovery before accepting new work or claiming runs. */
+    async start(): Promise<ReferenceHostStartup> {
+      if (started) throw new Error("Reference host has already been started.");
+      const recoveredRuns = await worker.recoverRunsOnStartup();
+      const sagaRecovery = await worker.recoverSagasOnStartup({
+        registry,
+        policyEngine: options.policyEngine,
+        approvalGate: options.approvalGate,
+      });
+      started = true;
+      return { recoveredRuns, sagaRecovery };
+    },
+
+    /** Tenant and principal are injected from verified identity, never caller payload. */
+    async submit(submission: ObjectiveSubmission): Promise<RunRecord> {
+      assertStarted();
+      const objective: Objective = {
+        ...submission,
+        tenantId: context.tenantId,
+        requestedBy: context.principalId,
+      };
+      return orchestrator.run(objective);
+    },
+
+    /** Claim and resume one eligible interrupted run; null means no work is ready. */
+    async executeNext(): Promise<RunRecord | null> {
+      assertStarted();
+      const claim = await worker.claimNext();
+      if (!claim) return null;
+      return worker.executeClaim(claim, orchestrator);
+    },
+
+    /** Explicitly reconcile an uncertain forward step as an authorized operator. */
+    async reconcileStep(
+      request: Omit<ReconciliationRequest, "operatorId">,
+    ): Promise<RunRecord> {
+      assertStarted();
+      await assertOperator();
+      return reconcileInterruptedStep(store, {
+        ...request,
+        operatorId: context.principalId,
+      });
+    },
+
+    /** Reconcile an uncertain compensation receipt as an authorized operator. */
+    async reconcileCompensation(
+      request: Omit<CompensationReconciliationRequest, "operatorId">,
+    ): Promise<void> {
+      assertStarted();
+      await assertOperator();
+      return reconcileInterruptedCompensation(store, {
+        ...request,
+        operatorId: context.principalId,
+      });
+    },
+
+    /** Resume a saga only after its durable operator reconciliation is recorded. */
+    async resumeCompensation(runId: string): Promise<SagaCompensationResult> {
+      assertStarted();
+      await assertOperator();
+      return resumeSagaCompensation(
+        store,
+        { runId, workerId: options.workerId },
+        {
+          registry,
+          policyEngine: options.policyEngine,
+          approvalGate: options.approvalGate,
+          ...(options.leaseDurationMs !== undefined ? { leaseMs: options.leaseDurationMs } : {}),
+        },
+      );
+    },
+
+    /** Read a tenant-owned run and its ordered event journal for UI/observability. */
+    async inspect(runId: string): Promise<{ run: RunRecord; events: Awaited<ReturnType<typeof store.listEvents>> } | null> {
+      const run = await store.getRun(runId);
+      if (!run) return null;
+      return { run, events: await store.listEvents(runId) };
+    },
+  };
+}
