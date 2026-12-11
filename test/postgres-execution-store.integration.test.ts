@@ -146,6 +146,46 @@ integration("PostgresExecutionStore integration", () => {
     expect(await store.getCapabilityReceipt(key)).toMatchObject({ status: "completed", result });
   });
 
+  it("recovers a completed receipt after a crash before step success is journaled", async () => {
+    const isolatedRunId = `receipt-crash-${crypto.randomUUID()}`;
+    const step = {
+      id: "send", description: "Send external message", capability: "message.send",
+      input: { recipient: "customer-1" }, dependsOn: [], risk: "low" as const, requiresApproval: false,
+    };
+    const timestamp = new Date().toISOString();
+    const inFlight: RunRecord = {
+      ...run,
+      id: isolatedRunId,
+      objective: { ...run.objective, id: `obj-${isolatedRunId}` },
+      plan: { objectiveId: `obj-${isolatedRunId}`, rationale: "Receipt crash recovery", steps: [step] },
+      status: "running",
+      steps: [{ step, status: "running", attempt: 1 }],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await store.appendRunEvent(inFlight, {
+      id: `started-${isolatedRunId}`, runId: isolatedRunId, type: "step.started",
+      occurredAt: timestamp, stepId: "send",
+    });
+    const key = `${isolatedRunId}:send`;
+    const result = { output: { providerId: "pg-provider-123" }, summary: "Accepted" };
+    await store.beginCapability(key, isolatedRunId, "send", hashCapabilityPayload(step.input), 1);
+    await store.completeCapability(key, 1, result);
+    const recovered = await recoverInterruptedRuns(store, {
+      now: () => new Date(Date.parse(timestamp) + 5000),
+      createId: () => `recovered-${isolatedRunId}`,
+    });
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]?.steps[0]).toMatchObject({ status: "succeeded", attempt: 1, result });
+    expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({ status: "succeeded", result });
+    expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
+    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({
+      type: "run.recovered",
+      payload: { recoveredCompletedStepIds: ["send"], interruptedStepIds: [], automaticRetry: false },
+    });
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
   it("atomically reconciles the run snapshot, event journal, and capability receipt", async () => {
     const isolatedRunId = "reconcile-" + crypto.randomUUID();
     const step = {
