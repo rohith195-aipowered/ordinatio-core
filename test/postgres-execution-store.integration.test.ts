@@ -191,6 +191,188 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
+  it("recovers and resumes a dependent objective across a PostgreSQL worker restart", async () => {
+    const isolatedRunId = `e2e-restart-${crypto.randomUUID()}`;
+    const objective = {
+      id: `obj-${isolatedRunId}`,
+      tenantId: "tenant-a",
+      description: "Prepare and validate a launch brief",
+      successCriteria: ["The launch brief contains verified research"],
+      requestedBy: "integration-test",
+    };
+    let firstExecutions = 0;
+    let secondExecutions = 0;
+    const registry = new CapabilityRegistry([
+      {
+        id: "research.fetch", version: "1.0.0", description: "Fetch market research",
+        inputSchema: { type: "object", additionalProperties: true },
+        outputSchema: { type: "object", additionalProperties: true },
+        sideEffect: "read_only", idempotencySupport: "native", timeoutMs: 2_000, risk: "low",
+        async execute() {
+          firstExecutions += 1;
+          return { output: { evidence: ["source-a", "source-b"] }, summary: "Research completed" };
+        },
+      },
+      {
+        id: "launch.compose", version: "1.0.0", description: "Compose launch brief",
+        inputSchema: { type: "object", additionalProperties: true },
+        outputSchema: { type: "object", additionalProperties: true },
+        sideEffect: "reversible", idempotencySupport: "native", timeoutMs: 2_000, risk: "high",
+        async execute(_input, context) {
+          secondExecutions += 1;
+          const research = context.completedSteps.get("research");
+          return {
+            output: { brief: "Launch brief", researchEvidence: research?.output.evidence ?? [] },
+            summary: "Launch brief composed",
+          };
+        },
+      },
+    ]);
+    const researchStep = {
+      id: "research", description: "Fetch market research", capability: "research.fetch",
+      capabilityVersion: "1.0.0", input: { market: "home services" }, dependsOn: [],
+      risk: "low" as const, requiresApproval: false,
+    };
+    const composeStep = {
+      id: "compose", description: "Compose launch brief", capability: "launch.compose",
+      capabilityVersion: "1.0.0", input: { format: "concise" }, dependsOn: ["research"],
+      risk: "high" as const, requiresApproval: true,
+    };
+    const plan = {
+      objectiveId: objective.id,
+      rationale: "Research must complete before the launch brief is composed.",
+      steps: [researchStep, composeStep],
+    };
+    const grants = [
+      {
+        id: "research-grant", principal: objective.requestedBy, capability: "research.fetch",
+        permissions: [], maxRisk: "low" as const, allowedSideEffects: ["read_only" as const],
+      },
+      {
+        id: "compose-grant", principal: objective.requestedBy, capability: "launch.compose",
+        permissions: [], maxRisk: "high" as const, requiresApproval: true,
+        allowedSideEffects: ["reversible" as const],
+      },
+    ];
+    const policyEngine = new StaticPolicyEngine(grants);
+    const composeRegistration = registry.resolve("launch.compose", "1.0.0");
+    const composePolicyContext = capabilityPolicyRequest(objective.requestedBy, composeRegistration);
+    const planHash = hashCapabilityPayload(plan as unknown as Record<string, unknown>);
+    const approvedSteps = [{
+      stepId: "compose",
+      capability: "launch.compose",
+      effectiveRisk: "high",
+      requiredPermissions: [],
+      policyId: "compose-grant",
+      policyContext: composePolicyContext,
+    }];
+    const bindingHash = hashCapabilityPayload({
+      tenantId: objective.tenantId, principal: objective.requestedBy, planHash, approvedSteps,
+    } as unknown as Record<string, unknown>);
+
+    const timestamp = new Date().toISOString();
+    const inFlight: RunRecord = {
+      schemaVersion: 1,
+      id: isolatedRunId,
+      objective,
+      plan,
+      status: "running",
+      steps: [
+        { step: researchStep, status: "running", attempt: 1 },
+        { step: composeStep, status: "pending" },
+      ],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await store.appendRunEvent(inFlight, {
+      id: `created-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.created", occurredAt: timestamp,
+    });
+    await store.appendRunEvent(inFlight, {
+      id: `awaiting-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.awaiting_approval", occurredAt: timestamp,
+      payload: { stepIds: ["compose"] },
+    });
+    await store.appendRunEvent(inFlight, {
+      id: `approved-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.approved", occurredAt: timestamp,
+      payload: {
+        planHash, stepIds: ["compose"], bindingHash,
+        approverId: "operator-verified", policyBound: true,
+      },
+    });
+    await store.appendRunEvent(inFlight, {
+      id: `started-${isolatedRunId}`, runId: isolatedRunId,
+      type: "step.started", occurredAt: timestamp, stepId: "research",
+    });
+    const receiptKey = `${isolatedRunId}:research`;
+    const researchResult = {
+      output: { evidence: ["source-a", "source-b"] },
+      summary: "Research completed",
+    };
+    await store.beginCapability(
+      receiptKey, isolatedRunId, "research", hashCapabilityPayload(researchStep.input), 1,
+    );
+    await store.completeCapability(receiptKey, 1, researchResult);
+
+    let eventNumber = 0;
+    const recovered = await recoverInterruptedRuns(store, {
+      createId: () => `recovered-${isolatedRunId}-${++eventNumber}`,
+    });
+    const recoveredRun = recovered.find((item) => item.id === isolatedRunId);
+    expect(recoveredRun?.steps[0]).toMatchObject({
+      status: "succeeded", attempt: 1, result: researchResult,
+    });
+    expect(recoveredRun?.steps[1]?.status).toBe("pending");
+
+    // A fresh worker process claims the recovered run and resumes it under a new lease.
+    const worker = new WorkerRuntime({ store, workerId: `restart-worker-${isolatedRunId}`, leaseDurationMs: 30_000 });
+    const claim = await worker.claimNext();
+    expect(claim?.run.id).toBe(isolatedRunId);
+    const competingLease = await store.acquireLease(isolatedRunId, "competing-worker", 30_000);
+    expect(competingLease).toBeNull();
+
+    const planner: Planner = { async createPlan() { return plan; } };
+    const evaluator: Evaluator = {
+      async evaluate(_objective, _plan, results) {
+        const evidence = results.get("research")?.output.evidence;
+        const brief = results.get("compose")?.output.brief;
+        const passed = Array.isArray(evidence) && evidence.length === 2 &&
+          brief === "Launch brief";
+        return {
+          passed,
+          satisfiedCriteria: passed ? ["The launch brief contains verified research"] : [],
+          unmetCriteria: passed ? [] : ["The launch brief contains verified research"],
+          explanation: passed ? "Research evidence was carried into the launch brief." : "Required evidence is missing.",
+        };
+      },
+    };
+    const orchestrator = new Orchestrator({
+      planner, evaluator, capabilityRegistry: registry, policyEngine,
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-verified" }; } },
+      store,
+    });
+    const completed = await worker.executeClaim(claim!, orchestrator);
+    expect(completed.status).toBe("succeeded");
+    expect(completed.evaluation?.passed).toBe(true);
+    expect(completed.steps.map((step) => step.status)).toEqual(["succeeded", "succeeded"]);
+    expect(firstExecutions).toBe(0);
+    expect(secondExecutions).toBe(1);
+    expect(await store.getCapabilityReceipt(receiptKey, 1)).toMatchObject({
+      status: "completed", result: researchResult,
+    });
+    expect(await store.getCapabilityReceipt(`${isolatedRunId}:compose`, 1)).toMatchObject({
+      status: "completed",
+    });
+    expect((await store.getRun(isolatedRunId))?.status).toBe("succeeded");
+    const history = await store.listEvents(isolatedRunId);
+    expect(history.at(-1)?.type).toBe("run.succeeded");
+    expect(history.map((event) => event.sequence)).toEqual(
+      Array.from({ length: history.length }, (_, index) => index + 1),
+    );
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
   it("atomically reconciles the run snapshot, event journal, and capability receipt", async () => {
     const isolatedRunId = "reconcile-" + crypto.randomUUID();
     const step = {
