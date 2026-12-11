@@ -1,5 +1,8 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
-import type { RunRecord } from "./types.js";
+import type { CapabilityRegistry } from "./capability-registry.js";
+import type { PolicyEngine } from "./policy.js";
+import { recoverInterruptedSagas, type SagaRecoveryOutcome } from "./recovery.js";
+import type { ApprovalGate, RunRecord } from "./types.js";
 
 export interface ClaimedRun { run: RunRecord; lease: WorkerLease; }
 export interface WorkerRuntimeOptions { store: ExecutionStore; workerId: string; leaseDurationMs?: number; }
@@ -12,6 +15,25 @@ export class WorkerRuntime {
     if (!options.workerId.trim()) throw new Error("workerId is required.");
     this.leaseDurationMs = options.leaseDurationMs ?? 30_000;
     if (!Number.isSafeInteger(this.leaseDurationMs) || this.leaseDurationMs <= 0) throw new Error("leaseDurationMs must be a positive integer.");
+  }
+
+  /**
+   * Explicit startup hook for durable saga recovery. Call once before this worker
+   * begins claiming new work. Recovery itself acquires per-run leases and renews
+   * them while provider compensation is in progress.
+   */
+  async recoverSagasOnStartup(dependencies: {
+    registry: CapabilityRegistry;
+    policyEngine: PolicyEngine;
+    approvalGate: ApprovalGate;
+    now?: () => Date;
+    createId?: () => string;
+  }): Promise<SagaRecoveryOutcome[]> {
+    return recoverInterruptedSagas(this.options.store, {
+      ...dependencies,
+      workerId: this.options.workerId,
+      leaseMs: this.leaseDurationMs,
+    });
   }
 
   async claimNext(): Promise<ClaimedRun | null> {
