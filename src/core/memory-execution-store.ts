@@ -10,7 +10,8 @@ export class MemoryExecutionStore implements ExecutionStore {
   private readonly leases = new Map<string, WorkerLease>();
   private readonly receipts = new Map<string, CapabilityReceipt>();
 
-  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, lease?: WorkerLease): Promise<ExecutionEvent> {
+    if (lease && !(await this.isLeaseActive(lease))) throw new Error("Worker lease lost; stale worker write rejected.");
     assertCurrentRunSnapshot(run);
     const current = this.events.get(run.id) ?? [];
     const appended: ExecutionEvent = { ...structuredClone(event), sequence: current.length + 1 };
@@ -80,7 +81,8 @@ export class MemoryExecutionStore implements ExecutionStore {
     return { receipt: structuredClone(receipt), created: true };
   }
 
-  async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
+  async completeCapability(key: string, attempt: number, result: CapabilityResult, lease?: WorkerLease): Promise<CapabilityReceipt> {
+    if (lease && !(await this.isLeaseActive(lease))) throw new Error("Worker lease lost; stale capability completion rejected.");
     const id = `${key}:${attempt}`;
     const current = this.receipts.get(id);
     if (!current) throw new Error("Cannot complete a capability without a started receipt.");
