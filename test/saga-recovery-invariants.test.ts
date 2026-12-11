@@ -13,8 +13,8 @@ const objective: Objective = {
 };
 const schema = { type: "object" as const, additionalProperties: true };
 
-function registration(overrides: Partial<CapabilityRegistration>): CapabilityRegistration {
-  return {
+function registration(overrides: Partial<CapabilityRegistration>, includeCompensation = true): CapabilityRegistration {
+  const value: CapabilityRegistration = {
     id: "provider.create", version: "1.0.0", description: "Create provider record",
     inputSchema: schema, outputSchema: schema, sideEffect: "reversible",
     idempotencySupport: "native", timeoutMs: 1_000, risk: "medium",
@@ -22,6 +22,8 @@ function registration(overrides: Partial<CapabilityRegistration>): CapabilityReg
     async execute() { return { output: { id: "created" }, summary: "Created" }; },
     ...overrides,
   };
+  if (!includeCompensation) delete value.compensationCapability;
+  return value;
 }
 
 function makeRun(): RunRecord {
@@ -74,9 +76,8 @@ function dependencies(cancel: ReturnType<typeof vi.fn>) {
       registration({}),
       registration({
         id: "provider.cancel", version: "1.0.0", description: "Cancel provider record",
-        sideEffect: "reversible", compensationCapability: undefined,
-        execute: cancel,
-      }),
+        sideEffect: "reversible", execute: cancel,
+      }, false),
     ]),
     policyEngine: new StaticPolicyEngine([{
       id: "recovery-compensation", principal: "saga-agent", capability: "provider.cancel",
