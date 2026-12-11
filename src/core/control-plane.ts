@@ -33,7 +33,6 @@ export async function reconcileInterruptedStep(
 
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? (() => crypto.randomUUID());
-  const history = await store.listEvents(run.id);
   const timestamp = now().toISOString();
   let type: ExecutionEvent["type"];
   if (request.resolution.outcome === "completed") {
@@ -52,8 +51,8 @@ export async function reconcileInterruptedStep(
     type = "step.retry_authorized";
   }
   run.updatedAt = timestamp;
-  const event: ExecutionEvent = {
-    id: createId(), runId: run.id, sequence: history.length + 1,
+  const event: Omit<ExecutionEvent, "sequence"> = {
+    id: createId(), runId: run.id,
     type, occurredAt: timestamp, stepId: request.stepId,
     payload: {
       outcome: request.resolution.outcome,
@@ -62,6 +61,6 @@ export async function reconcileInterruptedStep(
       ...(request.resolution.outcome === "retry" ? { confirmNoExternalEffect: true, attempt: step.attempt } : {}),
     },
   };
-  await store.saveRun(run, event);
+  await store.appendRunEvent(run, event);
   return run;
 }
