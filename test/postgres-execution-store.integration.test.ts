@@ -76,6 +76,16 @@ integration("PostgresExecutionStore integration", () => {
     expect(history.map((item) => item.sequence)).toEqual([1, 2]);
   });
 
+  it("atomically allocates event sequences for concurrent appends", async () => {
+    const appended = await Promise.all([
+      store.appendRunEvent(run, { id: "append-event-a", runId, type: "step.started", occurredAt: new Date().toISOString() }),
+      store.appendRunEvent(run, { id: "append-event-b", runId, type: "step.started", occurredAt: new Date().toISOString() }),
+    ]);
+    expect(appended.map((item) => item.sequence).sort((a, b) => a - b)).toEqual([3, 4]);
+    const history = await store.listEvents(runId);
+    expect(history.map((item) => item.sequence)).toEqual([1, 2, 3, 4]);
+  });
+
   it("allows one concurrent worker lease and supports heartbeat and safe release", async () => {
     const claims = await Promise.all([store.acquireLease(runId, "worker-a", 30000), store.acquireLease(runId, "worker-b", 30000)]);
     expect(claims.filter(Boolean)).toHaveLength(1);
