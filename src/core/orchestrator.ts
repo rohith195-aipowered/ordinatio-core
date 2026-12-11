@@ -43,6 +43,7 @@ export class Orchestrator {
     const timestamp = this.now().toISOString();
     const records: StepRecord[] = plan.steps.map((step) => ({ step, status: "pending" }));
     const run: RunRecord = {
+      schemaVersion: 1,
       id: this.createId(), objective, plan, status: "planned", steps: records,
       createdAt: timestamp, updatedAt: timestamp,
     };
