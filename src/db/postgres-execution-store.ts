@@ -69,7 +69,7 @@ export class PostgresExecutionStore implements ExecutionStore {
       if (appended.type === "run.approved" || appended.type === "run.rejected") {
         await client.query(
           `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
-           VALUES ($1, $5, $2, $3, $4::jsonb) ON CONFLICT (run_id) DO NOTHING`,
+           VALUES ($1, $5, $2, $3, $4::jsonb) ON CONFLICT (run_id) DO UPDATE SET decision = EXCLUDED.decision, decided_at = EXCLUDED.decided_at, payload = EXCLUDED.payload`,
           [run.id, appended.type === "run.approved" ? "approved" : "rejected", appended.occurredAt,
             JSON.stringify(appended.payload ?? {}), this.tenantId],
         );
@@ -188,7 +188,7 @@ export class PostgresExecutionStore implements ExecutionStore {
         await client.query(
           `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
            VALUES ($1, $5, $2, $3, $4::jsonb)
-           ON CONFLICT (run_id) DO NOTHING`,
+           ON CONFLICT (run_id) DO UPDATE SET decision = EXCLUDED.decision, decided_at = EXCLUDED.decided_at, payload = EXCLUDED.payload`,
           [run.id, event.type === "run.approved" ? "approved" : "rejected",
             event.occurredAt, JSON.stringify(event.payload ?? {}), this.tenantId],
         );
