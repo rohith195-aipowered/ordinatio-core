@@ -25,13 +25,12 @@ export async function recoverInterruptedRuns(
     }
     run.status = "interrupted";
     run.updatedAt = timestamp;
-    const existing = await store.listEvents(run.id);
-    const event: ExecutionEvent = {
-      id: createId(), runId: run.id, sequence: existing.length + 1,
+    const event: Omit<ExecutionEvent, "sequence"> = {
+      id: createId(), runId: run.id,
       type: "run.interrupted", occurredAt: timestamp,
       payload: { interruptedStepIds: interruptedSteps.map((record) => record.step.id), automaticRetry: false },
     };
-    await store.saveRun(run, event);
+    await store.appendRunEvent(run, event);
     recovered.push(run);
   }
   return recovered;
