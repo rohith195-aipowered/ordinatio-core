@@ -134,3 +134,14 @@ After reconciliation, `Orchestrator.resume(runId)` restores persisted successful
 ### Worker lease fencing
 
 During resumed execution, heartbeat failure aborts the execution signal exposed to capability providers. Snapshot/event writes and capability completion are fenced against the active lease token in both memory and PostgreSQL adapters; PostgreSQL locks the lease row while committing fenced writes. Providers should honor `ExecutionContext.signal` promptly. A provider that ignores cancellation may still finish an external side effect; the runtime then refuses stale completion writes and leaves the outcome for reconciliation.
+
+
+## Compensation and saga execution
+
+The first saga slice exposes `compensateRun(run, ...)` for an explicitly failed or interrupted run. It derives reverse dependency order from the persisted plan (not array order), preflights every successful side-effecting step before performing any reversal, and refuses to start if a successful side effect has no declared compensation capability. Read-only steps are skipped.
+
+A forward capability declares its separately registered inverse through `compensationCapability`. The inverse receives a structured payload containing the original step ID, input, output, summary, and original idempotency key. Its own input/output schemas, timeout budget, trusted risk, permissions, and policy grant are enforced. Compensation policy decisions are journaled; approval-required reversals pass through the approval gate, with the approver identity recorded in the event journal.
+
+Each inverse has its own durable receipt under `runId:stepId:compensation`. Completed receipts are reused on replay. Started/uncertain/failed receipts are never automatically re-executed. Compensation runs in reverse dependency order and stops at the first uncertain failure, leaving earlier reversals untouched. If any original forward step is still running or interrupted, compensation is blocked until that forward effect is reconciled.
+
+This slice is an explicit saga coordinator; it does not yet automatically invoke compensation from every orchestrator failure path, nor does it provide a dedicated operator reconciliation API for uncertain compensation receipts. Providers must implement real inverse behavior and honor cancellation; a compensation call is not a database rollback and cannot guarantee reversal of an external effect.
