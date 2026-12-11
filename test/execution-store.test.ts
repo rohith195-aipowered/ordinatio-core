@@ -5,6 +5,7 @@ import { reconcileInterruptedStep } from "../src/core/control-plane.js";
 import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
 const run: RunRecord = {
+    schemaVersion: 1,
   id: "run-crash-1",
   objective: { id: "obj-1", description: "Perform an external action", successCriteria: ["Done"], tenantId: "tenant-a", requestedBy: "test" },
   plan: { objectiveId: "obj-1", rationale: "test", steps: [{
