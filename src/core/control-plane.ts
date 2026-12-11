@@ -34,7 +34,8 @@ export async function reconcileInterruptedStep(
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? (() => crypto.randomUUID());
   const expectedRunUpdatedAt = run.updatedAt;
-  const timestamp = now().toISOString();
+  const proposedTimestamp = now().getTime();
+  const timestamp = new Date(Math.max(proposedTimestamp, Date.parse(run.updatedAt) + 1)).toISOString();
   const originalAttempt = step.attempt ?? 1;
   let type: ExecutionEvent["type"];
   if (request.resolution.outcome === "completed") {
