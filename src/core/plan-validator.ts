@@ -117,6 +117,7 @@ export function validatePlan(value: unknown, expectedObjectiveId?: string): asse
     requiredString(step.id, "Step id", 256);
     requiredString(step.description, `Step ${step.id} description`);
     requiredString(step.capability, `Step ${step.id} capability`, 256);
+    if (step.capabilityVersion !== undefined) requiredString(step.capabilityVersion, `Step ${step.id} capabilityVersion`, 128);
     if (ids.has(step.id)) fail(`Duplicate step id: ${step.id}`);
     ids.add(step.id);
     if (!isRecord(step.input)) fail(`Step ${step.id} input must be a JSON object.`);
