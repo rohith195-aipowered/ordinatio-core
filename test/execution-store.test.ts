@@ -40,7 +40,7 @@ describe("ExecutionStore and recovery", () => {
       id: "event-1", runId: run.id, sequence: 1, type: "step.started",
       occurredAt: run.updatedAt, stepId: "send",
     });
-    const recovered = await recoverInterruptedRuns(store, {
+    const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
       createId: () => "event-2",
     });
@@ -62,7 +62,7 @@ describe("ExecutionStore and recovery", () => {
     const result = { output: { providerId: "provider-123" }, summary: "Message accepted" };
     await store.beginCapability(key, inFlightRun.id, "send", hashCapabilityPayload(inFlightRun.plan.steps[0]!.input), 1);
     await store.completeCapability(key, 1, result);
-    const recovered = await recoverInterruptedRuns(store, {
+    const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
       createId: () => "event-recovered",
     });
@@ -88,7 +88,7 @@ describe("ExecutionStore and recovery", () => {
     const key = `${inFlightRun.id}:send`;
     await store.beginCapability(key, inFlightRun.id, "send", "wrong-payload-hash", 1);
     await store.completeCapability(key, 1, { output: { providerId: "unknown" }, summary: "Unknown" });
-    const recovered = await recoverInterruptedRuns(store, {
+    const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
       createId: () => "event-recovered-mismatch",
     });

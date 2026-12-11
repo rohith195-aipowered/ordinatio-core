@@ -177,67 +177,80 @@ export async function recoverInterruptedSagas(
  */
 export async function recoverInterruptedRuns(
   store: ExecutionStore,
-  options: { now?: () => Date; createId?: () => string } = {},
+  options: { workerId: string; leaseMs?: number; now?: () => Date; createId?: () => string },
 ): Promise<RunRecord[]> {
+  if (!options.workerId.trim()) throw new Error("A worker identity is required for forward-run recovery.");
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? (() => crypto.randomUUID());
+  const leaseMs = options.leaseMs ?? 30_000;
+  if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("leaseMs must be a positive integer.");
   const candidates = await store.listRecoverableRuns();
   const recovered: RunRecord[] = [];
 
-  for (const run of candidates) {
-    const runningSteps = run.steps.filter((step) => step.status === "running");
-    if (runningSteps.length === 0 && run.status !== "running") continue;
+  for (const candidate of candidates) {
+    if (candidate.status !== "running" && !candidate.steps.some((step) => step.status === "running")) continue;
+    const lease = await store.acquireLease(candidate.id, options.workerId, leaseMs);
+    if (!lease) continue;
+    try {
+      // Re-read after acquiring the per-run lease. A competing worker may have
+      // recovered or completed this run after the initial scan.
+      const run = await store.getRun(candidate.id);
+      if (!run || (run.status !== "running" && !run.steps.some((step) => step.status === "running"))) continue;
 
-    const recoveredCompletedStepIds: string[] = [];
-    const interruptedStepIds: string[] = [];
+      const runningSteps = run.steps.filter((step) => step.status === "running");
+      const recoveredCompletedStepIds: string[] = [];
+      const interruptedStepIds: string[] = [];
 
-    for (const record of runningSteps) {
-      const attempt = record.attempt ?? 1;
-      const key = `${run.id}:${record.step.id}`;
-      const receipt = await store.getCapabilityReceipt(key, attempt);
-      const expectedPayloadHash = hashCapabilityPayload(record.step.input);
-      const receiptMatches = receipt !== null &&
-        receipt.key === key &&
-        receipt.runId === run.id &&
-        receipt.stepId === record.step.id &&
-        receipt.attempt === attempt &&
-        receipt.payloadHash === expectedPayloadHash;
+      for (const record of runningSteps) {
+        const attempt = record.attempt ?? 1;
+        const key = `${run.id}:${record.step.id}`;
+        const receipt = await store.getCapabilityReceipt(key, attempt);
+        const expectedPayloadHash = hashCapabilityPayload(record.step.input);
+        const receiptMatches = receipt !== null &&
+          receipt.key === key &&
+          receipt.runId === run.id &&
+          receipt.stepId === record.step.id &&
+          receipt.attempt === attempt &&
+          receipt.payloadHash === expectedPayloadHash;
 
-      if (receiptMatches && receipt.status === "completed" && receipt.result) {
-        record.status = "succeeded";
+        if (receiptMatches && receipt.status === "completed" && receipt.result) {
+          record.status = "succeeded";
+          record.attempt = attempt;
+          record.result = structuredClone(receipt.result);
+          delete record.error;
+          recoveredCompletedStepIds.push(record.step.id);
+          continue;
+        }
+
+        record.status = "interrupted";
         record.attempt = attempt;
-        record.result = structuredClone(receipt.result);
-        delete record.error;
-        recoveredCompletedStepIds.push(record.step.id);
-        continue;
+        record.error = receipt?.status === "completed"
+          ? "A completed capability receipt failed identity, payload, or result integrity checks. Operator reconciliation is required."
+          : "Process stopped while this capability was running. Reconcile external effects before retrying.";
+        interruptedStepIds.push(record.step.id);
       }
 
-      record.status = "interrupted";
-      record.attempt = attempt;
-      record.error = receipt?.status === "completed"
-        ? "A completed capability receipt failed identity, payload, or result integrity checks. Operator reconciliation is required."
-        : "Process stopped while this capability was running. Reconcile external effects before retrying.";
-      interruptedStepIds.push(record.step.id);
+      const timestampNow = now().getTime();
+      const previousTimestamp = Date.parse(run.updatedAt);
+      const timestamp = new Date(Math.max(
+        timestampNow,
+        Number.isFinite(previousTimestamp) ? previousTimestamp + 1 : timestampNow,
+      )).toISOString();
+      run.status = "interrupted";
+      run.updatedAt = timestamp;
+      const event: Omit<ExecutionEvent, "sequence"> = {
+        id: createId(),
+        runId: run.id,
+        type: "run.recovered",
+        occurredAt: timestamp,
+        payload: { recoveredCompletedStepIds, interruptedStepIds, automaticRetry: false },
+      };
+      // Lease-fenced append persists the recovered snapshot and event atomically.
+      await store.appendRunEvent(run, event, lease);
+      recovered.push(run);
+    } finally {
+      await store.releaseLease(lease);
     }
-
-    const timestampNow = now().getTime();
-    const previousTimestamp = Date.parse(run.updatedAt);
-    const timestamp = new Date(Math.max(
-      timestampNow,
-      Number.isFinite(previousTimestamp) ? previousTimestamp + 1 : timestampNow,
-    )).toISOString();
-    run.status = "interrupted";
-    run.updatedAt = timestamp;
-    const event: Omit<ExecutionEvent, "sequence"> = {
-      id: createId(),
-      runId: run.id,
-      type: "run.recovered",
-      occurredAt: timestamp,
-      payload: { recoveredCompletedStepIds, interruptedStepIds, automaticRetry: false },
-    };
-    // Persist the recovered snapshot and event atomically.
-    await store.appendRunEvent(run, event);
-    recovered.push(run);
   }
   return recovered;
 }

@@ -1,7 +1,7 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import type { CapabilityRegistry } from "./capability-registry.js";
 import type { PolicyEngine } from "./policy.js";
-import { recoverInterruptedSagas, type SagaRecoveryOutcome } from "./recovery.js";
+import { recoverInterruptedRuns, recoverInterruptedSagas, type SagaRecoveryOutcome } from "./recovery.js";
 import type { ApprovalGate, RunRecord } from "./types.js";
 
 export interface ClaimedRun { run: RunRecord; lease: WorkerLease; }
@@ -15,6 +15,21 @@ export class WorkerRuntime {
     if (!options.workerId.trim()) throw new Error("workerId is required.");
     this.leaseDurationMs = options.leaseDurationMs ?? 30_000;
     if (!Number.isSafeInteger(this.leaseDurationMs) || this.leaseDurationMs <= 0) throw new Error("leaseDurationMs must be a positive integer.");
+  }
+
+  /**
+   * Recover interrupted forward executions once during process startup, before
+   * this worker begins claiming resumable runs. Each run is protected by a lease.
+   */
+  async recoverRunsOnStartup(options: {
+    now?: () => Date;
+    createId?: () => string;
+  } = {}): Promise<RunRecord[]> {
+    return recoverInterruptedRuns(this.options.store, {
+      ...options,
+      workerId: this.options.workerId,
+      leaseMs: this.leaseDurationMs,
+    });
   }
 
   /**
@@ -37,6 +52,13 @@ export class WorkerRuntime {
   }
 
   async claimNext(): Promise<ClaimedRun | null> {
+    // Repeat the lease-fenced recovery scan on each polling cycle. If another
+    // worker dies after this process starts, its lease will eventually expire
+    // and this worker can recover the abandoned run without requiring a restart.
+    await recoverInterruptedRuns(this.options.store, {
+      workerId: this.options.workerId,
+      leaseMs: this.leaseDurationMs,
+    });
     const candidates = await this.options.store.listRecoverableRuns();
     for (const candidate of candidates) {
       if (candidate.status !== "interrupted" || candidate.steps.some((step) => ["interrupted", "running", "failed", "skipped"].includes(step.status)) || !candidate.steps.some((step) => step.status === "pending")) continue;
