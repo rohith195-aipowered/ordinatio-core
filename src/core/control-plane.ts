@@ -34,6 +34,7 @@ export async function reconcileInterruptedStep(
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? (() => crypto.randomUUID());
   const timestamp = now().toISOString();
+  const originalAttempt = step.attempt ?? 1;
   let type: ExecutionEvent["type"];
   if (request.resolution.outcome === "completed") {
     step.status = "succeeded";
@@ -61,7 +62,7 @@ export async function reconcileInterruptedStep(
       ...(request.resolution.outcome === "retry" ? { confirmNoExternalEffect: true, attempt: step.attempt } : {}),
     },
   };
-  const attempt = step.attempt ?? 1;
+  const attempt = originalAttempt;
   const key = run.id + ":" + step.step.id;
   const receipt: CapabilityReceiptReconciliation = request.resolution.outcome === "completed"
     ? { key, runId: run.id, stepId: step.step.id, attempt, outcome: "completed", result: request.resolution.result }
