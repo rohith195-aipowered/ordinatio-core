@@ -53,7 +53,39 @@ describe("WorkerRuntime", () => {
     expect(receivedLease).toEqual(claim!.lease);
   });
 
-  it("rejects attempts to operate on another worker's lease", async () => {
+
+  it("aborts the active execution signal when lease renewal fails", async () => {
+    const store = new MemoryExecutionStore();
+    const run = makeRun("run-lease-loss");
+    await store.saveRun(run, { id: "event-1", runId: run.id, sequence: 1, type: "run.interrupted", occurredAt: run.createdAt });
+    store.renewLease = async () => null;
+    const worker = new WorkerRuntime({ store, workerId: "worker-a", leaseDurationMs: 150 });
+    const claim = await worker.claimNext();
+    expect(claim).not.toBeNull();
+    let receivedSignal: AbortSignal | undefined;
+    const fakeOrchestrator = {
+      resume: async (_runId: string, _lease: unknown, signal?: AbortSignal) => {
+        receivedSignal = signal;
+        await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return run;
+      },
+    };
+    await worker.executeClaim(claim!, fakeOrchestrator);
+    expect(receivedSignal?.aborted).toBe(true);
+  });
+
+  it("rejects journal writes from an expired lease", async () => {
+    const store = new MemoryExecutionStore();
+    const run = makeRun("run-stale-write");
+    await store.saveRun(run, { id: "event-1", runId: run.id, sequence: 1, type: "run.interrupted", occurredAt: run.createdAt });
+    const lease = await store.acquireLease(run.id, "worker-a", 1);
+    expect(lease).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await expect(store.appendRunEvent(run, {
+      id: "stale-event", runId: run.id, type: "run.started", occurredAt: new Date().toISOString(),
+    }, lease!)).rejects.toThrow(/stale worker write/i);
+  });
+\n  it("rejects attempts to operate on another worker's lease", async () => {
     const store = new MemoryExecutionStore();
     const run = makeRun("run-owner");
     await store.saveRun(run, { id: "event-1", runId: run.id, sequence: 1, type: "run.started", occurredAt: run.createdAt });
