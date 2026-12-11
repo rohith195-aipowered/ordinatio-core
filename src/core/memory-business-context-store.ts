@@ -99,8 +99,8 @@ export class MemoryBusinessContextStore implements BusinessContextStore {
       if (index < 0) throw new Error("Context snapshot references a fact version that does not exist.");
       const stored = {
         ...versions[index]!,
-        status: index === versions.length - 1 ? versions[index]!.status : "superseded",
-        current: index === versions.length - 1,
+        status: versions[index]!.status,
+        current: fact.current,
       };
       if (canonicalJson(stored) !== canonicalJson(fact)) {
         throw new Error("Context snapshot fact content does not match its persisted version.");
