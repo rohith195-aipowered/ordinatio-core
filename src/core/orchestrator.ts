@@ -1,6 +1,6 @@
 import { MissingCapabilityError } from "./errors.js";
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
-import { validatePlan } from "./plan-validator.js";
+import { cloneAndFreezeJson, validateObjective, validatePlan } from "./plan-validator.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js";
 import type { PolicyEngine } from "./policy.js";
@@ -33,18 +33,17 @@ export class Orchestrator {
   }
 
   async run(objective: Objective): Promise<RunRecord> {
-    this.assertObjective(objective);
-    const plan = await this.dependencies.planner.createPlan(objective);
-    if (plan.objectiveId !== objective.id) {
-      throw new Error(`Planner returned a plan for ${plan.objectiveId}, expected ${objective.id}.`);
-    }
-    validatePlan(plan);
+    validateObjective(objective);
+    const safeObjective = cloneAndFreezeJson(objective);
+    const plannerOutput = await this.dependencies.planner.createPlan(safeObjective);
+    validatePlan(plannerOutput, safeObjective.id);
+    const plan = cloneAndFreezeJson(plannerOutput);
 
     const timestamp = this.now().toISOString();
     const records: StepRecord[] = plan.steps.map((step) => ({ step, status: "pending" }));
     const run: RunRecord = {
       schemaVersion: 1,
-      id: this.createId(), objective, plan, status: "planned", steps: records,
+      id: this.createId(), objective: safeObjective, plan, status: "planned", steps: records,
       createdAt: timestamp, updatedAt: timestamp,
     };
     await this.record(run, "run.created", { stepCount: records.length });
@@ -55,7 +54,7 @@ export class Orchestrator {
     for (const step of plan.steps) {
       const capability = this.capabilities.get(step.capability);
       if (!capability) throw new MissingCapabilityError(step.capability);
-      const decision = await policyEngine.evaluate(capabilityPolicyRequest(objective.requestedBy, capability));
+      const decision = await policyEngine.evaluate(capabilityPolicyRequest(safeObjective.requestedBy, capability));
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
         policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval,
       }, step.id);
@@ -131,7 +130,7 @@ export class Orchestrator {
         }
         record.status = "running";
         await this.record(run, "step.started", { capability: record.step.capability, attempt }, record.step.id);
-        const context: ExecutionContext = { objective, plan, completedSteps: completed, idempotencyKey: key };
+        const context: ExecutionContext = { objective: safeObjective, plan, completedSteps: completed, idempotencyKey: key };
         const result = await capability.execute(record.step.input, context);
         if (this.dependencies.store) await this.dependencies.store.completeCapability(key, attempt, result);
         completed.set(record.step.id, result);
@@ -141,7 +140,7 @@ export class Orchestrator {
         remaining = remaining.filter((item) => item !== record);
       }
 
-      const evaluation = await this.dependencies.evaluator.evaluate(objective, plan, completed);
+      const evaluation = await this.dependencies.evaluator.evaluate(safeObjective, plan, completed);
       run.evaluation = evaluation;
       run.status = evaluation.passed ? "succeeded" : "failed";
       await this.record(run, evaluation.passed ? "run.succeeded" : "run.failed", {
