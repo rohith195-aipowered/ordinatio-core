@@ -4,7 +4,7 @@ import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { compensateRun } from "../src/core/saga.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
-import { reconcileInterruptedCompensation } from "../src/core/control-plane.js";
+import { reconcileInterruptedCompensation, reconcileInterruptedStep } from "../src/core/control-plane.js";
 import type { ExecutionEvent, Objective, RunRecord } from "../src/core/types.js";
 
 const objective: Objective = {
@@ -131,4 +131,101 @@ describe("Saga compensation", () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(await store.getCapabilityReceipt("run-saga:create-b:compensation", 1)).toMatchObject({ status: "uncertain" });
   });
+  it("automatically compensates a definite failure from an initial run and journals the saga lifecycle", async () => {
+    const store = new MemoryExecutionStore();
+    const order: string[] = [];
+    const cancel = vi.fn(async (input: Record<string, unknown>) => {
+      order.push(String(input.originalStepId));
+      return { output: { cancelled: true }, summary: "Cancelled" };
+    });
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    const plan = {
+      objectiveId: objective.id, rationale: "Two dependent order writes.",
+      steps: [
+        { id: "create-a", description: "Create A", capability: "order.create", capabilityVersion: "1.0.0", input: { orderId: "A" }, dependsOn: [], risk: "medium" as const, requiresApproval: false },
+        { id: "create-b", description: "Create B", capability: "order.create", capabilityVersion: "1.0.0", input: { orderId: "B" }, dependsOn: ["create-a"], risk: "medium" as const, requiresApproval: false },
+      ],
+    };
+    let sequence = 0;
+    const orchestrator = new Orchestrator({
+      planner: { async createPlan() { return plan; } },
+      evaluator: { async evaluate() { return { passed: false, satisfiedCriteria: [], unmetCriteria: ["Order published"], explanation: "Publishing failed." }; } },
+      capabilityRegistry: registry,
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+      policyEngine: new StaticPolicyEngine([
+        { id: "order-forward", principal: "order-agent", capability: "order.create", permissions: [], maxRisk: "medium", allowedSideEffects: ["reversible"] },
+        { id: "order-compensation", principal: "order-agent", capability: "order.cancel", permissions: [], maxRisk: "medium", allowedSideEffects: ["reversible"], requiresApproval: true },
+      ]),
+      store, createId: () => `event-${++sequence}`,
+    });
+
+    const result = await orchestrator.run(objective);
+    expect(result.status).toBe("failed");
+    expect(order).toEqual(["create-b", "create-a"]);
+    const events = await store.listEvents(result.id);
+    expect(events.map((event) => event.type)).toContain("saga.started");
+    expect(events.map((event) => event.type)).toContain("saga.completed");
+    expect(events.find((event) => event.type === "saga.completed")?.payload).toMatchObject({
+      status: "compensated", compensatedStepIds: ["create-b", "create-a"],
+    });
+  });
+
+  it("automatically compensates after a resumed run reaches a definite failure", async () => {
+    const store = new MemoryExecutionStore();
+    const order: string[] = [];
+    const cancel = vi.fn(async (input: Record<string, unknown>) => {
+      order.push(String(input.originalStepId));
+      return { output: { cancelled: true }, summary: "Cancelled" };
+    });
+    const create = vi.fn(async (input: Record<string, unknown>) => {
+      if (input.orderId === "B") throw new Error("provider connection dropped");
+      return { output: { id: input.orderId }, summary: `Created ${String(input.orderId)}` };
+    });
+    const registry = new CapabilityRegistry([
+      registration({ execute: create }),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    const plan = {
+      objectiveId: objective.id, rationale: "Two dependent order writes.",
+      steps: [
+        { id: "create-a", description: "Create A", capability: "order.create", capabilityVersion: "1.0.0", input: { orderId: "A" }, dependsOn: [], risk: "medium" as const, requiresApproval: false },
+        { id: "create-b", description: "Create B", capability: "order.create", capabilityVersion: "1.0.0", input: { orderId: "B" }, dependsOn: ["create-a"], risk: "medium" as const, requiresApproval: false },
+      ],
+    };
+    let sequence = 0;
+    const dependencies = {
+      planner: { async createPlan() { return plan; } },
+      evaluator: { async evaluate() { return { passed: false, satisfiedCriteria: [], unmetCriteria: ["Order published"], explanation: "Publishing failed after recovery." }; } },
+      capabilityRegistry: registry,
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+      policyEngine: new StaticPolicyEngine([
+        { id: "order-forward", principal: "order-agent", capability: "order.create", permissions: [], maxRisk: "medium", allowedSideEffects: ["reversible"] },
+        { id: "order-compensation", principal: "order-agent", capability: "order.cancel", permissions: [], maxRisk: "medium", allowedSideEffects: ["reversible"], requiresApproval: true },
+      ]),
+      store, createId: () => `event-${++sequence}`,
+    };
+    const orchestrator = new Orchestrator(dependencies);
+    const interrupted = await orchestrator.run(objective);
+    expect(interrupted.status).toBe("interrupted");
+    expect(cancel).not.toHaveBeenCalled();
+
+    await reconcileInterruptedStep(store, {
+      runId: interrupted.id, stepId: "create-b", operatorId: "operator-1",
+      reason: "Provider confirmed the order was created.",
+      resolution: { outcome: "completed", result: { output: { id: "B" }, summary: "Created B" } },
+    });
+    const resumed = await orchestrator.resume(interrupted.id);
+    expect(resumed.status).toBe("failed");
+    expect(order).toEqual(["create-b", "create-a"]);
+    const events = await store.listEvents(interrupted.id);
+    expect(events.map((event) => event.type)).toContain("saga.started");
+    expect(events.map((event) => event.type)).toContain("saga.completed");
+    expect(events.find((event) => event.type === "saga.completed")?.payload).toMatchObject({
+      status: "compensated", compensatedStepIds: ["create-b", "create-a"],
+    });
+  });
+
 });
