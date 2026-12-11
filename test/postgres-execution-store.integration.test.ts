@@ -13,6 +13,7 @@ integration("PostgresExecutionStore integration", () => {
   let store: PostgresExecutionStore;
   const runId = `pg-integration-${crypto.randomUUID()}`;
   const run: RunRecord = {
+    schemaVersion: 1,
     id: runId,
     objective: { id: `obj-${runId}`, description: "Exercise durable storage", successCriteria: ["Persist safely"], tenantId: "tenant-a", requestedBy: "integration-test" },
     plan: { objectiveId: `obj-${runId}`, rationale: "Postgres integration", steps: [] },
@@ -26,11 +27,13 @@ integration("PostgresExecutionStore integration", () => {
     const migration3 = await readFile("src/db/migrations/003_worker_leases.sql", "utf8");
     const migration4 = await readFile("src/db/migrations/004_capability_receipts.sql", "utf8");
     const migration5 = await readFile("src/db/migrations/005_tenant_row_level_security.sql", "utf8");
+    const migration6 = await readFile("src/db/migrations/006_run_snapshot_versioning.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
     await pool.query(migration4);
     await pool.query(migration5);
+    await pool.query(migration6);
     const role = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
     if (role.rows.length === 0) await pool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
