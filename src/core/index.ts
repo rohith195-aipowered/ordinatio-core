@@ -1,4 +1,5 @@
 export * from "./errors.js";
+export * from "./capability-registry.js";
 export * from "./execution-store.js";
 export * from "./memory-execution-store.js";
 export * from "./orchestrator.js";
