@@ -24,7 +24,10 @@ const baseGrant: PolicyGrant = {
 
 describe("capability-aware policy", () => {
   it("denies irreversible actions unless the grant explicitly authorizes them", async () => {
-    const engine = new StaticPolicyEngine([{ ...baseGrant, allowedSideEffects: undefined }]);
+    const engine = new StaticPolicyEngine([{
+      id: baseGrant.id, principal: baseGrant.principal, capability: baseGrant.capability,
+      permissions: baseGrant.permissions, maxRisk: baseGrant.maxRisk,
+    }]);
     const decision = await engine.evaluate(baseRequest);
     expect(decision.effect).toBe("deny");
     expect(decision.reason).toMatch(/side effect irreversible is not authorized/i);
