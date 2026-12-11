@@ -1,4 +1,5 @@
 import type { ExecutionStore } from "./execution-store.js";
+import { hashCapabilityPayload } from "./idempotency.js";
 import type { CapabilityRegistry } from "./capability-registry.js";
 import { capabilityPolicyRequest } from "./policy.js";
 import type { PolicyEngine } from "./policy.js";
@@ -45,7 +46,7 @@ export async function compensateRun(
   if (!["failed", "interrupted"].includes(run.status)) throw new Error("Only failed or interrupted runs can enter compensation.");
   const now = dependencies.now ?? (() => new Date());
   const createId = dependencies.createId ?? (() => crypto.randomUUID());
-  const completed = new Map(run.steps.filter((item) => item.status === "succeeded" && item.result)
+  if (run.steps.some((item) => item.status === "running" || item.status === "interrupted")) {\n    return { status: "interrupted", compensatedStepIds: [], skippedReadOnlyStepIds: [], reason: "An original step has an uncertain outcome; reconcile it before compensating earlier effects." };\n  }\n  const completed = new Map(run.steps.filter((item) => item.status === "succeeded" && item.result)
     .map((item) => [item.step.id, item.result!]));
   const skippedReadOnlyStepIds: string[] = [];
   const work: CompensationWork[] = [];
@@ -107,7 +108,7 @@ export async function compensateRun(
     }
     const key = `${run.id}:${item.original.step.id}:compensation`;
     const attempt = 1;
-    const payloadHash = await import("./idempotency.js").then(({ hashCapabilityPayload }) => hashCapabilityPayload(item.input));
+    const payloadHash = hashCapabilityPayload(item.input);
     const begun = await dependencies.store.beginCapability(
       key, run.id, `${item.original.step.id}::compensation`, payloadHash, attempt,
     );
@@ -155,7 +156,7 @@ export async function compensateRun(
           reject(error);
         }, item.capability.timeoutMs);
       });
-      const result: CapabilityResult = await Promise.race([execution, timeout]);
+      const result: CapabilityResult = await Promise.race([execution, timeout, cancellation]);
       dependencies.registry.validateResult(item.capability, result);
       await dependencies.store.completeCapability(key, attempt, result);
       await emit("saga.compensation.succeeded", {
