@@ -5,6 +5,7 @@ import { hashCapabilityPayload } from "./idempotency.js";
 import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js";
 import type { PolicyEngine, PolicyRequest } from "./policy.js";
 import { CapabilityRegistry } from "./capability-registry.js";
+import { compensateRun } from "./saga.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
@@ -271,6 +272,18 @@ export class Orchestrator {
       }
       run.status = active ? "interrupted" : "failed";
       await this.record(run, active ? "run.interrupted" : "run.failed", { error: message, automaticRetry: active ? false : undefined });
+    }
+    // A definite failure is the safe automatic-saga boundary. An interrupted forward
+    // step may already have changed an external system, so it must be reconciled first.
+    if (run.status === "failed" && this.dependencies.store && this.dependencies.capabilityRegistry) {
+      await compensateRun(run, {
+        registry: this.dependencies.capabilityRegistry,
+        policyEngine: this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine(),
+        approvalGate: this.dependencies.approvalGate,
+        store: this.dependencies.store,
+        now: this.now,
+        createId: this.createId,
+      });
     }
     return run;
   }
