@@ -60,7 +60,7 @@ describe("Saga compensation", () => {
     const registry = new CapabilityRegistry([
       registration({}),
       registration({
-        id: "order.cancel", compensationCapability: undefined,
+        id: "order.cancel",
         sideEffect: "reversible", risk: "medium", requiredPermissions: [],
         inputSchema: openObject, outputSchema: openObject, execute: cancel,
       }),
@@ -83,7 +83,7 @@ describe("Saga compensation", () => {
     await seed(store, run);
     const execute = vi.fn(async () => ({ output: {}, summary: "should not run" }));
     const registry = new CapabilityRegistry([
-      registration({ compensationCapability: undefined }),
+      registration({}, false),
       registration({ id: "order.cancel", compensationCapability: undefined, execute, sideEffect: "reversible", risk: "medium" }),
     ]);
     const result = await compensateRun(run, { registry, policyEngine: policy(), approvalGate: { async requestApproval() { return true; } }, store });
