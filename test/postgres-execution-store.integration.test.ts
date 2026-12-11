@@ -177,7 +177,8 @@ integration("PostgresExecutionStore integration", () => {
     await store.beginCapability(key, isolatedRunId, "send", hashCapabilityPayload(step.input), 1);
     await store.completeCapability(key, 1, result);
     let eventNumber = 0;
-    const recovered = await recoverInterruptedRuns(store, {
+    const recoveryWorker = new WorkerRuntime({ store, workerId: "receipt-recovery-worker", leaseDurationMs: 30_000 });
+    const recovered = await recoveryWorker.recoverRunsOnStartup({
       now: () => new Date(Date.parse(timestamp) + 5000),
       createId: () => `recovered-${isolatedRunId}-${++eventNumber}`,
     });
@@ -318,7 +319,8 @@ integration("PostgresExecutionStore integration", () => {
     await store.completeCapability(receiptKey, 1, researchResult);
 
     let eventNumber = 0;
-    const recovered = await recoverInterruptedRuns(store, {
+    const recoveryWorker = new WorkerRuntime({ store, workerId: `recovery-worker-${isolatedRunId}`, leaseDurationMs: 30_000 });
+    const recovered = await recoveryWorker.recoverRunsOnStartup({
       createId: () => `recovered-${isolatedRunId}-${++eventNumber}`,
     });
     const recoveredRun = recovered.find((item) => item.id === isolatedRunId);
