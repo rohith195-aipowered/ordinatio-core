@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
-  canonicalFactValue, factIsVisible, validateBusinessFactInput,
+  canonicalFactValue, factIsVisible, validateBusinessFactInput, validateContextSnapshot,
   type BusinessContextStore, type BusinessFact, type BusinessFactInput,
   type BusinessFactQuery, type ContextSnapshot,
 } from "../core/business-context.js";
@@ -192,17 +192,7 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
   }
 
   async saveSnapshot(snapshot: ContextSnapshot): Promise<ContextSnapshot> {
-    if (snapshot.tenantId !== this.tenantId) throw new Error("Context snapshot tenant does not match this store.");
-    const payload = snapshot.facts.map((fact) => ({
-      tenantId: fact.tenantId, id: fact.id, entityType: fact.entityType, entityId: fact.entityId,
-      key: fact.key, version: fact.version, value: fact.value, source: fact.source,
-      status: fact.status, recordedBy: fact.recordedBy, requiredPermissions: fact.requiredPermissions,
-      createdAt: fact.createdAt,
-    }));
-    const hash = (await import("node:crypto")).createHash("sha256").update(canonicalJson(payload)).digest("hex");
-    if (hash !== snapshot.contentHash || snapshot.facts.some((fact) => fact.tenantId !== this.tenantId)) {
-      throw new Error("Context snapshot content hash or tenant identity is invalid.");
-    }
+    validateContextSnapshot(snapshot, this.tenantId);
     const client = await this.connect();
     try {
       await client.query(
