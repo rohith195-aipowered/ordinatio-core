@@ -88,21 +88,13 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
         [this.tenantId, id, canonicalJson(input.value), input.source.type, input.source.reference ?? null,
           input.status, input.recordedBy, input.requiredPermissions ?? [], now],
       );
-      await client.query("COMMIT");
-      const row = await this.readFactAfterCommit(id);
+      const row = await this.readCurrent(client, id);
       if (!row) throw new Error("Created business fact could not be read.");
-      return row;
+      await client.query("COMMIT");
+      return this.mapFact(row);
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
-    } finally { client.release(); }
-  }
-
-  private async readFactAfterCommit(id: string): Promise<BusinessFact | null> {
-    const client = await this.connect();
-    try {
-      const row = await this.readCurrent(client, id);
-      return row ? this.mapFact(row) : null;
     } finally { client.release(); }
   }
 
@@ -130,10 +122,10 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
         "UPDATE ordinatio_business_facts SET current_version = $3, updated_at = $4 WHERE tenant_id = $1 AND fact_id = $2",
         [this.tenantId, factId, nextVersion, now],
       );
-      await client.query("COMMIT");
-      const row = await this.readFactAfterCommit(factId);
+      const row = await this.readCurrent(client, factId);
       if (!row) throw new Error("Revised business fact could not be read.");
-      return row;
+      await client.query("COMMIT");
+      return this.mapFact(row);
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
