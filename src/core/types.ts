@@ -78,7 +78,8 @@ export type ExecutionEventType =
   | "saga.compensation.started" | "saga.compensation.succeeded"
   | "saga.compensation.failed" | "saga.compensation.interrupted"
   | "saga.compensation.approved" | "saga.compensation.rejected"
-  | "saga.compensation.reconciled" | "saga.compensation.retry_authorized";
+  | "saga.compensation.reconciled" | "saga.compensation.retry_authorized"
+  | "saga.started" | "saga.completed" | "saga.failed" | "saga.interrupted" | "saga.rejected";
 export interface ExecutionEvent {
   id: string;
   runId: string;
