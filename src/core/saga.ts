@@ -77,11 +77,12 @@ export async function compensateRun(
       continue;
     }
     if (!forward.compensationCapability) {
-      return {
-        status: "failed", compensatedStepIds: [], skippedReadOnlyStepIds,
-        failedStepId: original.step.id,
-        reason: `Successful side-effecting step ${original.step.id} has no registered compensation capability.`,
-      };
+      const reason = `Successful side-effecting step ${original.step.id} has no registered compensation capability.`;
+      await dependencies.store.appendRunEvent(run, {
+        id: createId(), runId: run.id, type: "saga.compensation.failed", occurredAt: now().toISOString(),
+        stepId: original.step.id, payload: { reason, preflight: true },
+      });
+      return { status: "failed", compensatedStepIds: [], skippedReadOnlyStepIds, failedStepId: original.step.id, reason };
     }
     const compensation = dependencies.registry.resolve(forward.compensationCapability);
     const input = {
@@ -94,8 +95,16 @@ export async function compensateRun(
     dependencies.registry.validateInput(compensation, input);
     const policy = await dependencies.policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, compensation));
     if (policy.effect === "deny") {
-      return { status: "rejected", compensatedStepIds: [], skippedReadOnlyStepIds,
-        failedStepId: original.step.id, reason: `Compensation policy denied ${compensation.id}: ${policy.reason}` };
+      const reason = `Compensation policy denied ${compensation.id}: ${policy.reason}`;
+      await dependencies.store.appendRunEvent(run, {
+        id: createId(), runId: run.id, type: "policy.denied", occurredAt: now().toISOString(),
+        stepId: original.step.id, payload: { policyId: policy.policyId, compensationCapability: compensation.id, reason, saga: true },
+      });
+      await dependencies.store.appendRunEvent(run, {
+        id: createId(), runId: run.id, type: "saga.compensation.failed", occurredAt: now().toISOString(),
+        stepId: original.step.id, payload: { reason, preflight: true },
+      });
+      return { status: "rejected", compensatedStepIds: [], skippedReadOnlyStepIds, failedStepId: original.step.id, reason };
     }
     const step: PlannedStep = {
       id: `${original.step.id}::compensation`,
