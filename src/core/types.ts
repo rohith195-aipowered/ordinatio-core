@@ -74,7 +74,9 @@ export type ExecutionEventType =
   | "run.started" | "run.succeeded" | "run.failed" | "run.interrupted"
   | "step.started" | "step.succeeded" | "step.failed" | "step.skipped"
   | "step.interrupted" | "run.recovered" | "step.reconciled" | "step.retry_authorized"
-  | "policy.allowed" | "policy.denied";
+  | "policy.allowed" | "policy.denied"
+  | "saga.compensation.started" | "saga.compensation.succeeded"
+  | "saga.compensation.failed" | "saga.compensation.interrupted";
 export interface ExecutionEvent {
   id: string;
   runId: string;
