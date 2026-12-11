@@ -168,4 +168,46 @@ describe("Orchestrator", () => {
     };
     expect(() => validatePlan(cyclic)).toThrow(/cycle/i);
   });
+  it("passes cloned and deeply frozen objective and plan data into execution", async () => {
+    const callerObjective: Objective = {
+      ...objective, context: { preferences: { mode: "safe" } },
+    };
+    let plannerObjective: Objective | undefined;
+    let capabilityInput: Record<string, unknown> | undefined;
+    let executionPlan: ExecutionPlan | undefined;
+    const plan: ExecutionPlan = {
+      ...basePlan,
+      steps: [{ ...basePlan.steps[0]!, input: { nested: { value: 1 } } }],
+    };
+    const result = await makeOrchestrator({
+      planner: { async createPlan(input) { plannerObjective = input; return plan; } },
+      capabilities: [{
+        id: "task.run", description: "Runs task",
+        async execute(input, context) {
+          capabilityInput = input;
+          executionPlan = context.plan;
+          return { output: { done: true }, summary: "Done" };
+        },
+      }],
+    }).run(callerObjective);
+
+    expect(result.status).toBe("succeeded");
+    expect(plannerObjective).not.toBe(callerObjective);
+    expect(Object.isFrozen(plannerObjective)).toBe(true);
+    expect(Object.isFrozen(plannerObjective?.context?.preferences)).toBe(true);
+    expect(Object.isFrozen(executionPlan)).toBe(true);
+    expect(Object.isFrozen(executionPlan?.steps[0]?.input.nested)).toBe(true);
+    expect(Object.isFrozen(capabilityInput)).toBe(true);
+    expect(Object.isFrozen(callerObjective)).toBe(false);
+  });
+
+  it("rejects malformed planner output before creating a run", async () => {
+    const store = new MemoryExecutionStore();
+    await expect(makeOrchestrator({
+      store,
+      planner: { async createPlan() { return { ...basePlan, steps: [{ ...basePlan.steps[0]!, dependsOn: "not-an-array" }] } as unknown as ExecutionPlan; } },
+    }).run(objective)).rejects.toThrow(/dependsOn/);
+    expect(await store.getRun("run-1")).toBeNull();
+  });
+
 });
