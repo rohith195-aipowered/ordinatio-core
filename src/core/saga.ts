@@ -1,0 +1,181 @@
+import type { ExecutionStore } from "./execution-store.js";
+import type { CapabilityRegistry } from "./capability-registry.js";
+import { capabilityPolicyRequest } from "./policy.js";
+import type { PolicyEngine } from "./policy.js";
+import type {
+  ApprovalGate, CapabilityResult, ExecutionContext, ExecutionEvent,
+  PlannedStep, RunRecord,
+} from "./types.js";
+
+export type SagaCompensationStatus = "compensated" | "rejected" | "failed" | "interrupted";
+export interface SagaCompensationResult {
+  status: SagaCompensationStatus;
+  compensatedStepIds: string[];
+  skippedReadOnlyStepIds: string[];
+  failedStepId?: string;
+  reason?: string;
+}
+
+interface CompensationWork {
+  original: RunRecord["steps"][number];
+  capability: ReturnType<CapabilityRegistry["resolve"]>;
+  input: Record<string, unknown>;
+  step: PlannedStep;
+  policyRequiresApproval: boolean;
+}
+
+/**
+ * Compensate successful side-effecting steps in reverse dependency order.
+ * Compensation is explicit, separately authorized, receipt-backed, and never recursive.
+ * Re-invoking this function reuses completed compensation receipts and refuses uncertain attempts.
+ */
+export async function compensateRun(
+  run: RunRecord,
+  dependencies: {
+    registry: CapabilityRegistry;
+    policyEngine: PolicyEngine;
+    approvalGate: ApprovalGate;
+    store: ExecutionStore;
+    now?: () => Date;
+    createId?: () => string;
+    signal?: AbortSignal;
+  },
+): Promise<SagaCompensationResult> {
+  if (!run.id || !run.objective?.tenantId) throw new Error("A persisted tenant-scoped run is required for saga compensation.");
+  if (!["failed", "interrupted"].includes(run.status)) throw new Error("Only failed or interrupted runs can enter compensation.");
+  const now = dependencies.now ?? (() => new Date());
+  const createId = dependencies.createId ?? (() => crypto.randomUUID());
+  const completed = new Map(run.steps.filter((item) => item.status === "succeeded" && item.result)
+    .map((item) => [item.step.id, item.result!]));
+  const skippedReadOnlyStepIds: string[] = [];
+  const work: CompensationWork[] = [];
+
+  // Preflight the entire saga before executing any reversal: never partially compensate
+  // when a successful side effect has no declared inverse.
+  for (const original of [...run.steps].reverse()) {
+    if (original.status !== "succeeded" || !original.result) continue;
+    const forward = dependencies.registry.resolve(original.step.capability, original.step.capabilityVersion);
+    if (forward.sideEffect === "read_only") {
+      skippedReadOnlyStepIds.push(original.step.id);
+      continue;
+    }
+    if (!forward.compensationCapability) {
+      return {
+        status: "failed", compensatedStepIds: [], skippedReadOnlyStepIds,
+        failedStepId: original.step.id,
+        reason: `Successful side-effecting step ${original.step.id} has no registered compensation capability.`,
+      };
+    }
+    const compensation = dependencies.registry.resolve(forward.compensationCapability);
+    const input = {
+      originalStepId: original.step.id,
+      originalInput: original.step.input,
+      originalOutput: original.result.output,
+      originalSummary: original.result.summary,
+      originalIdempotencyKey: `${run.id}:${original.step.id}`,
+    };
+    dependencies.registry.validateInput(compensation, input);
+    const policy = await dependencies.policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, compensation));
+    if (policy.effect === "deny") {
+      return { status: "rejected", compensatedStepIds: [], skippedReadOnlyStepIds,
+        failedStepId: original.step.id, reason: `Compensation policy denied ${compensation.id}: ${policy.reason}` };
+    }
+    const step: PlannedStep = {
+      id: `${original.step.id}::compensation`,
+      description: `Compensate ${original.step.description}`,
+      capability: compensation.id,
+      ...(compensation.version ? { capabilityVersion: compensation.version } : {}),
+      input, dependsOn: [], risk: compensation.risk ?? "high", requiresApproval: policy.requiresApproval,
+    };
+    work.push({ original, capability: compensation, input, step, policyRequiresApproval: policy.requiresApproval });
+  }
+
+  if (work.some((item) => item.policyRequiresApproval)) {
+    const approval = await dependencies.approvalGate.requestApproval(run, work.filter((item) => item.policyRequiresApproval).map((item) => item.step));
+    const approved = typeof approval === "boolean" ? approval : approval.approved;
+    if (!approved) return { status: "rejected", compensatedStepIds: [], skippedReadOnlyStepIds, reason: "Saga compensation approval was rejected." };
+    if (typeof approval !== "boolean" && !approval.approverId.trim()) {
+      throw new Error("An approving identity is required for saga compensation.");
+    }
+  }
+
+  const compensatedStepIds: string[] = [];
+  for (const item of work) {
+    if (dependencies.signal?.aborted) {
+      return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
+        failedStepId: item.original.step.id, reason: String(dependencies.signal.reason ?? "Saga compensation cancelled.") };
+    }
+    const key = `${run.id}:${item.original.step.id}:compensation`;
+    const attempt = 1;
+    const payloadHash = await import("./idempotency.js").then(({ hashCapabilityPayload }) => hashCapabilityPayload(item.input));
+    const begun = await dependencies.store.beginCapability(
+      key, run.id, `${item.original.step.id}::compensation`, payloadHash, attempt,
+    );
+    if (!begun.created) {
+      if (begun.receipt.status === "completed" && begun.receipt.result) {
+        compensatedStepIds.push(item.original.step.id);
+        continue;
+      }
+      return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
+        failedStepId: item.original.step.id,
+        reason: `Compensation receipt is ${begun.receipt.status}; operator reconciliation is required.` };
+    }
+
+    const emit = async (type: ExecutionEvent["type"], payload?: Record<string, unknown>) => {
+      const occurredAt = now().toISOString();
+      const event: Omit<ExecutionEvent, "sequence"> = {
+        id: createId(), runId: run.id, type, occurredAt,
+        stepId: item.original.step.id,
+        ...(payload ? { payload } : {}),
+      };
+      await dependencies.store.appendRunEvent(run, event);
+    };
+    await emit("saga.compensation.started", {
+      compensationCapability: item.capability.id,
+      compensationVersion: item.capability.version,
+      attempt, originalAttempt: item.original.attempt ?? 1,
+    });
+
+    const context: ExecutionContext = {
+      objective: run.objective, plan: run.plan, completedSteps: completed,
+      idempotencyKey: key, ...(dependencies.signal ? { signal: dependencies.signal } : {}),
+    };
+    const controller = new AbortController();
+    const abort = () => controller.abort(dependencies.signal?.reason ?? new Error("Saga compensation cancelled."));
+    dependencies.signal?.addEventListener("abort", abort, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (dependencies.signal?.aborted) abort();
+      if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Saga compensation cancelled.");
+      const execution = item.capability.execute(item.input, { ...context, signal: controller.signal });
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`Compensation ${item.capability.id}@${item.capability.version} exceeded its ${item.capability.timeoutMs}ms execution budget.`);
+          controller.abort(error);
+          reject(error);
+        }, item.capability.timeoutMs);
+      });
+      const result: CapabilityResult = await Promise.race([execution, timeout]);
+      dependencies.registry.validateResult(item.capability, result);
+      await dependencies.store.completeCapability(key, attempt, result);
+      await emit("saga.compensation.succeeded", {
+        compensationCapability: item.capability.id, summary: result.summary, attempt,
+      });
+      compensatedStepIds.push(item.original.step.id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const receipt = await dependencies.store.getCapabilityReceipt(key, attempt);
+      if (receipt?.status === "started") await dependencies.store.markCapabilityUncertain(key, attempt, reason);
+      await emit("saga.compensation.interrupted", {
+        compensationCapability: item.capability.id, error: reason, automaticRetry: false,
+      });
+      return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
+        failedStepId: item.original.step.id, reason };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      dependencies.signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  return { status: "compensated", compensatedStepIds, skippedReadOnlyStepIds };
+}
