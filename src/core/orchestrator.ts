@@ -48,6 +48,7 @@ export class Orchestrator {
     };
     await this.record(run, "run.created", { stepCount: records.length });
 
+    try {
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
     const policyDecisions = new Map<string, { requiresApproval: boolean }>();
     for (const step of plan.steps) {
@@ -82,7 +83,6 @@ export class Orchestrator {
     const completed = new Map<string, CapabilityResult>();
     const recordsById = new Map(records.map((record) => [record.step.id, record]));
 
-    try {
       let remaining = records.filter((record) => record.status === "pending");
       while (remaining.length > 0) {
         const ready = remaining.filter((record) =>
