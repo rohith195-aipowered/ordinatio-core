@@ -42,26 +42,17 @@ export async function recoverInterruptedSagas(
   const createId = dependencies.createId ?? (() => crypto.randomUUID());
   const outcomes: SagaRecoveryOutcome[] = [];
 
-  for (const run of await store.listRecoverableRuns()) {
-    if (run.status !== "failed" && run.status !== "interrupted") continue;
-    const events = await store.listEvents(run.id);
-    const lifecycle = events.filter((event) => isSagaLifecycle(event.type));
-    const latest = lifecycle.at(-1);
-    if (latest?.type !== "saga.started" ||
-        (latest.payload?.trigger !== "forward_failure" && latest.payload?.trigger !== "recovery")) continue;
+  for (const candidate of await store.listRecoverableRuns()) {
+    if (candidate.status !== "failed" && candidate.status !== "interrupted") continue;
+    const candidateEvents = await store.listEvents(candidate.id);
+    const candidateLifecycle = candidateEvents.filter((event) => isSagaLifecycle(event.type));
+    const candidateLatest = candidateLifecycle.at(-1);
+    if (candidateLatest?.type !== "saga.started" ||
+        (candidateLatest.payload?.trigger !== "forward_failure" && candidateLatest.payload?.trigger !== "recovery")) continue;
 
-    const ambiguous: string[] = [];
-    for (const step of run.steps) {
-      if (step.status !== "succeeded" || !step.result) continue;
-      const forward = dependencies.registry.resolve(step.step.capability, step.step.capabilityVersion);
-      if (forward.sideEffect === "read_only" || !forward.compensationCapability) continue;
-      const receipt = await store.getCapabilityReceipt(`${run.id}:${step.step.id}:compensation`);
-      if (receipt && receipt.status !== "completed") ambiguous.push(step.step.id);
-    }
-
-    const lease = await store.acquireLease(run.id, dependencies.workerId, dependencies.leaseMs ?? 60_000);
+    const lease = await store.acquireLease(candidate.id, dependencies.workerId, dependencies.leaseMs ?? 60_000);
     if (!lease) {
-      outcomes.push({ runId: run.id, status: "busy", reason: "Another worker currently owns this run." });
+      outcomes.push({ runId: candidate.id, status: "busy", reason: "Another worker currently owns this run." });
       continue;
     }
 
@@ -79,6 +70,32 @@ export async function recoverInterruptedSagas(
     };
 
     try {
+      // Re-read the run, lifecycle, and receipts after taking the lease. This closes
+      // the race where another worker completes a reversal between discovery and claim.
+      const run = await store.getRun(candidate.id);
+      if (!run || (run.status !== "failed" && run.status !== "interrupted")) continue;
+      const events = await store.listEvents(run.id);
+      const lifecycle = events.filter((event) => isSagaLifecycle(event.type));
+      const latest = lifecycle.at(-1);
+      if (latest?.type !== "saga.started" ||
+          (latest.payload?.trigger !== "forward_failure" && latest.payload?.trigger !== "recovery")) continue;
+      if (run.steps.some((step) => step.status === "running" || step.status === "interrupted")) {
+        outcomes.push({
+          runId: run.id, status: "interrupted",
+          reason: "Forward steps still have uncertain outcomes; reconcile them before saga compensation.",
+        });
+        continue;
+      }
+
+      const ambiguous: string[] = [];
+      for (const step of run.steps) {
+        if (step.status !== "succeeded" || !step.result) continue;
+        const forward = dependencies.registry.resolve(step.step.capability, step.step.capabilityVersion);
+        if (forward.sideEffect === "read_only" || !forward.compensationCapability) continue;
+        const receipt = await store.getCapabilityReceipt(`${run.id}:${step.step.id}:compensation`);
+        if (receipt && receipt.status !== "completed") ambiguous.push(step.step.id);
+      }
+
       if (ambiguous.length > 0) {
         const reason = `Compensation receipts require operator reconciliation: ${ambiguous.join(", ")}.`;
         await appendLifecycle(run, lease, "saga.interrupted", {
