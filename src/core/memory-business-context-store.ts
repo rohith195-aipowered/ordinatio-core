@@ -3,6 +3,7 @@ import {
   type BusinessContextStore, type BusinessFact, type BusinessFactInput,
   type BusinessFactQuery, type ContextSnapshot,
 } from "./business-context.js";
+import { canonicalJson } from "./plan-validator.js";
 
 function clone<T>(value: T): T { return structuredClone(value); }
 
@@ -101,7 +102,7 @@ export class MemoryBusinessContextStore implements BusinessContextStore {
         status: index === versions.length - 1 ? versions[index]!.status : "superseded",
         current: index === versions.length - 1,
       };
-      if (JSON.stringify(stored) !== JSON.stringify(fact)) {
+      if (canonicalJson(stored) !== canonicalJson(fact)) {
         throw new Error("Context snapshot fact content does not match its persisted version.");
       }
     }
