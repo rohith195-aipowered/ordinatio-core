@@ -5,6 +5,7 @@ import type { RunRecord } from "../src/core/types.js";
 
 function makeRun(id: string, tenantId: string): RunRecord {
   return {
+    schemaVersion: 1,
     id,
     objective: { tenantId, id: `objective-${id}`, description: "Tenant isolation", successCriteria: ["Isolated"], requestedBy: "test" },
     plan: { objectiveId: `objective-${id}`, rationale: "tenant test", steps: [] },
