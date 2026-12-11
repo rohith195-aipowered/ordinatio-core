@@ -84,15 +84,21 @@ function validateSchemaDefinition(schema: unknown, path: string, depth = 0): ass
   }
   for (const key of ["minLength", "maxLength", "minItems", "maxItems"] as const) {
     const value = schema[key];
-    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new Error(`Capability schema ${key} at ${path} must be a non-negative integer.`);
+    if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)) throw new Error(`Capability schema ${key} at ${path} must be a non-negative integer.`);
   }
   for (const key of ["minimum", "maximum"] as const) {
     const value = schema[key];
     if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) throw new Error(`Capability schema ${key} at ${path} must be finite.`);
   }
-  if (schema.minLength !== undefined && schema.maxLength !== undefined && schema.minLength > schema.maxLength) throw new Error(`Capability schema length bounds are inverted at ${path}.`);
-  if (schema.minItems !== undefined && schema.maxItems !== undefined && schema.minItems > schema.maxItems) throw new Error(`Capability schema item bounds are inverted at ${path}.`);
-  if (schema.minimum !== undefined && schema.maximum !== undefined && schema.minimum > schema.maximum) throw new Error(`Capability schema numeric bounds are inverted at ${path}.`);
+  const minLength = schema.minLength as number | undefined;
+  const maxLength = schema.maxLength as number | undefined;
+  const minItems = schema.minItems as number | undefined;
+  const maxItems = schema.maxItems as number | undefined;
+  const minimum = schema.minimum as number | undefined;
+  const maximum = schema.maximum as number | undefined;
+  if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) throw new Error(`Capability schema length bounds are inverted at ${path}.`);
+  if (minItems !== undefined && maxItems !== undefined && minItems > maxItems) throw new Error(`Capability schema item bounds are inverted at ${path}.`);
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) throw new Error(`Capability schema numeric bounds are inverted at ${path}.`);
 }
 
 function matchesType(value: unknown, type: CapabilityValueType): boolean {
