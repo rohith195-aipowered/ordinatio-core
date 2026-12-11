@@ -149,7 +149,8 @@ export async function compensateRun(
         failedStepId: item.original.step.id, reason: String(dependencies.signal.reason ?? "Saga compensation cancelled.") };
     }
     const key = `${run.id}:${item.original.step.id}:compensation`;
-    const attempt = 1;
+    const previousReceipt = await dependencies.store.getCapabilityReceipt(key);
+    const attempt = previousReceipt?.status === "reconciled" ? previousReceipt.attempt + 1 : previousReceipt?.attempt ?? 1;
     const payloadHash = hashCapabilityPayload(item.input);
     const begun = await dependencies.store.beginCapability(
       key, run.id, `${item.original.step.id}::compensation`, payloadHash, attempt,
