@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { CapabilityRegistry, type CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
+import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import type { Objective, Planner } from "../src/core/types.js";
 
@@ -125,6 +126,52 @@ describe("CapabilityRegistry", () => {
     });
     const result = await orchestrator.run(objective);
     expect(result.status).toBe("succeeded");
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("enforces the registered timeout, aborts the provider, and leaves an uncertain receipt", async () => {
+    const store = new MemoryExecutionStore();
+    let providerSignal: AbortSignal | undefined;
+    const execute = vi.fn((_input: Record<string, unknown>, context: import("../src/core/types.js").ExecutionContext) =>
+      new Promise<{ output: Record<string, unknown>; summary: string }>((_resolve, reject) => {
+        providerSignal = context.signal;
+        context.signal?.addEventListener("abort", () => reject(context.signal?.reason), { once: true });
+      }),
+    );
+    const registry = new CapabilityRegistry([registration({ timeoutMs: 25, execute })]);
+    const objective: Objective = {
+      tenantId: "tenant-a", id: "objective-timeout", description: "Issue a refund",
+      successCriteria: ["Refund is accepted"], requestedBy: "billing-agent",
+    };
+    const orchestrator = new Orchestrator({
+      planner: {
+        async createPlan(input) {
+          return {
+            objectiveId: input.id, rationale: "Exercise the timeout boundary.",
+            steps: [{
+              id: "refund", description: "Issue refund", capability: "billing.refund",
+              capabilityVersion: "1.0.0", input: { customerId: "cus-1", amount: 125 },
+              dependsOn: [], risk: "high", requiresApproval: false,
+            }],
+          };
+        },
+      },
+      evaluator: { async evaluate() { return { passed: true, satisfiedCriteria: ["Refund is accepted"], unmetCriteria: [], explanation: "Refund accepted." }; } },
+      capabilityRegistry: registry,
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+      policyEngine: new StaticPolicyEngine([{
+        id: "refund-policy-v1", principal: "billing-agent", capability: "billing.refund",
+        permissions: ["billing.refund"], maxRisk: "high", allowedSideEffects: ["irreversible"],
+      }]),
+      store,
+      createId: (() => { let count = 0; return () => count++ === 0 ? "run-timeout" : `event-${count}`; })(),
+    });
+
+    const run = await orchestrator.run(objective);
+    expect(run.status).toBe("interrupted");
+    expect(run.steps[0]?.status).toBe("interrupted");
+    expect(providerSignal?.aborted).toBe(true);
+    expect(await store.getCapabilityReceipt("run-timeout:refund", 1)).toMatchObject({ status: "uncertain" });
     expect(execute).toHaveBeenCalledOnce();
   });
 
