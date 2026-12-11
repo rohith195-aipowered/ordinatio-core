@@ -1,4 +1,4 @@
-import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore } from "./execution-store.js";
+import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconciliation, ExecutionStore } from "./execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 import type { WorkerLease } from "./execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "./snapshot.js";
@@ -16,6 +16,38 @@ export class MemoryExecutionStore implements ExecutionStore {
     const appended: ExecutionEvent = { ...structuredClone(event), sequence: current.length + 1 };
     await this.saveRun(run, appended);
     return structuredClone(appended);
+  }
+
+  async reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+    assertCurrentRunSnapshot(run);
+    if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id) {
+      throw new Error("Reconciliation run and step identities must match the event and receipt.");
+    }
+    const currentRun = this.runs.get(run.id);
+    if (!currentRun || currentRun.status !== "interrupted") throw new Error("Only a persisted interrupted run can be reconciled.");
+    const currentStep = currentRun.steps.find((item) => item.step.id === receiptUpdate.stepId);
+    if (!currentStep || currentStep.status !== "interrupted" || (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
+      throw new Error("Persisted step is no longer interrupted at the requested attempt.");
+    }
+    if (run.status !== "interrupted") throw new Error("Reconciliation must preserve the interrupted run status.");
+    const receiptId = `${receiptUpdate.key}:${receiptUpdate.attempt}`;
+    const currentReceipt = this.receipts.get(receiptId);
+    if (!currentReceipt || currentReceipt.runId !== run.id || currentReceipt.stepId !== receiptUpdate.stepId ||
+        !["started", "uncertain"].includes(currentReceipt.status)) {
+      throw new Error("A matching started or uncertain capability receipt is required for reconciliation.");
+    }
+    if (receiptUpdate.key !== `${run.id}:${receiptUpdate.stepId}`) throw new Error("Capability receipt key does not match the run and step.");
+    const sequence = (this.events.get(run.id) ?? []).length + 1;
+    const appended: ExecutionEvent = { ...structuredClone(event), sequence };
+    const timestamp = new Date().toISOString();
+    const updatedReceipt: CapabilityReceipt = receiptUpdate.outcome === "completed"
+      ? { ...currentReceipt, status: "completed", result: structuredClone(receiptUpdate.result), error: undefined, updatedAt: timestamp }
+      : receiptUpdate.outcome === "failed"
+        ? { ...currentReceipt, status: "failed", error: receiptUpdate.error, result: undefined, updatedAt: timestamp }
+        : { ...currentReceipt, status: "reconciled", error: receiptUpdate.error, result: undefined, updatedAt: timestamp };
+    this.runs.set(run.id, structuredClone(run));
+    this.events.set(run.id, [...(this.events.get(run.id) ?? []), structuredClone(appended)]);
+    this.receipts.set(receiptId, updatedReceipt);
   }
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
