@@ -181,7 +181,7 @@ export async function compensateRun(
         stepId: item.original.step.id,
         ...(payload ? { payload } : {}),
       };
-      await dependencies.store.appendRunEvent(run, event);
+      await appendEvent(event);
     };
     await emit("saga.compensation.started", {
       compensationCapability: item.capability.id,
