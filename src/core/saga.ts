@@ -51,9 +51,19 @@ export async function compensateRun(
   const skippedReadOnlyStepIds: string[] = [];
   const work: CompensationWork[] = [];
 
+  // Derive reverse dependency order instead of trusting planner array order.
+  const ordered: RunRecord["steps"] = [];
+  const pending = [...run.steps];
+  while (pending.length) {
+    const ready = pending.filter((item) => item.step.dependsOn.every((id) => ordered.some((done) => done.step.id === id)));
+    if (!ready.length) throw new Error("Cannot derive a valid compensation order from the persisted dependency graph.");
+    ordered.push(...ready);
+    for (const item of ready) pending.splice(pending.indexOf(item), 1);
+  }
+
   // Preflight the entire saga before executing any reversal: never partially compensate
   // when a successful side effect has no declared inverse.
-  for (const original of [...run.steps].reverse()) {
+  for (const original of [...ordered].reverse()) {
     if (original.status !== "succeeded" || !original.result) continue;
     const forward = dependencies.registry.resolve(original.step.capability, original.step.capabilityVersion);
     if (forward.sideEffect === "read_only") {
@@ -142,7 +152,13 @@ export async function compensateRun(
       idempotencyKey: key, ...(dependencies.signal ? { signal: dependencies.signal } : {}),
     };
     const controller = new AbortController();
-    const abort = () => controller.abort(dependencies.signal?.reason ?? new Error("Saga compensation cancelled."));
+    let rejectCancellation: (reason?: unknown) => void = () => undefined;
+    const cancellation = new Promise<never>((_, reject) => { rejectCancellation = reject; });
+    const abort = () => {
+      const reason = dependencies.signal?.reason ?? new Error("Saga compensation cancelled.");
+      controller.abort(reason);
+      rejectCancellation(reason);
+    };
     dependencies.signal?.addEventListener("abort", abort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
