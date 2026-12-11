@@ -6,8 +6,8 @@ import {
   resumeSagaCompensation,
   type CompensationReconciliationRequest,
   type ReconciliationRequest,
-  type SagaCompensationResult,
 } from "../core/control-plane.js";
+import type { SagaCompensationResult } from "../core/saga.js";
 import { Orchestrator } from "../core/orchestrator.js";
 import type { PolicyEngine } from "../core/policy.js";
 import { TenantExecutionStore } from "../core/tenant-execution-store.js";
@@ -76,7 +76,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   const worker = new WorkerRuntime({
     store,
     workerId: options.workerId,
-    leaseDurationMs: options.leaseDurationMs,
+    ...(options.leaseDurationMs !== undefined ? { leaseDurationMs: options.leaseDurationMs } : {}),
   });
 
   let started = false;
@@ -161,7 +161,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
           registry,
           policyEngine: options.policyEngine,
           approvalGate: options.approvalGate,
-          leaseMs: options.leaseDurationMs,
+          ...(options.leaseDurationMs !== undefined ? { leaseMs: options.leaseDurationMs } : {}),
         },
       );
     },
