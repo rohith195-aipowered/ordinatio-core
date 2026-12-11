@@ -118,6 +118,55 @@ export class Orchestrator {
     }
   }
 
+  /**
+   * Finalize a definite forward failure through the same durable saga lifecycle,
+   * regardless of whether the failure occurred during the initial run or a resume.
+   * Interrupted forward effects are deliberately excluded until an operator reconciles them.
+   */
+  private async finalizeFailedRun(run: RunRecord, lease?: WorkerLease, signal?: AbortSignal): Promise<void> {
+    const store = this.dependencies.store;
+    const registry = this.dependencies.capabilityRegistry;
+    if (run.status !== "failed" || !store || !registry) return;
+
+    const priorEvents = await store.listEvents(run.id);
+    const sagaAttempt = priorEvents.filter((event) => event.type === "saga.started").length + 1;
+    const appendLifecycle = async (
+      type: ExecutionEventType,
+      payload: Record<string, unknown>,
+    ): Promise<void> => {
+      run.updatedAt = new Date(Math.max(this.now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+      await store.appendRunEvent(run, {
+        id: this.createId(), runId: run.id, type, occurredAt: run.updatedAt, payload,
+      }, lease);
+    };
+
+    await appendLifecycle("saga.started", { sagaAttempt, trigger: "forward_failure" });
+    try {
+      const result = await compensateRun(run, {
+        registry,
+        policyEngine: this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine(),
+        approvalGate: this.dependencies.approvalGate,
+        store,
+        now: this.now,
+        createId: this.createId,
+        ...(signal ? { signal } : {}),
+        ...(lease ? { lease } : {}),
+      });
+      const terminalType: ExecutionEventType = result.status === "compensated" ? "saga.completed" : `saga.${result.status}`;
+      await appendLifecycle(terminalType, {
+        sagaAttempt,
+        status: result.status,
+        compensatedStepIds: result.compensatedStepIds,
+        skippedReadOnlyStepIds: result.skippedReadOnlyStepIds,
+        ...(result.failedStepId ? { failedStepId: result.failedStepId } : {}),
+        ...(result.reason ? { reason: result.reason } : {}),
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      await appendLifecycle("saga.failed", { sagaAttempt, reason, orchestrationError: true });
+    }
+  }
+
   async run(objective: Objective): Promise<RunRecord> {
     validateObjective(objective);
     const safeObjective = cloneAndFreezeJson(objective);
@@ -273,18 +322,7 @@ export class Orchestrator {
       run.status = active ? "interrupted" : "failed";
       await this.record(run, active ? "run.interrupted" : "run.failed", { error: message, automaticRetry: active ? false : undefined });
     }
-    // A definite failure is the safe automatic-saga boundary. An interrupted forward
-    // step may already have changed an external system, so it must be reconciled first.
-    if (run.status === "failed" && this.dependencies.store && this.dependencies.capabilityRegistry) {
-      await compensateRun(run, {
-        registry: this.dependencies.capabilityRegistry,
-        policyEngine: this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine(),
-        approvalGate: this.dependencies.approvalGate,
-        store: this.dependencies.store,
-        now: this.now,
-        createId: this.createId,
-      });
-    }
+    await this.finalizeFailedRun(run);
     return run;
   }
 
@@ -454,6 +492,7 @@ export class Orchestrator {
         await this.record(run, "run.failed", { error: message, resumed: true }, undefined, lease);
       }
     }
+    await this.finalizeFailedRun(run, lease, signal);
     return run;
   }
 
