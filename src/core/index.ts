@@ -19,3 +19,4 @@ export * from "./tenant-identity.js";
 export * from "./snapshot.js";
 
 export * from "./saga.js";
+export * from "./capability-errors.js";
