@@ -69,6 +69,24 @@ export async function recoverInterruptedSagas(
       }, workerLease);
     };
 
+    // Recovery can invoke provider operations that outlive the initial lease window.
+    // Renew the same fencing token while compensation is active; if renewal fails,
+    // abort execution so no further provider calls or journal writes are authorized.
+    const controller = new AbortController();
+    let heartbeatInFlight: Promise<void> | undefined;
+    const leaseMs = dependencies.leaseMs ?? 60_000;
+    const heartbeat = setInterval(() => {
+      if (heartbeatInFlight || controller.signal.aborted) return;
+      heartbeatInFlight = (async () => {
+        try {
+          const renewed = await store.renewLease(lease, leaseMs);
+          if (!renewed) controller.abort(new Error("Saga recovery lease was lost."));
+        } catch (error) {
+          controller.abort(error instanceof Error ? error : new Error(String(error)));
+        }
+      })().finally(() => { heartbeatInFlight = undefined; });
+    }, Math.max(50, Math.floor(leaseMs / 3)));
+
     try {
       // Re-read the run, lifecycle, and receipts after taking the lease. This closes
       // the race where another worker completes a reversal between discovery and claim.
@@ -122,6 +140,7 @@ export async function recoverInterruptedSagas(
         now,
         createId,
         lease,
+        signal: controller.signal,
       });
       const terminalType: ExecutionEventType = result.status === "compensated"
         ? "saga.completed" : `saga.${result.status}`;
@@ -140,6 +159,8 @@ export async function recoverInterruptedSagas(
         ...(result.reason ? { reason: result.reason } : {}),
       });
     } finally {
+      clearInterval(heartbeat);
+      await heartbeatInFlight;
       await store.releaseLease(lease);
     }
   }

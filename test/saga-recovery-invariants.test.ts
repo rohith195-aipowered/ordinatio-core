@@ -4,6 +4,7 @@ import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { hashCapabilityPayload } from "../src/core/idempotency.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { recoverInterruptedSagas } from "../src/core/recovery.js";
+import { WorkerRuntime } from "../src/core/worker-runtime.js";
 import type { ExecutionEvent, Objective, RunRecord } from "../src/core/types.js";
 
 const objective: Objective = {
@@ -133,6 +134,60 @@ describe("saga crash recovery invariants", () => {
     expect(cancel).not.toHaveBeenCalled();
     expect(await store.getCapabilityReceipt(keyB, 1)).toMatchObject({ status: "started" });
     expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.interrupted");
+  });
+
+  it("integrates saga recovery into the worker startup hook", async () => {
+    const store = new MemoryExecutionStore();
+    const run = makeRun();
+    await seedInterruptedSaga(store, run);
+    const cancel = vi.fn(async (input: Record<string, unknown>) => ({
+      output: { cancelled: true }, summary: `Cancelled ${String(input.originalStepId)}`,
+    }));
+    const worker = new WorkerRuntime({ store, workerId: "startup-worker", leaseDurationMs: 500 });
+    const outcomes = await worker.recoverSagasOnStartup(dependencies(cancel));
+    expect(outcomes).toMatchObject([{ runId: run.id, status: "compensated" }]);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
+  });
+
+  it("allows only one startup recovery worker to compensate a run", async () => {
+    const store = new MemoryExecutionStore();
+    const run = makeRun();
+    await seedInterruptedSaga(store, run);
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const cancel = vi.fn(async (input: Record<string, unknown>) => {
+      enter();
+      await gate;
+      return { output: { cancelled: true }, summary: `Cancelled ${String(input.originalStepId)}` };
+    });
+    const first = new WorkerRuntime({ store, workerId: "recovery-a", leaseDurationMs: 1_000 });
+    const second = new WorkerRuntime({ store, workerId: "recovery-b", leaseDurationMs: 1_000 });
+    const firstRun = first.recoverSagasOnStartup(dependencies(cancel));
+    await entered;
+    const secondOutcomes = await second.recoverSagasOnStartup(dependencies(vi.fn()));
+    expect(secondOutcomes).toMatchObject([{ runId: run.id, status: "busy" }]);
+    release();
+    const firstOutcomes = await firstRun;
+    expect(firstOutcomes).toMatchObject([{ runId: run.id, status: "compensated" }]);
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it("renews the startup recovery lease while a compensation is running", async () => {
+    const store = new MemoryExecutionStore();
+    const run = makeRun();
+    await seedInterruptedSaga(store, run);
+    const cancel = vi.fn(async (input: Record<string, unknown>) => {
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      return { output: { cancelled: true }, summary: `Cancelled ${String(input.originalStepId)}` };
+    });
+    const worker = new WorkerRuntime({ store, workerId: "slow-recovery-worker", leaseDurationMs: 120 });
+    const outcomes = await worker.recoverSagasOnStartup(dependencies(cancel));
+    expect(outcomes).toMatchObject([{ runId: run.id, status: "compensated" }]);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
   });
 
   it("finishes the saga journal when every compensation receipt completed before the crash", async () => {

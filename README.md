@@ -136,6 +136,37 @@ After reconciliation, `Orchestrator.resume(runId)` restores persisted successful
 During resumed execution, heartbeat failure aborts the execution signal exposed to capability providers. Snapshot/event writes and capability completion are fenced against the active lease token in both memory and PostgreSQL adapters; PostgreSQL locks the lease row while committing fenced writes. Providers should honor `ExecutionContext.signal` promptly. A provider that ignores cancellation may still finish an external side effect; the runtime then refuses stale completion writes and leaves the outcome for reconciliation.
 
 
+## Worker startup saga recovery
+
+A durable worker should run saga recovery once during process startup, before it begins claiming new work. The core intentionally exposes this as an explicit lifecycle hook because this repository does not own an application server or worker process:
+
+```ts
+const worker = new WorkerRuntime({
+  store: tenantScopedStore,
+  workerId: process.env.WORKER_ID!,
+  leaseDurationMs: 30_000,
+});
+
+const recoveryOutcomes = await worker.recoverSagasOnStartup({
+  registry: capabilityRegistry,
+  policyEngine,
+  approvalGate,
+});
+
+// Record/alert on "interrupted", "failed", or "rejected" outcomes.
+// "busy" means another worker currently owns that run.
+// Only after startup recovery completes should the worker enter its claim loop.
+for (const outcome of recoveryOutcomes) {
+  if (outcome.status !== "compensated" && outcome.status !== "busy") {
+    logger.warn({ outcome }, "Saga requires attention");
+  }
+}
+
+const claim = await worker.claimNext();
+```
+
+The startup hook scans durable failed/interrupted runs for an unfinished saga lifecycle, claims each candidate with the same per-run lease mechanism used by normal workers, and renews that lease while compensation is executing. If the lease is lost, the compensation signal is aborted and stale journal/receipt writes are fenced. Completed compensation receipts are reused; ambiguous receipts remain blocked for explicit operator reconciliation. Call this hook on every worker process start, not on every polling iteration. Each worker may call it safely: the database lease ensures only one worker recovers a given run at a time.
+
 ## Compensation and saga execution
 
 The first saga slice exposes `compensateRun(run, ...)` for an explicitly failed or interrupted run. It derives reverse dependency order from the persisted plan (not array order), preflights every successful side-effecting step before performing any reversal, and refuses to start if a successful side effect has no declared compensation capability. Read-only steps are skipped.
