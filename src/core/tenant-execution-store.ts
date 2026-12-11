@@ -32,6 +32,16 @@ export class TenantExecutionStore implements ExecutionStore {
     await this.requireOwnedReceipt(receipt.key, receipt.attempt);
     return this.backing.reconcileInterruptedStep(run, event, receipt);
   }
+  async reconcileCompensationReceipt(event: Omit<ExecutionEvent, "sequence">, receipt: CapabilityReceiptReconciliation): Promise<void> {
+    if (event.runId !== receipt.runId || !event.stepId ||
+        receipt.stepId !== `${event.stepId}::compensation` ||
+        receipt.key !== `${event.runId}:${event.stepId}:compensation`) {
+      throw new Error("Tenant boundary violation: compensation reconciliation identities do not match.");
+    }
+    await this.requireOwnedRun(event.runId);
+    await this.requireOwnedReceipt(receipt.key, receipt.attempt);
+    return this.backing.reconcileCompensationReceipt(event, receipt);
+  }
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     this.assertRun(run);
     const existing = await this.backing.getRun(run.id);
