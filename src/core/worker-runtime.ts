@@ -52,6 +52,13 @@ export class WorkerRuntime {
   }
 
   async claimNext(): Promise<ClaimedRun | null> {
+    // Repeat the lease-fenced recovery scan on each polling cycle. If another
+    // worker dies after this process starts, its lease will eventually expire
+    // and this worker can recover the abandoned run without requiring a restart.
+    await recoverInterruptedRuns(this.options.store, {
+      workerId: this.options.workerId,
+      leaseMs: this.leaseDurationMs,
+    });
     const candidates = await this.options.store.listRecoverableRuns();
     for (const candidate of candidates) {
       if (candidate.status !== "interrupted" || candidate.steps.some((step) => ["interrupted", "running", "failed", "skipped"].includes(step.status)) || !candidate.steps.some((step) => step.status === "pending")) continue;
