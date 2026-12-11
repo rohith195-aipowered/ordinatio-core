@@ -42,11 +42,14 @@ export class MemoryExecutionStore implements ExecutionStore {
     const sequence = (this.events.get(run.id) ?? []).length + 1;
     const appended: ExecutionEvent = { ...structuredClone(event), sequence };
     const timestamp = new Date().toISOString();
+    const baseReceipt = { ...currentReceipt };
+    delete baseReceipt.error;
+    delete baseReceipt.result;
     const updatedReceipt: CapabilityReceipt = receiptUpdate.outcome === "completed"
-      ? { ...currentReceipt, status: "completed", result: structuredClone(receiptUpdate.result), error: undefined, updatedAt: timestamp }
+      ? { ...baseReceipt, status: "completed", result: structuredClone(receiptUpdate.result), updatedAt: timestamp }
       : receiptUpdate.outcome === "failed"
-        ? { ...currentReceipt, status: "failed", error: receiptUpdate.error, result: undefined, updatedAt: timestamp }
-        : { ...currentReceipt, status: "reconciled", error: receiptUpdate.error, result: undefined, updatedAt: timestamp };
+        ? { ...baseReceipt, status: "failed", error: receiptUpdate.error, updatedAt: timestamp }
+        : { ...baseReceipt, status: "reconciled", error: receiptUpdate.error, updatedAt: timestamp };
     this.runs.set(run.id, structuredClone(run));
     this.events.set(run.id, [...(this.events.get(run.id) ?? []), structuredClone(appended)]);
     this.receipts.set(receiptId, updatedReceipt);
