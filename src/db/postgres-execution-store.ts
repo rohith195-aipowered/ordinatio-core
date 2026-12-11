@@ -82,6 +82,71 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally { client.release(); }
   }
 
+  async reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+    assertCurrentRunSnapshot(run);
+    if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id) {
+      throw new Error("Reconciliation run and step identities must match the event and receipt.");
+    }
+    if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
+    if (run.status !== "interrupted" || receiptUpdate.key !== `${run.id}:${receiptUpdate.stepId}`) {
+      throw new Error("Reconciliation must preserve an interrupted run and use its canonical receipt key.");
+    }
+    const client = await this.connect();
+    try {
+      await client.query("BEGIN");
+      const lockedRun = await client.query<{ snapshot: unknown; snapshot_version: number }>(
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id],
+      );
+      const stored = lockedRun.rows[0];
+      if (!stored) throw new Error("Persisted run not found for reconciliation.");
+      const current = upgradeRunSnapshot(stored.snapshot, Number(stored.snapshot_version));
+      const currentStep = current.steps.find((item) => item.step.id === receiptUpdate.stepId);
+      if (current.status !== "interrupted" || !currentStep || currentStep.status !== "interrupted" ||
+          (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
+        throw new Error("Persisted step is no longer interrupted at the requested attempt.");
+      }
+      const receiptResult = await client.query<{
+        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+        status: CapabilityReceipt["status"];
+      }>(
+        "SELECT logical_key, attempt, run_id, step_id, payload_hash, status FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE",
+        [receiptUpdate.key, receiptUpdate.attempt],
+      );
+      const receipt = receiptResult.rows[0];
+      if (!receipt || receipt.run_id !== run.id || receipt.step_id !== receiptUpdate.stepId ||
+          !["started", "uncertain"].includes(receipt.status)) {
+        throw new Error("A matching started or uncertain capability receipt is required for reconciliation.");
+      }
+
+      const status = receiptUpdate.outcome === "completed" ? "completed"
+        : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
+      const result = receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null;
+      await client.query(
+        "UPDATE ordinatio_capability_receipts SET status = $3, result = $4::jsonb, error = $5, updated_at = NOW() WHERE logical_key = $1 AND attempt = $2",
+        [receiptUpdate.key, receiptUpdate.attempt, status, result,
+          receiptUpdate.outcome === "completed" ? null : receiptUpdate.error],
+      );
+      const sequenceResult = await client.query<{ last_sequence: string }>(
+        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
+      );
+      const sequence = Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1;
+      await client.query(
+        "UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5 WHERE id = $1",
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
+      );
+      await client.query(
+        `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb)`,
+        [event.id, event.runId, sequence, event.type, event.occurredAt, event.stepId ?? null,
+          JSON.stringify(event.payload ?? {}), this.tenantId],
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
