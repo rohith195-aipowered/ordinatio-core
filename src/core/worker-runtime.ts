@@ -1,7 +1,7 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import type { CapabilityRegistry } from "./capability-registry.js";
 import type { PolicyEngine } from "./policy.js";
-import { recoverInterruptedSagas, type SagaRecoveryOutcome } from "./recovery.js";
+import { recoverInterruptedRuns, recoverInterruptedSagas, type SagaRecoveryOutcome } from "./recovery.js";
 import type { ApprovalGate, RunRecord } from "./types.js";
 
 export interface ClaimedRun { run: RunRecord; lease: WorkerLease; }
@@ -22,6 +22,21 @@ export class WorkerRuntime {
    * begins claiming new work. Recovery itself acquires per-run leases and renews
    * them while provider compensation is in progress.
    */
+  /**
+   * Recover interrupted forward executions once during process startup, before
+   * this worker begins claiming resumable runs. Each run is protected by a lease.
+   */
+  async recoverRunsOnStartup(options: {
+    now?: () => Date;
+    createId?: () => string;
+  } = {}): Promise<RunRecord[]> {
+    return recoverInterruptedRuns(this.options.store, {
+      ...options,
+      workerId: this.options.workerId,
+      leaseMs: this.leaseDurationMs,
+    });
+  }
+
   async recoverSagasOnStartup(dependencies: {
     registry: CapabilityRegistry;
     policyEngine: PolicyEngine;
