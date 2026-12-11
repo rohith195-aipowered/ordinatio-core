@@ -287,20 +287,21 @@ export class PostgresExecutionStore implements ExecutionStore {
   async getRun(runId: string): Promise<RunRecord | null> {
     const client = await this.connect();
     try {
-      const result = await client.query<{ snapshot: RunRecord }>(
-        "SELECT snapshot FROM ordinatio_runs WHERE id = $1", [runId],
+      const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id = $1", [runId],
       );
-      return result.rows[0]?.snapshot ?? null;
+      const row = result.rows[0];
+      return row ? upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version)) : null;
     } finally { client.release(); }
   }
 
   async listRecoverableRuns(): Promise<RunRecord[]> {
     const client = await this.connect();
     try {
-      const result = await client.query<{ snapshot: RunRecord }>(
-        "SELECT snapshot FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval', 'interrupted') ORDER BY updated_at",
+      const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval', 'interrupted') ORDER BY updated_at",
       );
-      return result.rows.map((row) => row.snapshot);
+      return result.rows.map((row) => upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version)));
     } finally { client.release(); }
   }
 
