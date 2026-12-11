@@ -1,6 +1,7 @@
 import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore } from "../core/execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.js";
 import type { WorkerLease } from "../core/execution-store.js";
+import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "../core/snapshot.js";
 
 interface QueryResult<Row> { rows: Row[]; }
 interface SqlClient {
@@ -38,6 +39,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+    assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
     const client = await this.connect();
@@ -81,6 +83,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
+    assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
     const client = await this.connect();
