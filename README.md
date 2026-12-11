@@ -128,7 +128,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql` through `007_reconciliation_receipts.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
+Apply migrations `001_execution_store.sql` through `008_business_context.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
 ## Capability-aware policy intelligence
 
@@ -260,3 +260,40 @@ A forward capability declares its separately registered inverse through `compens
 Each inverse has its own durable receipt under `runId:stepId:compensation`. Completed receipts are reused on replay. Started/uncertain/failed receipts are never automatically re-executed. Compensation runs in reverse dependency order and stops at the first uncertain failure, leaving earlier reversals untouched. If any original forward step is still running or interrupted, compensation is blocked until that forward effect is reconciled.
 
 The orchestrator now automatically invokes compensation after a definite failed outcome or other definite run failure when a capability registry and durable store are configured. It never starts compensation while a forward step is running or interrupted, because that external effect must first be reconciled. The saga coordinator persists each inverse receipt and journal event; replay reuses completed reversals and blocks uncertain attempts.\n\nOperators can resolve an uncertain inverse with `reconcileInterruptedCompensation(store, request)`. A confirmed completion stores the provider result; a confirmed failure closes the receipt; an authorized retry requires explicit confirmation that no external effect occurred, closes the old attempt as `reconciled`, and allows the next saga invocation to create a new numbered attempt. The operator identity and reason are appended to the event journal atomically with the receipt transition. Providers must implement real inverse behavior and honor cancellation; a compensation call is not a database rollback and cannot guarantee reversal of an external effect.
+
+
+## Tenant-scoped Business Context (GAP-005)
+
+Business Context is a separate persistence boundary from execution state. It stores business facts and the exact context snapshots supplied to tasks; it does not own objectives, run state, events, leases, approvals, or capability receipts.
+
+Construct a tenant-bound adapter from trusted authentication context:
+
+```ts
+const contextStore = new PostgresBusinessContextStore(pool, verifiedTenantId);
+const resolver = new BusinessContextResolver(contextStore);
+
+const fact = await contextStore.createFact({
+  entityType: "business",
+  entityId: "acme",
+  key: "public_name",
+  value: "Acme",
+  source: { type: "user", reference: "onboarding:profile" },
+  status: "verified",
+  recordedBy: authenticatedPrincipalId,
+});
+
+const contextSnapshot = await resolver.resolve({
+  entityType: "business",
+  entityId: "acme",
+  permissions: ["business.profile.read"],
+  runId: "optional-run-id",
+});
+```
+
+Facts are identified by tenant, entity type, entity ID, and key. Revisions require the expected current version and append a new immutable version; stale concurrent writes fail rather than overwrite newer data. Each version records its source type/reference, recording principal, verification state, and required permissions. Agent-originated facts cannot be marked verified at ingestion. Proposed facts are excluded from normal context resolution unless explicitly requested; rejected facts are never returned as current context.
+
+Permission filtering requires every permission attached to a fact. Explicit fact-ID resolution fails closed if a requested fact is missing, rejected, or inaccessible. The PostgreSQL adapter applies tenant RLS on every connection; the in-memory adapter is for tests and development only.
+
+A `BusinessContextResolver` persists a content-hashed snapshot of the exact fact versions it resolved. Snapshot identity, tenant, run reference, timestamp, and fact content are covered by the hash. Fact versions and snapshots are append-only at the database boundary. A later fact revision does not change a previously stored context snapshot.
+
+Apply migration `008_business_context.sql` after the existing execution migrations. It creates tenant-RLS-protected fact identity, immutable version, and context snapshot tables. The application database role needs SELECT/INSERT/UPDATE on the fact identity table and SELECT/INSERT on the immutable version and snapshot tables; UPDATE/DELETE on immutable tables are rejected by database triggers.
