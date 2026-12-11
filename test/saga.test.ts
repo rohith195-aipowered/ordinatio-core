@@ -94,6 +94,24 @@ describe("Saga compensation", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("blocks compensation while an original forward step is uncertain", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    run.steps[1]!.status = "interrupted";
+    await seed(store, run);
+    const cancel = vi.fn(async () => ({ output: {}, summary: "cancelled" }));
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }, false),
+    ]);
+    const result = await compensateRun(run, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } }, store,
+    });
+    expect(result.status).toBe("interrupted");
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   it("does not automatically repeat an uncertain compensation", async () => {
     const store = new MemoryExecutionStore();
     const run = failedRun();
