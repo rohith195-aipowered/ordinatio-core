@@ -15,9 +15,9 @@ export interface CapabilityReceipt {
 }
 export interface BeginCapabilityResult { receipt: CapabilityReceipt; created: boolean; }
 export type CapabilityReceiptReconciliation =
-  | { key: string; runId: string; stepId: string; attempt: number; outcome: "completed"; result: CapabilityResult }
-  | { key: string; runId: string; stepId: string; attempt: number; outcome: "failed"; error: string }
-  | { key: string; runId: string; stepId: string; attempt: number; outcome: "retry"; error: string };
+  | { key: string; runId: string; stepId: string; attempt: number; expectedRunUpdatedAt: string; outcome: "completed"; result: CapabilityResult }
+  | { key: string; runId: string; stepId: string; attempt: number; expectedRunUpdatedAt: string; outcome: "failed"; error: string }
+  | { key: string; runId: string; stepId: string; attempt: number; expectedRunUpdatedAt: string; outcome: "retry"; error: string };
 
 
 export interface WorkerLease {
