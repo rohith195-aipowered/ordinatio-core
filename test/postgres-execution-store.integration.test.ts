@@ -113,8 +113,8 @@ integration("PostgresExecutionStore integration", () => {
     const isolatedRunId = `concurrent-append-${crypto.randomUUID()}`;
     const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
     const appended = await Promise.all([
-      store.appendRunEvent(isolatedRun, { id: "append-event-a", runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() }),
-      store.appendRunEvent(isolatedRun, { id: "append-event-b", runId: isolatedRunId, type: "run.started", occurredAt: new Date().toISOString() }),
+      store.appendRunEvent(isolatedRun, { id: `${isolatedRunId}-a`, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() }),
+      store.appendRunEvent(isolatedRun, { id: `${isolatedRunId}-b`, runId: isolatedRunId, type: "run.started", occurredAt: new Date().toISOString() }),
     ]);
     expect(appended.map((item) => item.sequence).sort((a, b) => a - b)).toEqual([1, 2]);
     const history = await store.listEvents(isolatedRunId);
