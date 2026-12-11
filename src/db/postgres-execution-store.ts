@@ -444,7 +444,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
-        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval', 'interrupted') ORDER BY updated_at",
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval', 'interrupted', 'failed') ORDER BY updated_at",
       );
       return result.rows.map((row) => upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version)));
     } finally { client.release(); }
