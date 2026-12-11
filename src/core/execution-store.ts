@@ -14,6 +14,11 @@ export interface CapabilityReceipt {
   updatedAt: string;
 }
 export interface BeginCapabilityResult { receipt: CapabilityReceipt; created: boolean; }
+export type CapabilityReceiptReconciliation =
+  | { key: string; runId: string; stepId: string; attempt: number; outcome: "completed"; result: CapabilityResult }
+  | { key: string; runId: string; stepId: string; attempt: number; outcome: "failed"; error: string }
+  | { key: string; runId: string; stepId: string; attempt: number; outcome: "retry"; error: string };
+
 
 export interface WorkerLease {
   runId: string;
@@ -27,6 +32,8 @@ export interface ExecutionStore {
   saveRun(run: RunRecord, event: ExecutionEvent): Promise<void>;
   /** Atomically allocates the next per-run event sequence and persists its snapshot. */
   appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent>;
+  /** Atomically persist an operator reconciliation, its event, and the matching capability receipt transition. */
+  reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receipt: CapabilityReceiptReconciliation): Promise<void>;
   beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult>;
   completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt>;
   markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt>;
