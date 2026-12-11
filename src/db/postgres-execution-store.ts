@@ -84,7 +84,8 @@ export class PostgresExecutionStore implements ExecutionStore {
 
   async reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
     assertCurrentRunSnapshot(run);
-    if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id) {
+    if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id ||
+        (receiptUpdate.outcome === "retry" ? event.type !== "step.retry_authorized" : event.type !== "step.reconciled")) {
       throw new Error("Reconciliation run and step identities must match the event and receipt.");
     }
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
@@ -101,8 +102,8 @@ export class PostgresExecutionStore implements ExecutionStore {
       if (!stored) throw new Error("Persisted run not found for reconciliation.");
       const current = upgradeRunSnapshot(stored.snapshot, Number(stored.snapshot_version));
       const currentStep = current.steps.find((item) => item.step.id === receiptUpdate.stepId);
-      if (current.status !== "interrupted" || !currentStep || currentStep.status !== "interrupted" ||
-          (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
+      if (current.status !== "interrupted" || current.updatedAt !== receiptUpdate.expectedRunUpdatedAt ||
+          !currentStep || currentStep.status !== "interrupted" || (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
         throw new Error("Persisted step is no longer interrupted at the requested attempt.");
       }
       const receiptResult = await client.query<{
