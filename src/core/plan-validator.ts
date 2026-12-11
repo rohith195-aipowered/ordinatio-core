@@ -50,7 +50,7 @@ export function canonicalJson(value: unknown): string {
       if (Object.getOwnPropertySymbols(item).length > 0) fail("JSON objects cannot contain symbol keys.");
       const descriptors = Object.getOwnPropertyDescriptors(item);
       const keys = Object.keys(descriptors).sort();
-      const output: Record<string, unknown> = {};
+      const output: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       const normalizedKeys = new Set<string>();
       for (const key of keys) {
         const descriptor = descriptors[key]!;
