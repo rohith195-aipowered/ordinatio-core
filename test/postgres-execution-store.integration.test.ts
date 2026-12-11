@@ -77,25 +77,34 @@ integration("PostgresExecutionStore integration", () => {
   });
 
   it("serializes concurrent writes and rejects stale event sequence numbers", async () => {
-    await store.saveRun(run, event(1, "run.created", "event-1"));
+    const isolatedRunId = `concurrent-save-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    const isolatedEvent = (sequence: number, id: string): ExecutionEvent => ({
+      id, runId: isolatedRunId, sequence, type: "run.started", occurredAt: new Date().toISOString(),
+    });
+    await store.saveRun(isolatedRun, { ...isolatedEvent(1, "event-1"), type: "run.created" });
     const attempts = await Promise.allSettled([
-      store.saveRun({ ...run, updatedAt: new Date().toISOString() }, event(2, "run.started", "event-2a")),
-      store.saveRun({ ...run, updatedAt: new Date().toISOString() }, event(2, "run.started", "event-2b")),
+      store.saveRun({ ...isolatedRun, updatedAt: new Date().toISOString() }, isolatedEvent(2, "event-2a")),
+      store.saveRun({ ...isolatedRun, updatedAt: new Date().toISOString() }, isolatedEvent(2, "event-2b")),
     ]);
     expect(attempts.filter((item) => item.status === "fulfilled")).toHaveLength(1);
     expect(attempts.filter((item) => item.status === "rejected")).toHaveLength(1);
-    const history = await store.listEvents(runId);
+    const history = await store.listEvents(isolatedRunId);
     expect(history.map((item) => item.sequence)).toEqual([1, 2]);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
   it("atomically allocates event sequences for concurrent appends", async () => {
+    const isolatedRunId = `concurrent-append-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
     const appended = await Promise.all([
-      store.appendRunEvent(run, { id: "append-event-a", runId, type: "step.started", occurredAt: new Date().toISOString() }),
-      store.appendRunEvent(run, { id: "append-event-b", runId, type: "step.started", occurredAt: new Date().toISOString() }),
+      store.appendRunEvent(isolatedRun, { id: "append-event-a", runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() }),
+      store.appendRunEvent(isolatedRun, { id: "append-event-b", runId: isolatedRunId, type: "run.started", occurredAt: new Date().toISOString() }),
     ]);
-    expect(appended.map((item) => item.sequence).sort((a, b) => a - b)).toEqual([3, 4]);
-    const history = await store.listEvents(runId);
-    expect(history.map((item) => item.sequence)).toEqual([1, 2, 3, 4]);
+    expect(appended.map((item) => item.sequence).sort((a, b) => a - b)).toEqual([1, 2]);
+    const history = await store.listEvents(isolatedRunId);
+    expect(history.map((item) => item.sequence)).toEqual([1, 2]);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
   it("allows one concurrent worker lease and supports heartbeat and safe release", async () => {
