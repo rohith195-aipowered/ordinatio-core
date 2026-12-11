@@ -86,7 +86,7 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
          (tenant_id, fact_id, version, value, source_type, source_reference, status, recorded_by, required_permissions, created_at)
          VALUES ($1, $2, 1, $3::jsonb, $4, $5, $6, $7, $8, $9)`,
         [this.tenantId, id, canonicalJson(input.value), input.source.type, input.source.reference ?? null,
-          input.status, input.recordedBy, input.requiredPermissions ?? [], now],
+          input.status, input.recordedBy, [...(input.requiredPermissions ?? [])].sort(), now],
       );
       const row = await this.readCurrent(client, id);
       if (!row) throw new Error("Created business fact could not be read.");
@@ -202,7 +202,7 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
         const persisted = this.mapFact(row);
         // The snapshot's current flag records what the resolver observed; a later revision
         // may supersede that version without invalidating the historical snapshot.
-        const expected = { ...persisted, current: fact.current, status: fact.status };
+        const expected = { ...persisted, current: fact.current, status: row.status };
         if (canonicalJson(expected) !== canonicalJson(fact)) {
           throw new Error("Context snapshot fact content does not match its persisted version.");
         }
