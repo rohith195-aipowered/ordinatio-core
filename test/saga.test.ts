@@ -10,7 +10,7 @@ const objective: Objective = {
   successCriteria: ["Order published"], requestedBy: "order-agent",
 };
 const openObject = { type: "object" as const, additionalProperties: true };
-function registration(overrides: Partial<CapabilityRegistration>): CapabilityRegistration {
+function registration(overrides: Partial<CapabilityRegistration> & { compensationCapability?: string | undefined }): CapabilityRegistration {
   return {
     id: "order.create", version: "1.0.0", description: "Create order",
     inputSchema: openObject, outputSchema: openObject, sideEffect: "reversible",
