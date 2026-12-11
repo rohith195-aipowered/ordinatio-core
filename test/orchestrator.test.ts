@@ -127,6 +127,35 @@ describe("Orchestrator", () => {
     expect(result.status).toBe("rejected");
   });
 
+  it("rejects resumption when the approval-bound policy identity changes", async () => {
+    const store = new MemoryExecutionStore();
+    const gatedPlan: ExecutionPlan = { ...basePlan, steps: [{ ...basePlan.steps[0]!, risk: "high" }] };
+    const firstPolicy = new StaticPolicyEngine([
+      { id: "policy-v1", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
+    ]);
+    const orchestrator = makeOrchestrator({
+      store,
+      planner: { async createPlan() { return gatedPlan; } },
+      policyEngine: firstPolicy,
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-7" }; } },
+      capabilities: [{ id: "task.run", description: "Runs task", risk: "high", async execute() { throw new Error("provider timeout"); } }],
+    });
+    const interrupted = await orchestrator.run(objective);
+    expect(interrupted.status).toBe("interrupted");
+    const { reconcileInterruptedStep } = await import("../src/core/control-plane.js");
+    await reconcileInterruptedStep(store, {
+      runId: interrupted.id, stepId: "step-1", operatorId: "operator-7", reason: "Verified provider completion",
+      resolution: { outcome: "completed", result: { output: { done: true }, summary: "Verified" } },
+    });
+    const changedPolicy = new StaticPolicyEngine([
+      { id: "policy-v2", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
+    ]);
+    await expect(makeOrchestrator({
+      store, planner: { async createPlan() { return gatedPlan; } }, policyEngine: changedPolicy,
+      capabilities: [{ id: "task.run", description: "Runs task", risk: "high", async execute() { return { output: {}, summary: "must not execute" }; } }],
+    }).resume(interrupted.id)).rejects.toThrow(/Approval is stale/);
+  });
+
   it("persists a failed lifecycle when policy evaluation throws", async () => {
     const store = new MemoryExecutionStore();
     const result = await makeOrchestrator({
