@@ -101,6 +101,20 @@ export function factIsVisible(fact: BusinessFact, permissions: string[] = []): b
   return fact.requiredPermissions.every((permission) => granted.has(permission));
 }
 
+export function validateContextSnapshot(snapshot: ContextSnapshot, tenantId: string): void {
+  if (snapshot.tenantId !== tenantId || snapshot.facts.some((fact) => fact.tenantId !== tenantId)) {
+    throw new Error("Context snapshot tenant identity is invalid.");
+  }
+  const payload = snapshot.facts.map((fact) => ({
+    tenantId: fact.tenantId, id: fact.id, entityType: fact.entityType, entityId: fact.entityId,
+    key: fact.key, version: fact.version, value: fact.value, source: fact.source,
+    status: fact.status, recordedBy: fact.recordedBy, requiredPermissions: fact.requiredPermissions,
+    createdAt: fact.createdAt,
+  }));
+  const expected = createHash("sha256").update(canonicalJson(payload)).digest("hex");
+  if (expected !== snapshot.contentHash) throw new Error("Context snapshot content hash is invalid.");
+}
+
 export function makeContextSnapshot(
   tenantId: string,
   facts: BusinessFact[],
