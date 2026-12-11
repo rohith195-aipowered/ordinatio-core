@@ -69,6 +69,19 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
+  it("fences PostgreSQL snapshot and journal writes with the active lease token", async () => {
+    const fencedRunId = `lease-fence-${crypto.randomUUID()}`;
+    const fencedRun: RunRecord = { ...run, id: fencedRunId, objective: { ...run.objective, id: `obj-${fencedRunId}` } };
+    await store.appendRunEvent(fencedRun, { id: "lease-created", runId: fencedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    const lease = await store.acquireLease(fencedRunId, "worker-fence", 10_000);
+    expect(lease).not.toBeNull();
+    const nextRun = { ...fencedRun, updatedAt: new Date(Date.now() + 1).toISOString() };
+    await store.appendRunEvent(nextRun, { id: "lease-started", runId: fencedRunId, type: "run.started", occurredAt: nextRun.updatedAt }, lease!);
+    expect((await store.listEvents(fencedRunId)).map((item) => item.type)).toEqual(["run.created", "run.started"]);
+    expect(await store.releaseLease(lease!)).toBe(true);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [fencedRunId]);
+  });
+
   it("persists matching snapshot version metadata in the row and JSON payload", async () => {
     await store.appendRunEvent(run, { id: "snapshot-version-event", runId, type: "run.created", occurredAt: new Date().toISOString() });
     const result = await pool.query<{ snapshot_version: number; embedded_version: number }>(
