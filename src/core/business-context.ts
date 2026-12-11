@@ -1,0 +1,146 @@
+import { createHash, randomUUID } from "node:crypto";
+import { canonicalJson } from "./plan-validator.js";
+
+export type BusinessFactSourceType = "user" | "external" | "agent" | "system";
+export type BusinessFactStatus = "proposed" | "verified" | "rejected" | "superseded";
+
+export interface BusinessFactInput {
+  entityType: string;
+  entityId: string;
+  key: string;
+  value: unknown;
+  source: { type: BusinessFactSourceType; reference?: string };
+  status: Exclude<BusinessFactStatus, "superseded">;
+  recordedBy: string;
+  requiredPermissions?: string[];
+}
+
+export interface BusinessFact {
+  tenantId: string;
+  id: string;
+  entityType: string;
+  entityId: string;
+  key: string;
+  version: number;
+  value: unknown;
+  source: { type: BusinessFactSourceType; reference?: string };
+  status: BusinessFactStatus;
+  recordedBy: string;
+  requiredPermissions: string[];
+  createdAt: string;
+  /** False means a later immutable version superseded this one. */
+  current: boolean;
+}
+
+export interface BusinessFactQuery {
+  entityType?: string;
+  entityId?: string;
+  key?: string;
+  factIds?: string[];
+  permissions?: string[];
+  includeProposed?: boolean;
+}
+
+export interface ContextSnapshot {
+  tenantId: string;
+  id: string;
+  contentHash: string;
+  facts: BusinessFact[];
+  createdAt: string;
+  runId?: string;
+}
+
+export interface ContextSnapshotQuery extends BusinessFactQuery {
+  /** Optional exact fact IDs. Missing, rejected, or inaccessible facts fail closed. */
+  factIds?: string[];
+  runId?: string;
+}
+
+export interface BusinessContextStore {
+  readonly tenantId: string;
+  createFact(input: BusinessFactInput): Promise<BusinessFact>;
+  reviseFact(factId: string, expectedVersion: number, input: BusinessFactInput): Promise<BusinessFact>;
+  getFact(factId: string, permissions?: string[]): Promise<BusinessFact | null>;
+  getFactHistory(factId: string, permissions?: string[]): Promise<BusinessFact[]>;
+  listFacts(query?: BusinessFactQuery): Promise<BusinessFact[]>;
+  saveSnapshot(snapshot: ContextSnapshot): Promise<ContextSnapshot>;
+  getSnapshot(snapshotId: string): Promise<ContextSnapshot | null>;
+}
+
+function requiredString(value: unknown, label: string, max = 256): asserts value is string {
+  if (typeof value !== "string" || !value.trim() || value.length > max) throw new Error(`${label} must be a non-empty string of at most ${max} characters.`);
+}
+
+export function validateBusinessFactInput(input: BusinessFactInput): void {
+  requiredString(input.entityType, "entityType", 100);
+  requiredString(input.entityId, "entityId");
+  requiredString(input.key, "key", 200);
+  requiredString(input.recordedBy, "recordedBy");
+  if (!input.source || !["user", "external", "agent", "system"].includes(input.source.type)) {
+    throw new Error("A valid business fact source type is required.");
+  }
+  if (input.source.reference !== undefined) requiredString(input.source.reference, "source.reference", 2048);
+  if (!["proposed", "verified", "rejected"].includes(input.status)) throw new Error("Invalid business fact status.");
+  if (input.status === "verified" && input.source.type === "agent") {
+    throw new Error("Agent-originated facts cannot be verified at ingestion; an authorized verifier must verify them.");
+  }
+  const permissions = input.requiredPermissions ?? [];
+  if (!Array.isArray(permissions) || permissions.some((item) => typeof item !== "string" || !item.trim()) ||
+      new Set(permissions).size !== permissions.length) {
+    throw new Error("requiredPermissions must contain unique non-empty strings.");
+  }
+  canonicalJson(input.value);
+}
+
+export function canonicalFactValue(value: unknown): unknown {
+  return JSON.parse(canonicalJson(value)) as unknown;
+}
+
+export function factIsVisible(fact: BusinessFact, permissions: string[] = []): boolean {
+  const granted = new Set(permissions);
+  return fact.requiredPermissions.every((permission) => granted.has(permission));
+}
+
+export function makeContextSnapshot(
+  tenantId: string,
+  facts: BusinessFact[],
+  options: { id?: string; runId?: string; now?: () => Date } = {},
+): ContextSnapshot {
+  requiredString(tenantId, "tenantId");
+  if (options.runId !== undefined) requiredString(options.runId, "runId");
+  const ordered = [...facts].sort((a, b) =>
+    a.entityType.localeCompare(b.entityType) || a.entityId.localeCompare(b.entityId) ||
+    a.key.localeCompare(b.key) || a.id.localeCompare(b.id),
+  );
+  const payload = ordered.map((fact) => ({
+    tenantId: fact.tenantId, id: fact.id, entityType: fact.entityType, entityId: fact.entityId,
+    key: fact.key, version: fact.version, value: fact.value, source: fact.source,
+    status: fact.status, recordedBy: fact.recordedBy, requiredPermissions: fact.requiredPermissions,
+    createdAt: fact.createdAt,
+  }));
+  const contentHash = createHash("sha256").update(canonicalJson(payload)).digest("hex");
+  return {
+    tenantId, id: options.id ?? randomUUID(), contentHash, facts: structuredClone(ordered),
+    createdAt: (options.now ?? (() => new Date()))().toISOString(),
+    ...(options.runId ? { runId: options.runId } : {}),
+  };
+}
+
+/** Resolves authorized business facts and persists the exact immutable context used by a task. */
+export class BusinessContextResolver {
+  constructor(private readonly store: BusinessContextStore, private readonly createId: () => string = randomUUID) {}
+
+  async resolve(query: ContextSnapshotQuery = {}): Promise<ContextSnapshot> {
+    const facts = await this.store.listFacts(query);
+    if (query.factIds) {
+      const found = new Set(facts.map((fact) => fact.id));
+      const missing = query.factIds.filter((id) => !found.has(id));
+      if (missing.length) throw new Error("One or more requested facts are missing, rejected, or inaccessible.");
+    }
+    const snapshot = makeContextSnapshot(this.store.tenantId, facts, {
+      id: this.createId(),
+      ...(query.runId ? { runId: query.runId } : {}),
+    });
+    return this.store.saveSnapshot(snapshot);
+  }
+}
