@@ -17,11 +17,11 @@ export class TenantExecutionStore implements ExecutionStore {
     if (run.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run belongs to another tenant.");
   }
 
-  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, lease?: WorkerLease): Promise<ExecutionEvent> {
     this.assertRun(run);
     const existing = await this.backing.getRun(run.id);
     if (existing && existing.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run ID is owned by another tenant.");
-    return this.backing.appendRunEvent(run, event);
+    return this.backing.appendRunEvent(run, event, lease);
   }
   async reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receipt: CapabilityReceiptReconciliation): Promise<void> {
     this.assertRun(run);
@@ -54,9 +54,9 @@ export class TenantExecutionStore implements ExecutionStore {
     await this.requireOwnedRun(runId);
     return this.backing.beginCapability(key, runId, stepId, payloadHash, attempt);
   }
-  async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
+  async completeCapability(key: string, attempt: number, result: CapabilityResult, lease?: WorkerLease): Promise<CapabilityReceipt> {
     await this.requireOwnedReceipt(key, attempt);
-    return this.backing.completeCapability(key, attempt, result);
+    return this.backing.completeCapability(key, attempt, result, lease);
   }
   async markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt> {
     await this.requireOwnedReceipt(key, attempt);
