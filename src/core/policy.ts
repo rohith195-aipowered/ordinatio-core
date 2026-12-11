@@ -1,10 +1,16 @@
 import type { Capability, RiskLevel } from "./types.js";
+import type { CapabilityIdempotency, CapabilitySideEffect, CapabilityRegistration } from "./capability-registry.js";
 
 export interface PolicyRequest {
   principal: string;
   capability: string;
+  capabilityVersion?: string;
   requiredPermissions: string[];
   risk: RiskLevel;
+  sideEffect?: CapabilitySideEffect;
+  idempotencySupport?: CapabilityIdempotency;
+  compensationCapability?: string;
+  timeoutMs?: number;
 }
 export interface PolicyDecision {
   effect: "allow" | "deny";
@@ -24,6 +30,14 @@ export interface PolicyGrant {
   maxRisk: RiskLevel;
   /** Approval can be required even for low-risk actions. */
   requiresApproval?: boolean;
+  /** Side-effect classes this grant explicitly authorizes. Defaults to read-only and reversible. */
+  allowedSideEffects?: CapabilitySideEffect[];
+  /** Unsupported idempotency is denied unless explicitly accepted by this grant. */
+  allowUnsupportedIdempotency?: boolean;
+  /** Require a registered compensation capability for irreversible operations. */
+  requireCompensationForIrreversible?: boolean;
+  /** Optional upper bound on the capability's declared execution timeout. */
+  maxTimeoutMs?: number;
 }
 export interface PolicyDeny {
   id: string;
@@ -32,7 +46,9 @@ export interface PolicyDeny {
   reason: string;
 }
 
-/** Explicit grants with deny precedence. Missing grants and permissions are denied. */
+const SIDE_EFFECTS: CapabilitySideEffect[] = ["read_only", "reversible", "irreversible"];
+
+/** Explicit grants with deny precedence and conservative treatment of side effects. */
 export class StaticPolicyEngine implements PolicyEngine {
   constructor(
     private readonly grants: PolicyGrant[],
@@ -66,10 +82,36 @@ export class StaticPolicyEngine implements PolicyEngine {
       reason: `Capability risk ${request.risk} exceeds grant maximum ${grant.maxRisk}.`,
       policyId: grant.id,
     };
+
+    const sideEffect = request.sideEffect ?? "irreversible";
+    const allowedSideEffects = grant.allowedSideEffects ?? ["read_only", "reversible"];
+    if (!SIDE_EFFECTS.includes(sideEffect) || !allowedSideEffects.includes(sideEffect)) return {
+      effect: "deny", requiresApproval: false,
+      reason: `Capability side effect ${sideEffect} is not authorized by this grant.`,
+      policyId: grant.id,
+    };
+    if (request.idempotencySupport === "unsupported" && grant.allowUnsupportedIdempotency !== true) return {
+      effect: "deny", requiresApproval: false,
+      reason: "Capability does not support idempotency and this grant does not explicitly allow that risk.",
+      policyId: grant.id,
+    };
+    if (sideEffect === "irreversible" && grant.requireCompensationForIrreversible === true && !request.compensationCapability) return {
+      effect: "deny", requiresApproval: false,
+      reason: "This grant requires a compensation capability for irreversible operations.",
+      policyId: grant.id,
+    };
+    if (grant.maxTimeoutMs !== undefined && request.timeoutMs !== undefined && request.timeoutMs > grant.maxTimeoutMs) return {
+      effect: "deny", requiresApproval: false,
+      reason: `Capability timeout ${request.timeoutMs}ms exceeds grant maximum ${grant.maxTimeoutMs}ms.`,
+      policyId: grant.id,
+    };
+
+    const requiresApproval = grant.requiresApproval === true || request.risk === "high" ||
+      sideEffect === "irreversible" || request.idempotencySupport === "unsupported";
     return {
       effect: "allow",
-      requiresApproval: grant.requiresApproval === true || request.risk === "high",
-      reason: "Explicit policy grant matched.",
+      requiresApproval,
+      reason: "Explicit policy grant matched capability permissions, risk, side-effect and idempotency constraints.",
       policyId: grant.id,
     };
   }
@@ -88,13 +130,19 @@ export class DenyByDefaultPolicyEngine implements PolicyEngine {
 
 export function capabilityPolicyRequest(
   principal: string,
-  capability: Capability,
+  capability: Capability | CapabilityRegistration,
 ): PolicyRequest {
+  const registered = capability as Capability & Partial<CapabilityRegistration>;
   return {
     principal,
     capability: capability.id,
+    ...(registered.version ? { capabilityVersion: registered.version } : {}),
     requiredPermissions: capability.requiredPermissions ?? [],
     // Capability metadata, not planner-supplied step risk, is authoritative.
     risk: capability.risk ?? "high",
+    ...(registered.sideEffect ? { sideEffect: registered.sideEffect } : {}),
+    ...(registered.idempotencySupport ? { idempotencySupport: registered.idempotencySupport } : {}),
+    ...(registered.compensationCapability ? { compensationCapability: registered.compensationCapability } : {}),
+    ...(registered.timeoutMs !== undefined ? { timeoutMs: registered.timeoutMs } : {}),
   };
 }
