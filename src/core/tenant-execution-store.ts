@@ -1,4 +1,4 @@
-import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore, WorkerLease } from "./execution-store.js";
+import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconciliation, ExecutionStore, WorkerLease } from "./execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 
 /**
@@ -22,6 +22,15 @@ export class TenantExecutionStore implements ExecutionStore {
     const existing = await this.backing.getRun(run.id);
     if (existing && existing.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run ID is owned by another tenant.");
     return this.backing.appendRunEvent(run, event);
+  }
+  async reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receipt: CapabilityReceiptReconciliation): Promise<void> {
+    this.assertRun(run);
+    if (receipt.runId !== run.id || event.runId !== run.id || event.stepId !== receipt.stepId) {
+      throw new Error("Tenant boundary violation: reconciliation identities do not match.");
+    }
+    await this.requireOwnedRun(run.id);
+    await this.requireOwnedReceipt(receipt.key, receipt.attempt);
+    return this.backing.reconcileInterruptedStep(run, event, receipt);
   }
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     this.assertRun(run);
