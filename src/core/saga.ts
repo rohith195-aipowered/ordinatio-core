@@ -1,4 +1,4 @@
-import type { ExecutionStore } from "./execution-store.js";
+import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import type { CapabilityRegistry } from "./capability-registry.js";
 import { capabilityPolicyRequest } from "./policy.js";
@@ -41,12 +41,22 @@ export async function compensateRun(
     now?: () => Date;
     createId?: () => string;
     signal?: AbortSignal;
+    lease?: WorkerLease;
   },
 ): Promise<SagaCompensationResult> {
   if (!run.id || !run.objective?.tenantId) throw new Error("A persisted tenant-scoped run is required for saga compensation.");
   if (!["failed", "interrupted"].includes(run.status)) throw new Error("Only failed or interrupted runs can enter compensation.");
   const now = dependencies.now ?? (() => new Date());
   const createId = dependencies.createId ?? (() => crypto.randomUUID());
+  const appendEvent = (event: Omit<ExecutionEvent, "sequence">) => {
+    run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+    return dependencies.store.appendRunEvent(run, { ...event, occurredAt: run.updatedAt }, dependencies.lease);
+  };
+  const assertLease = async () => {
+    if (dependencies.lease && !(await dependencies.store.isLeaseActive(dependencies.lease))) {
+      throw new Error("Worker lease was lost; saga compensation is fenced off.");
+    }
+  };
   if (run.steps.some((item) => item.status === "running" || item.status === "interrupted")) {
     return {
       status: "interrupted", compensatedStepIds: [], skippedReadOnlyStepIds: [],
@@ -79,7 +89,7 @@ export async function compensateRun(
     }
     if (!forward.compensationCapability) {
       const reason = `Successful side-effecting step ${original.step.id} has no registered compensation capability.`;
-      await dependencies.store.appendRunEvent(run, {
+      await appendEvent({
         id: createId(), runId: run.id, type: "saga.compensation.failed", occurredAt: now().toISOString(),
         stepId: original.step.id, payload: { reason, preflight: true },
       });
@@ -97,11 +107,11 @@ export async function compensateRun(
     const policy = await dependencies.policyEngine.evaluate(capabilityPolicyRequest(run.objective.requestedBy, compensation));
     if (policy.effect === "deny") {
       const reason = `Compensation policy denied ${compensation.id}: ${policy.reason}`;
-      await dependencies.store.appendRunEvent(run, {
+      await appendEvent({
         id: createId(), runId: run.id, type: "policy.denied", occurredAt: now().toISOString(),
         stepId: original.step.id, payload: { policyId: policy.policyId, compensationCapability: compensation.id, reason, saga: true },
       });
-      await dependencies.store.appendRunEvent(run, {
+      await appendEvent({
         id: createId(), runId: run.id, type: "saga.compensation.failed", occurredAt: now().toISOString(),
         stepId: original.step.id, payload: { reason, preflight: true },
       });
@@ -118,7 +128,7 @@ export async function compensateRun(
   }
 
   for (const item of work) {
-    await dependencies.store.appendRunEvent(run, {
+    await appendEvent({
       id: createId(), runId: run.id, type: "policy.allowed", occurredAt: now().toISOString(),
       stepId: item.original.step.id,
       payload: { policyId: item.policyId, compensationCapability: item.capability.id, requiresApproval: item.policyRequiresApproval, saga: true },
@@ -129,14 +139,14 @@ export async function compensateRun(
     const approved = typeof approval === "boolean" ? approval : approval.approved;
     const approverId = typeof approval === "boolean" ? "approval-gate" : approval.approverId.trim();
     if (!approved) {
-      await dependencies.store.appendRunEvent(run, {
+      await appendEvent({
         id: createId(), runId: run.id, type: "saga.compensation.rejected", occurredAt: now().toISOString(),
         payload: { compensationStepIds: work.filter((item) => item.policyRequiresApproval).map((item) => item.step.id) },
       });
       return { status: "rejected", compensatedStepIds: [], skippedReadOnlyStepIds, reason: "Saga compensation approval was rejected." };
     }
     if (!approverId) throw new Error("An approving identity is required for saga compensation.");
-    await dependencies.store.appendRunEvent(run, {
+    await appendEvent({
       id: createId(), runId: run.id, type: "saga.compensation.approved", occurredAt: now().toISOString(),
       payload: { approverId, compensationStepIds: work.filter((item) => item.policyRequiresApproval).map((item) => item.step.id) },
     });
@@ -152,6 +162,7 @@ export async function compensateRun(
     const previousReceipt = await dependencies.store.getCapabilityReceipt(key);
     const attempt = previousReceipt?.status === "reconciled" ? previousReceipt.attempt + 1 : previousReceipt?.attempt ?? 1;
     const payloadHash = hashCapabilityPayload(item.input);
+    await assertLease();
     const begun = await dependencies.store.beginCapability(
       key, run.id, `${item.original.step.id}::compensation`, payloadHash, attempt,
     );
@@ -172,7 +183,7 @@ export async function compensateRun(
         stepId: item.original.step.id,
         ...(payload ? { payload } : {}),
       };
-      await dependencies.store.appendRunEvent(run, event);
+      await appendEvent(event);
     };
     await emit("saga.compensation.started", {
       compensationCapability: item.capability.id,
@@ -197,6 +208,7 @@ export async function compensateRun(
     try {
       if (dependencies.signal?.aborted) abort();
       if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Saga compensation cancelled.");
+      await assertLease();
       const execution = item.capability.execute(item.input, { ...context, signal: controller.signal });
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -207,7 +219,7 @@ export async function compensateRun(
       });
       const result: CapabilityResult = await Promise.race([execution, timeout, cancellation]);
       dependencies.registry.validateResult(item.capability, result);
-      await dependencies.store.completeCapability(key, attempt, result);
+      await dependencies.store.completeCapability(key, attempt, result, dependencies.lease);
       await emit("saga.compensation.succeeded", {
         compensationCapability: item.capability.id, summary: result.summary, attempt,
       });
