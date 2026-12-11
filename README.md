@@ -154,9 +154,19 @@ After reconciliation, `Orchestrator.resume(runId)` restores persisted successful
 During resumed execution, heartbeat failure aborts the execution signal exposed to capability providers. Snapshot/event writes and capability completion are fenced against the active lease token in both memory and PostgreSQL adapters; PostgreSQL locks the lease row while committing fenced writes. Providers should honor `ExecutionContext.signal` promptly. A provider that ignores cancellation may still finish an external side effect; the runtime then refuses stale completion writes and leaves the outcome for reconciliation.
 
 
-## Worker startup saga recovery
+## Worker startup recovery
 
-A durable worker should run saga recovery once during process startup, before it begins claiming new work. The core intentionally exposes this as an explicit lifecycle hook because this repository does not own an application server or worker process:
+A durable worker should recover interrupted forward executions and unfinished sagas once during process startup, before it begins claiming new work. The core intentionally exposes these as explicit lifecycle hooks because this repository does not own an application server or worker process.
+
+First recover forward execution snapshots. The hook acquires a per-run lease, rereads the snapshot after acquiring it, and atomically records the recovered state and event. Matching completed receipts restore successful step results; uncertain, started, missing, or mismatched receipts remain interrupted for operator reconciliation.
+
+```ts
+const forwardRecoveries = await worker.recoverRunsOnStartup();
+// Alert on recovered runs whose steps remain interrupted.
+// Do not retry uncertain external effects automatically.
+```
+
+Then recover unfinished sagas:
 
 ```ts
 const worker = new WorkerRuntime({
