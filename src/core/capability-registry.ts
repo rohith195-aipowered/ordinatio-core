@@ -163,11 +163,11 @@ export class CapabilityRegistry {
     validateSchemaDefinition(registration.outputSchema, `${registration.id}.outputSchema`);
     const existing = this.registrations.get(registration.id) ?? [];
     if (existing.some((item) => item.version === registration.version)) throw new Error(`Capability ${registration.id}@${registration.version} is already registered.`);
-    const safe = cloneAndFreezeJson({
+    const safe = Object.freeze({
       ...registration,
-      inputSchema: registration.inputSchema,
-      outputSchema: registration.outputSchema,
-      requiredPermissions: registration.requiredPermissions ?? [],
+      inputSchema: cloneAndFreezeJson(registration.inputSchema),
+      outputSchema: cloneAndFreezeJson(registration.outputSchema),
+      requiredPermissions: Object.freeze([...(registration.requiredPermissions ?? [])]),
     }) as CapabilityRegistration;
     this.registrations.set(registration.id, [...existing, safe].sort((a, b) => a.version.localeCompare(b.version)));
   }
