@@ -2,6 +2,9 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
+import { CapabilityRegistry } from "../src/core/capability-registry.js";
+import { StaticPolicyEngine } from "../src/core/policy.js";
+import { recoverInterruptedSagas } from "../src/core/recovery.js";
 import type { CapabilityReceiptReconciliation } from "../src/core/execution-store.js";
 import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
@@ -229,6 +232,81 @@ integration("PostgresExecutionStore integration", () => {
       type: "saga.compensation.reconciled", occurredAt: new Date().toISOString(),
       stepId: "create", payload: { outcome: "completed", operatorId: "operator-1", reason: "Duplicate" },
     }, update)).rejects.toThrow(/reconcilable compensation receipt/i);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
+  it("recovers a saga through PostgreSQL with exclusive leases and durable compensation receipts", async () => {
+    const isolatedRunId = `pg-saga-recovery-${crypto.randomUUID()}`;
+    const step = {
+      id: "create", description: "Create external record", capability: "provider.create",
+      capabilityVersion: "1.0.0", input: { externalId: "pg-record" }, dependsOn: [],
+      risk: "low" as const, requiresApproval: false,
+    };
+    const sagaRun: RunRecord = {
+      ...run, id: isolatedRunId,
+      objective: { ...run.objective, id: `obj-${isolatedRunId}` },
+      plan: { objectiveId: `obj-${isolatedRunId}`, rationale: "Postgres saga recovery", steps: [step] },
+      status: "failed",
+      steps: [{ step, status: "succeeded", result: { output: { id: "pg-record" }, summary: "Created" } }],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+    await store.appendRunEvent(sagaRun, {
+      id: `created-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.created", occurredAt: sagaRun.createdAt,
+    });
+    sagaRun.updatedAt = new Date(Date.now() + 1).toISOString();
+    await store.appendRunEvent(sagaRun, {
+      id: `saga-started-${isolatedRunId}`, runId: isolatedRunId,
+      type: "saga.started", occurredAt: sagaRun.updatedAt,
+      payload: { trigger: "forward_failure", sagaAttempt: 1 },
+    });
+
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let executions = 0;
+    const registry = new CapabilityRegistry([
+      {
+        id: "provider.create", version: "1.0.0", description: "Create provider record",
+        inputSchema: { type: "object", additionalProperties: true },
+        outputSchema: { type: "object", additionalProperties: true },
+        sideEffect: "reversible", idempotencySupport: "native", timeoutMs: 2_000, risk: "low",
+        compensationCapability: "provider.cancel",
+        async execute() { return { output: { id: "unused" }, summary: "unused" }; },
+      },
+      {
+        id: "provider.cancel", version: "1.0.0", description: "Cancel provider record",
+        inputSchema: { type: "object", additionalProperties: true },
+        outputSchema: { type: "object", additionalProperties: true },
+        sideEffect: "reversible", idempotencySupport: "native", timeoutMs: 2_000, risk: "low",
+        async execute() {
+          executions += 1;
+          enter();
+          await gate;
+          return { output: { cancelled: true }, summary: "Cancelled" };
+        },
+      },
+    ]);
+    const policyEngine = new StaticPolicyEngine([{
+      id: "pg-recovery-policy", principal: "integration-test", capability: "provider.cancel",
+      permissions: [], maxRisk: "low", allowedSideEffects: ["reversible"],
+    }]);
+    const dependencies = (workerId: string) => ({
+      registry, policyEngine,
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-pg" }; } },
+      workerId, leaseMs: 5_000,
+    });
+    const first = recoverInterruptedSagas(store, dependencies("pg-recovery-a"));
+    await entered;
+    const second = await recoverInterruptedSagas(store, dependencies("pg-recovery-b"));
+    expect(second).toMatchObject([{ runId: isolatedRunId, status: "busy" }]);
+    release();
+    const firstResult = await first;
+    expect(firstResult).toMatchObject([{ runId: isolatedRunId, status: "compensated" }]);
+    expect(executions).toBe(1);
+    expect(await store.getCapabilityReceipt(`${isolatedRunId}:create:compensation`, 1)).toMatchObject({ status: "completed" });
+    expect((await store.listEvents(isolatedRunId)).at(-1)?.type).toBe("saga.completed");
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
