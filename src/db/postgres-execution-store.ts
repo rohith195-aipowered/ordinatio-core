@@ -47,7 +47,7 @@ export class PostgresExecutionStore implements ExecutionStore {
       await client.query("BEGIN");
       await client.query(
         `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
-         VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6) ON CONFLICT (id) DO NOTHING`,
+         VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6) ON CONFLICT (id, tenant_id) DO NOTHING`,
         [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
       );
       const locked = await client.query<{ id: string }>("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
@@ -166,7 +166,7 @@ export class PostgresExecutionStore implements ExecutionStore {
       await client.query(
         `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
          VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6)
-         ON CONFLICT (id) DO NOTHING`,
+         ON CONFLICT (id, tenant_id) DO NOTHING`,
         [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
       );
       await client.query("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
