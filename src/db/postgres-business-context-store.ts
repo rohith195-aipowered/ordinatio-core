@@ -116,7 +116,7 @@ export class PostgresBusinessContextStore implements BusinessContextStore {
          (tenant_id, fact_id, version, value, source_type, source_reference, status, recorded_by, required_permissions, created_at)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10)`,
         [this.tenantId, factId, nextVersion, canonicalJson(input.value), input.source.type,
-          input.source.reference ?? null, input.status, input.recordedBy, input.requiredPermissions ?? [], now],
+          input.source.reference ?? null, input.status, input.recordedBy, [...(input.requiredPermissions ?? [])].sort(), now],
       );
       await client.query(
         "UPDATE ordinatio_business_facts SET current_version = $3, updated_at = $4 WHERE tenant_id = $1 AND fact_id = $2",
