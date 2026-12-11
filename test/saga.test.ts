@@ -10,8 +10,8 @@ const objective: Objective = {
   successCriteria: ["Order published"], requestedBy: "order-agent",
 };
 const openObject = { type: "object" as const, additionalProperties: true };
-function registration(overrides: Partial<CapabilityRegistration> & { compensationCapability?: string | undefined }): CapabilityRegistration {
-  return {
+function registration(overrides: Partial<CapabilityRegistration>, includeCompensation = true): CapabilityRegistration {
+  const value: CapabilityRegistration = {
     id: "order.create", version: "1.0.0", description: "Create order",
     inputSchema: openObject, outputSchema: openObject, sideEffect: "reversible",
     idempotencySupport: "native", timeoutMs: 1_000, risk: "medium",
@@ -19,6 +19,8 @@ function registration(overrides: Partial<CapabilityRegistration> & { compensatio
     async execute() { return { output: {}, summary: "ok" }; },
     ...overrides,
   };
+  if (!includeCompensation) delete value.compensationCapability;
+  return value;
 }
 function failedRun(): RunRecord {
   const first = { id: "create-a", description: "Create A", capability: "order.create", capabilityVersion: "1.0.0",
@@ -84,7 +86,7 @@ describe("Saga compensation", () => {
     const execute = vi.fn(async () => ({ output: {}, summary: "should not run" }));
     const registry = new CapabilityRegistry([
       registration({}, false),
-      registration({ id: "order.cancel", compensationCapability: undefined, execute, sideEffect: "reversible", risk: "medium" }),
+      registration({ id: "order.cancel", execute, sideEffect: "reversible", risk: "medium" }, false),
     ]);
     const result = await compensateRun(run, { registry, policyEngine: policy(), approvalGate: { async requestApproval() { return true; } }, store });
     expect(result.status).toBe("failed");
@@ -99,7 +101,7 @@ describe("Saga compensation", () => {
     const cancel = vi.fn(async () => { throw new Error("provider connection dropped"); });
     const registry = new CapabilityRegistry([
       registration({}),
-      registration({ id: "order.cancel", compensationCapability: undefined, execute: cancel, sideEffect: "reversible", risk: "medium" }),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }, false),
     ]);
     const dependencies = { registry, policyEngine: policy(), approvalGate: { async requestApproval() { return true; } }, store };
     const first = await compensateRun(run, dependencies);
