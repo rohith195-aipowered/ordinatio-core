@@ -483,6 +483,13 @@ export class Orchestrator {
       }, undefined, lease);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const failure = classifyCapabilityError(error);
+      const failureContext = {
+        error: message,
+        errorCategory: failure.category,
+        retryable: failure.retryable,
+        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+      };
       const active = run.steps.find((step) => step.status === "running");
       if (active) {
         // A thrown capability may have performed its side effect before failing.
@@ -492,12 +499,12 @@ export class Orchestrator {
         if (receipt?.status === "started") await store.markCapabilityUncertain(key, attempt, message);
         active.status = "interrupted";
         active.error = `Outcome uncertain: ${message}`;
-        await this.record(run, "step.interrupted", { error: message, automaticRetry: false }, active.step.id, lease);
+        await this.record(run, "step.interrupted", { ...failureContext, automaticRetry: false, effectOutcome: "unknown" }, active.step.id, lease);
         run.status = "interrupted";
-        await this.record(run, "run.interrupted", { error: message, automaticRetry: false }, undefined, lease);
+        await this.record(run, "run.interrupted", { ...failureContext, automaticRetry: false, effectOutcome: "unknown" }, undefined, lease);
       } else {
         run.status = "failed";
-        await this.record(run, "run.failed", { error: message, resumed: true }, undefined, lease);
+        await this.record(run, "run.failed", { ...failureContext, resumed: true, effectOutcome: "not_started" }, undefined, lease);
       }
     }
     await this.finalizeFailedRun(run, lease, signal);
