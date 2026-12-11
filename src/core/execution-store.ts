@@ -31,11 +31,11 @@ export interface WorkerLease {
 export interface ExecutionStore {
   saveRun(run: RunRecord, event: ExecutionEvent): Promise<void>;
   /** Atomically allocates the next per-run event sequence and persists its snapshot. */
-  appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent>;
+  appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, lease?: WorkerLease): Promise<ExecutionEvent>;
   /** Atomically persist an operator reconciliation, its event, and the matching capability receipt transition. */
   reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receipt: CapabilityReceiptReconciliation): Promise<void>;
   beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult>;
-  completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt>;
+  completeCapability(key: string, attempt: number, result: CapabilityResult, lease?: WorkerLease): Promise<CapabilityReceipt>;
   markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt>;
   getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null>;
   getRun(runId: string): Promise<RunRecord | null>;
