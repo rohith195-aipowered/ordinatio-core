@@ -20,11 +20,13 @@ export class MemoryExecutionStore implements ExecutionStore {
 
   async reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
     assertCurrentRunSnapshot(run);
-    if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id) {
+    if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id ||
+        (receiptUpdate.outcome === "retry" ? event.type !== "step.retry_authorized" : event.type !== "step.reconciled")) {
       throw new Error("Reconciliation run and step identities must match the event and receipt.");
     }
     const currentRun = this.runs.get(run.id);
     if (!currentRun || currentRun.status !== "interrupted") throw new Error("Only a persisted interrupted run can be reconciled.");
+    if (currentRun.updatedAt !== receiptUpdate.expectedRunUpdatedAt) throw new Error("Run changed since reconciliation was prepared; reload and retry.");
     const currentStep = currentRun.steps.find((item) => item.step.id === receiptUpdate.stepId);
     if (!currentStep || currentStep.status !== "interrupted" || (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
       throw new Error("Persisted step is no longer interrupted at the requested attempt.");
