@@ -102,7 +102,7 @@ export function factIsVisible(fact: BusinessFact, permissions: string[] = []): b
   return fact.requiredPermissions.every((permission) => granted.has(permission));
 }
 
-function snapshotHash(snapshot: Pick<ContextSnapshot, "tenantId" | "id" | "facts" | "createdAt" | "runId">): string {
+function snapshotHash(snapshot: Pick<ContextSnapshot, "tenantId" | "id" | "facts" | "permissions" | "createdAt" | "runId">): string {
   const payload = {
     tenantId: snapshot.tenantId,
     id: snapshot.id,
