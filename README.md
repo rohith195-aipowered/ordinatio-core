@@ -84,7 +84,7 @@ Applications can provide a `CapabilityRegistry` instead of a loose capability li
 
 When a registry is configured, the orchestrator validates every planned capability input before policy authorization and validates provider output before persisting a successful receipt. A plan may pin `capabilityVersion`; if multiple versions are registered for one capability, a plan must pin the exact version. The registry freezes contract metadata after registration and rejects duplicate versions or unsupported schema keywords.
 
-The timeout budget and compensation identity are descriptive contract metadata in this first slice; automatic timeout enforcement and compensation execution are not implemented yet. The legacy capability-list constructor remains supported for backwards compatibility, but it does not provide registry contract validation. New integrations should use the registry path.
+The registry's `timeoutMs` is enforced around capability execution by the orchestrator. On expiry, the runtime aborts the provider signal, marks the in-flight step interrupted, and leaves its durable receipt uncertain; the runtime does not assume that cancellation undid an external side effect. Providers should honor `ExecutionContext.signal` promptly. Compensation identity remains descriptive metadata until the compensation/saga milestone. The legacy capability-list constructor remains supported for backwards compatibility, but it does not provide registry contract validation or registry timeout enforcement. New integrations should use the registry path.
 
 ## Policy and execution governance
 
