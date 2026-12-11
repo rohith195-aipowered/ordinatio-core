@@ -85,7 +85,8 @@ describe("WorkerRuntime", () => {
       id: "stale-event", runId: run.id, type: "run.started", occurredAt: new Date().toISOString(),
     }, lease!)).rejects.toThrow(/stale worker write/i);
   });
-\n  it("rejects attempts to operate on another worker's lease", async () => {
+
+  it("rejects attempts to operate on another worker's lease", async () => {
     const store = new MemoryExecutionStore();
     const run = makeRun("run-owner");
     await store.saveRun(run, { id: "event-1", runId: run.id, sequence: 1, type: "run.started", occurredAt: run.createdAt });
