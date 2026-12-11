@@ -36,8 +36,8 @@ function makeOrchestrator(overrides: Partial<ConstructorParameters<typeof Orches
     }],
     approvalGate: { async requestApproval() { return true; } },
     policyEngine: new StaticPolicyEngine([
-      { id: "test-grant", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
-      { id: "first-grant", principal: "test", capability: "first.run", permissions: [], maxRisk: "high" },
+      { id: "test-grant", principal: "test", capability: "task.run", permissions: [], maxRisk: "high", allowedSideEffects: ["irreversible"] },
+      { id: "first-grant", principal: "test", capability: "first.run", permissions: [], maxRisk: "high", allowedSideEffects: ["irreversible"] },
     ]),
     createId: () => "run-1",
     ...overrides,
@@ -105,7 +105,7 @@ describe("Orchestrator", () => {
     const result = await makeOrchestrator({
       capabilities: [{ id: "task.run", description: "Runs task", requiredPermissions: ["billing.write"], execute }],
       policyEngine: new StaticPolicyEngine([
-        { id: "read-only", principal: "test", capability: "task.run", permissions: ["billing.read"], maxRisk: "high" },
+        { id: "read-only", principal: "test", capability: "task.run", permissions: ["billing.read"], maxRisk: "high", allowedSideEffects: ["irreversible"] },
       ]),
     }).run(objective);
     expect(result.status).toBe("rejected");
@@ -118,7 +118,7 @@ describe("Orchestrator", () => {
     const result = await makeOrchestrator({
       capabilities: [{ id: "task.run", description: "Runs task", risk: "high", execute }],
       policyEngine: new StaticPolicyEngine([
-        { id: "high-risk-grant", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
+        { id: "high-risk-grant", principal: "test", capability: "task.run", permissions: [], maxRisk: "high", allowedSideEffects: ["irreversible"] },
       ]),
       approvalGate: { requestApproval },
     }).run(objective);
@@ -131,7 +131,7 @@ describe("Orchestrator", () => {
     const store = new MemoryExecutionStore();
     const gatedPlan: ExecutionPlan = { ...basePlan, steps: [{ ...basePlan.steps[0]!, risk: "high" }] };
     const firstPolicy = new StaticPolicyEngine([
-      { id: "policy-v1", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
+      { id: "policy-v1", principal: "test", capability: "task.run", permissions: [], maxRisk: "high", allowedSideEffects: ["irreversible"] },
     ]);
     const orchestrator = makeOrchestrator({
       store,
@@ -148,7 +148,7 @@ describe("Orchestrator", () => {
       resolution: { outcome: "completed", result: { output: { done: true }, summary: "Verified" } },
     });
     const changedPolicy = new StaticPolicyEngine([
-      { id: "policy-v2", principal: "test", capability: "task.run", permissions: [], maxRisk: "high" },
+      { id: "policy-v2", principal: "test", capability: "task.run", permissions: [], maxRisk: "high", allowedSideEffects: ["irreversible"] },
     ]);
     await expect(makeOrchestrator({
       store, planner: { async createPlan() { return gatedPlan; } }, policyEngine: changedPolicy,
