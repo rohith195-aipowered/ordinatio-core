@@ -9,6 +9,8 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 - Structured objective and success-criteria contract
 - Provider-independent planner and evaluator interfaces
 - Execution-plan validation and dependency-cycle detection
+- Versioned capability registry with input/output contracts, side-effect and idempotency metadata
+- Registry-backed capability input/output validation and optional plan-pinned capability versions
 - Capability registry and execution context
 - Deny-by-default policy engine with principal/capability grants and deny precedence
 - Capability-declared permission requirements and trusted risk classification
@@ -57,6 +59,20 @@ pnpm dev
 ## PostgreSQL setup
 
 Apply migrations `001_execution_store.sql` through `007_reconciliation_receipts.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
+
+## Capability registry and contracts
+
+Applications can provide a `CapabilityRegistry` instead of a loose capability list. Each registration binds an implementation to an immutable semantic version and trusted metadata:
+
+- Input and output schemas (a deliberately supported JSON Schema subset: object, array, string, number, integer, boolean, null, enum, required properties, additional-property policy, and basic bounds).
+- Trusted risk level and required permissions.
+- Side-effect classification: `read_only`, `reversible`, or `irreversible`.
+- Idempotency support: `native`, `adapter_managed`, or `unsupported`.
+- An advertised timeout budget and optional compensating capability identity.
+
+When a registry is configured, the orchestrator validates every planned capability input before policy authorization and validates provider output before persisting a successful receipt. A plan may pin `capabilityVersion`; if multiple versions are registered for one capability, a plan must pin the exact version. The registry freezes contract metadata after registration and rejects duplicate versions or unsupported schema keywords.
+
+The timeout budget and compensation identity are descriptive contract metadata in this first slice; automatic timeout enforcement and compensation execution are not implemented yet. The legacy capability-list constructor remains supported for backwards compatibility, but it does not provide registry contract validation. New integrations should use the registry path.
 
 ## Policy and execution governance
 
