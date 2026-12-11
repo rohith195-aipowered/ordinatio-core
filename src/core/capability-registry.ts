@@ -151,7 +151,7 @@ export class CapabilityRegistry {
 
   register(registration: CapabilityRegistration): void {
     if (!registration.id.trim() || !registration.description.trim()) throw new Error("Capability id and description are required.");
-    if (!/^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$/.test(registration.version)) {
+    if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/.test(registration.version)) {
       throw new Error(`Capability ${registration.id} must use a semantic version.`);
     }
     if (!["read_only", "reversible", "irreversible"].includes(registration.sideEffect)) throw new Error(`Capability ${registration.id} has an invalid side-effect classification.`);
