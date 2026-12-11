@@ -1,6 +1,6 @@
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 
-export type CapabilityReceiptStatus = "started" | "completed" | "uncertain" | "failed";
+export type CapabilityReceiptStatus = "started" | "completed" | "uncertain" | "failed" | "reconciled";
 export interface CapabilityReceipt {
   key: string;
   runId: string;
