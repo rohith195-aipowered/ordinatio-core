@@ -17,7 +17,7 @@ function makeOrchestrator(store: MemoryExecutionStore, execute: () => Promise<{ 
     evaluator: { async evaluate() { return { passed: true, satisfiedCriteria: ["Done"], unmetCriteria: [], explanation: "Done" }; } },
     capabilities: [{ id: "provider.call", description: "Provider call", async execute() { return execute(); } }],
     approvalGate: { async requestApproval() { return true; } },
-    policyEngine: new StaticPolicyEngine([{ id: "receipt-test-grant", principal: "test", capability: "provider.call", permissions: [], maxRisk: "high" }]),
+    policyEngine: new StaticPolicyEngine([{ id: "receipt-test-grant", principal: "test", capability: "provider.call", permissions: [], maxRisk: "high", allowedSideEffects: ["irreversible"] }]),
     store, createId: (() => { let index = 0; return () => index++ === 0 ? "run-1" : `event-${index}`; })(),
   });
 }
