@@ -127,6 +127,37 @@ describe("Orchestrator", () => {
     expect(result.status).toBe("rejected");
   });
 
+  it("persists a failed lifecycle when policy evaluation throws", async () => {
+    const store = new MemoryExecutionStore();
+    const result = await makeOrchestrator({
+      store,
+      policyEngine: { async evaluate() { throw new Error("policy backend unavailable"); } },
+    }).run(objective);
+
+    expect(result.status).toBe("failed");
+    expect(result.steps[0]?.status).toBe("failed");
+    expect((await store.getRun("run-1"))?.status).toBe("failed");
+    expect((await store.listEvents("run-1")).at(-1)?.type).toBe("run.failed");
+  });
+
+  it("persists a failed lifecycle when the approval gate throws", async () => {
+    const store = new MemoryExecutionStore();
+    const result = await makeOrchestrator({
+      store,
+      capabilities: [{
+        id: "task.run", description: "Runs task", risk: "high",
+        async execute() { return { output: {}, summary: "Done" }; },
+      }],
+      approvalGate: { async requestApproval() { throw new Error("approval service unavailable"); } },
+    }).run(objective);
+
+    expect(result.status).toBe("failed");
+    expect(result.steps[0]?.status).toBe("failed");
+    expect((await store.getRun("run-1"))?.status).toBe("failed");
+    expect((await store.listEvents("run-1")).map((event) => event.type)).toContain("run.awaiting_approval");
+    expect((await store.listEvents("run-1")).at(-1)?.type).toBe("run.failed");
+  });
+
   it("rejects dependency cycles before execution", () => {
     const cyclic: ExecutionPlan = {
       ...basePlan,
