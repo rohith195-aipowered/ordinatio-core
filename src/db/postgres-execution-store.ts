@@ -38,7 +38,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     };
   }
 
-  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, lease?: WorkerLease): Promise<ExecutionEvent> {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
@@ -52,6 +52,13 @@ export class PostgresExecutionStore implements ExecutionStore {
       );
       const locked = await client.query<{ id: string }>("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
       if (!locked.rows[0]) throw new Error("Run does not exist in the current tenant context.");
+      if (lease) {
+        const fenced = await client.query<{ active: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM ordinatio_worker_leases WHERE run_id = $1 AND worker_id = $2 AND lease_token = $3 AND expires_at > NOW()) AS active",
+          [run.id, lease.workerId, lease.token],
+        );
+        if (!fenced.rows[0]?.active) throw new Error("Worker lease lost; stale worker write rejected.");
+      }
       const sequenceResult = await client.query<{ last_sequence: string }>(
         "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
       );
@@ -228,9 +235,16 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally { client.release(); }
   }
 
-  async completeCapability(key: string, attempt: number, result: CapabilityResult): Promise<CapabilityReceipt> {
+  async completeCapability(key: string, attempt: number, result: CapabilityResult, lease?: WorkerLease): Promise<CapabilityReceipt> {
     const client = await this.connect();
     try {
+      if (lease) {
+        const fenced = await client.query<{ active: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM ordinatio_worker_leases WHERE run_id = (SELECT run_id FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2) AND worker_id = $3 AND lease_token = $4 AND expires_at > NOW()) AS active",
+          [key, attempt, lease.workerId, lease.token],
+        );
+        if (!fenced.rows[0]?.active) throw new Error("Worker lease lost; stale capability completion rejected.");
+      }
       const updated = await client.query<{
         logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
         status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
