@@ -49,6 +49,17 @@ describe("ExecutionStore and recovery", () => {
     expect((await store.listEvents(run.id)).at(-1)?.type).toBe("run.interrupted");
   });
 
+  it("atomically allocates unique event sequences for concurrent appends", async () => {
+    const store = new MemoryExecutionStore();
+    await store.appendRunEvent(run, { id: "append-1", runId: run.id, type: "run.started", occurredAt: run.updatedAt });
+    const results = await Promise.all([
+      store.appendRunEvent(run, { id: "append-2a", runId: run.id, type: "step.started", occurredAt: run.updatedAt }),
+      store.appendRunEvent(run, { id: "append-2b", runId: run.id, type: "step.started", occurredAt: run.updatedAt }),
+    ]);
+    expect(results.map((event) => event.sequence).sort()).toEqual([2, 3]);
+    expect((await store.listEvents(run.id)).map((event) => event.sequence)).toEqual([1, 2, 3]);
+  });
+
   it("rejects event sequence gaps", async () => {
     const store = new MemoryExecutionStore();
     await expect(store.saveRun(run, {
