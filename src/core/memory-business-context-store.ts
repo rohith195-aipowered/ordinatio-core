@@ -92,6 +92,19 @@ export class MemoryBusinessContextStore implements BusinessContextStore {
 
   async saveSnapshot(snapshot: ContextSnapshot): Promise<ContextSnapshot> {
     validateContextSnapshot(snapshot, this.tenantId);
+    for (const fact of snapshot.facts) {
+      const versions = this.facts.get(fact.id) ?? [];
+      const index = versions.findIndex((item) => item.version === fact.version);
+      if (index < 0) throw new Error("Context snapshot references a fact version that does not exist.");
+      const stored = {
+        ...versions[index]!,
+        status: index === versions.length - 1 ? versions[index]!.status : "superseded",
+        current: index === versions.length - 1,
+      };
+      if (JSON.stringify(stored) !== JSON.stringify(fact)) {
+        throw new Error("Context snapshot fact content does not match its persisted version.");
+      }
+    }
     if (this.snapshots.has(snapshot.id)) throw new Error("Context snapshot ID already exists.");
     this.snapshots.set(snapshot.id, clone(snapshot));
     return clone(snapshot);
