@@ -155,6 +155,60 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally { client.release(); }
   }
 
+  async reconcileCompensationReceipt(event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+    if (!event.runId || receiptUpdate.runId !== event.runId || !event.stepId ||
+        !receiptUpdate.stepId.endsWith("::compensation") ||
+        (receiptUpdate.outcome === "retry" ? event.type !== "saga.compensation.retry_authorized" : event.type !== "saga.compensation.reconciled") ||
+        event.stepId !== receiptUpdate.stepId.replace(/::compensation$/, "") ||
+        receiptUpdate.key !== `${event.runId}:${event.stepId}:compensation`) {
+      throw new Error("Compensation reconciliation identities and event type are invalid.");
+    }
+    const client = await this.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query<{ updated_at: Date | string; status: RunRecord["status"] }>(
+        "SELECT updated_at, status FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [event.runId],
+      );
+      const run = locked.rows[0];
+      if (!run || !["failed", "interrupted"].includes(run.status) ||
+          new Date(run.updated_at).toISOString() !== receiptUpdate.expectedRunUpdatedAt) {
+        throw new Error("Run changed or is not eligible for compensation reconciliation.");
+      }
+      const receiptResult = await client.query<{
+        run_id: string; step_id: string; status: CapabilityReceipt["status"];
+      }>(
+        "SELECT run_id, step_id, status FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE",
+        [receiptUpdate.key, receiptUpdate.attempt],
+      );
+      const receipt = receiptResult.rows[0];
+      if (!receipt || receipt.run_id !== event.runId || receipt.step_id !== receiptUpdate.stepId ||
+          !["started", "uncertain"].includes(receipt.status)) {
+        throw new Error("A matching started or uncertain compensation receipt is required.");
+      }
+      const status = receiptUpdate.outcome === "completed" ? "completed"
+        : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
+      await client.query(
+        "UPDATE ordinatio_capability_receipts SET status = $3, result = $4::jsonb, error = $5, updated_at = NOW() WHERE logical_key = $1 AND attempt = $2",
+        [receiptUpdate.key, receiptUpdate.attempt, status,
+          receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null,
+          receiptUpdate.outcome === "completed" ? null : receiptUpdate.error],
+      );
+      const sequenceResult = await client.query<{ last_sequence: string }>(
+        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [event.runId],
+      );
+      const sequence = Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1;
+      await client.query(
+        `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
+         VALUES ($1, $7, $2, $3, $4, $5, $6, $8::jsonb)`,
+        [event.id, event.runId, sequence, event.type, event.occurredAt, event.stepId ?? null, this.tenantId, JSON.stringify(event.payload ?? {})],
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
