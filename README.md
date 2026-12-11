@@ -156,6 +156,10 @@ When a registry is configured, the orchestrator validates every planned capabili
 
 The registry's `timeoutMs` is enforced around capability execution by the orchestrator. On expiry, the runtime aborts the provider signal, marks the in-flight step interrupted, and leaves its durable receipt uncertain; the runtime does not assume that cancellation undid an external side effect. Providers should honor `ExecutionContext.signal` promptly. Compensation identity remains descriptive metadata until the compensation/saga milestone. The legacy capability-list constructor remains supported for backwards compatibility, but it does not provide registry contract validation or registry timeout enforcement. New integrations should use the registry path.
 
+### Capability failure classification
+
+Adapters may throw `CapabilityExecutionError` with a trusted category: `transient`, `permanent`, `rate_limited`, or `configuration`. Rate-limited errors must include a non-negative `retryAfterMs`. Unclassified exceptions are recorded as `unknown`. The runtime journals the category and advisory retryability (plus retry delay when supplied) on failure events. This metadata guides operator remediation; it does not authorize automatic retries. If a provider call was already in flight, its effect remains `unknown`, the receipt remains uncertain, and operator reconciliation is required before another attempt. A provider category is an adapter assertion, not independent proof that an external operation did or did not occur.
+
 ## Policy and execution governance
 
 Every planned capability is evaluated against an explicit policy grant before execution. Grants bind a requesting principal to a capability, the permissions it may exercise, and the maximum risk it may execute. Explicit deny rules take precedence; missing grants, missing permissions, and risk above the grant maximum are denied. The runtime defaults to deny-all when no policy engine is configured.
