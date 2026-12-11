@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { recoverInterruptedRuns } from "../src/core/recovery.js";
 import { reconcileInterruptedStep } from "../src/core/control-plane.js";
+import { hashCapabilityPayload } from "../src/core/idempotency.js";
 import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
 
 const run: RunRecord = {
@@ -48,6 +49,60 @@ describe("ExecutionStore and recovery", () => {
     expect(recovered[0]?.steps[0]?.status).toBe("interrupted");
     expect(recovered[0]?.steps[0]?.error).toMatch(/reconcile/i);
     expect((await store.listEvents(run.id)).at(-1)?.type).toBe("run.interrupted");
+  });
+
+  it("recovers a completed capability receipt after a crash before step success is journaled", async () => {
+    const store = new MemoryExecutionStore();
+    const inFlightRun = structuredClone(run);
+    await store.saveRun(inFlightRun, {
+      id: "event-started", runId: inFlightRun.id, sequence: 1, type: "step.started",
+      occurredAt: inFlightRun.updatedAt, stepId: "send",
+    });
+
+    const key = `${inFlightRun.id}:send`;
+    const result = { output: { providerId: "provider-123" }, summary: "Message accepted" };
+    await store.beginCapability(key, inFlightRun.id, "send", hashCapabilityPayload(inFlightRun.plan.steps[0]!.input), 1);
+    await store.completeCapability(key, 1, result);
+
+    const recovered = await recoverInterruptedRuns(store, {
+      now: () => new Date("2026-01-01T00:00:05.000Z"),
+      createId: () => "event-recovered",
+    });
+
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]?.status).toBe("interrupted");
+    expect(recovered[0]?.steps[0]).toMatchObject({ status: "succeeded", attempt: 1, result });
+    expect(recovered[0]?.steps[0]?.error).toBeUndefined();
+    expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
+    expect((await store.getRun(run.id))?.steps[0]).toMatchObject({ status: "succeeded", result });
+    expect((await store.listEvents(run.id)).at(-1)).toMatchObject({
+      type: "run.recovered",
+      payload: { recoveredCompletedStepIds: ["send"], interruptedStepIds: [], automaticRetry: false },
+    });
+  });
+
+  it("does not trust a completed receipt with a mismatched payload hash", async () => {
+    const store = new MemoryExecutionStore();
+    const inFlightRun = structuredClone(run);
+    await store.saveRun(inFlightRun, {
+      id: "event-started-mismatch", runId: inFlightRun.id, sequence: 1, type: "step.started",
+      occurredAt: inFlightRun.updatedAt, stepId: "send",
+    });
+    const key = `${inFlightRun.id}:send`;
+    await store.beginCapability(key, inFlightRun.id, "send", "wrong-payload-hash", 1);
+    await store.completeCapability(key, 1, { output: { providerId: "unknown" }, summary: "Unknown" });
+
+    const recovered = await recoverInterruptedRuns(store, {
+      now: () => new Date("2026-01-01T00:00:05.000Z"),
+      createId: () => "event-recovered-mismatch",
+    });
+
+    expect(recovered[0]?.steps[0]?.status).toBe("interrupted");
+    expect(recovered[0]?.steps[0]?.error).toMatch(/integrity checks/i);
+    expect((await store.listEvents(run.id)).at(-1)).toMatchObject({
+      type: "run.recovered",
+      payload: { recoveredCompletedStepIds: [], interruptedStepIds: ["send"] },
+    });
   });
 
   it("atomically allocates unique event sequences for concurrent appends", async () => {
