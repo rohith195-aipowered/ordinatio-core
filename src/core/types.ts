@@ -38,6 +38,8 @@ export interface ExecutionContext {
   completedSteps: ReadonlyMap<string, CapabilityResult>;
   /** Stable across retries of the same logical step; pass through to external providers. */
   idempotencyKey: string;
+  /** Aborted when the worker loses its execution lease; providers should stop promptly. */
+  signal?: AbortSignal;
 }
 export interface StepRecord {
   step: PlannedStep;
