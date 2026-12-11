@@ -1,0 +1,112 @@
+import { describe, expect, it, vi } from "vitest";
+import { CapabilityRegistry, type CapabilityRegistration } from "../src/core/capability-registry.js";
+import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { StaticPolicyEngine } from "../src/core/policy.js";
+import { compensateRun } from "../src/core/saga.js";
+import type { ExecutionEvent, Objective, RunRecord } from "../src/core/types.js";
+
+const objective: Objective = {
+  tenantId: "tenant-saga", id: "objective-saga", description: "Create and publish an order",
+  successCriteria: ["Order published"], requestedBy: "order-agent",
+};
+const openObject = { type: "object" as const, additionalProperties: true };
+function registration(overrides: Partial<CapabilityRegistration>): CapabilityRegistration {
+  return {
+    id: "order.create", version: "1.0.0", description: "Create order",
+    inputSchema: openObject, outputSchema: openObject, sideEffect: "reversible",
+    idempotencySupport: "native", timeoutMs: 1_000, risk: "medium",
+    compensationCapability: "order.cancel",
+    async execute() { return { output: {}, summary: "ok" }; },
+    ...overrides,
+  };
+}
+function failedRun(): RunRecord {
+  const first = { id: "create-a", description: "Create A", capability: "order.create", capabilityVersion: "1.0.0",
+    input: { orderId: "A" }, dependsOn: [], risk: "medium" as const, requiresApproval: false };
+  const second = { id: "create-b", description: "Create B", capability: "order.create", capabilityVersion: "1.0.0",
+    input: { orderId: "B" }, dependsOn: ["create-a"], risk: "medium" as const, requiresApproval: false };
+  return {
+    schemaVersion: 1, id: "run-saga", objective,
+    plan: { objectiveId: objective.id, rationale: "Saga test", steps: [first, second] },
+    status: "failed",
+    steps: [
+      { step: first, status: "succeeded", result: { output: { id: "A" }, summary: "created A" } },
+      { step: second, status: "succeeded", result: { output: { id: "B" }, summary: "created B" } },
+    ],
+    createdAt: new Date(0).toISOString(), updatedAt: new Date(1).toISOString(),
+  };
+}
+async function seed(store: MemoryExecutionStore, run: RunRecord) {
+  const event: ExecutionEvent = { id: "created", runId: run.id, sequence: 1, type: "run.created", occurredAt: run.createdAt };
+  await store.saveRun(run, event);
+}
+function policy() {
+  return new StaticPolicyEngine([{
+    id: "order-compensation", principal: "order-agent", capability: "order.cancel",
+    permissions: [], maxRisk: "medium", allowedSideEffects: ["reversible"], requiresApproval: true,
+  }]);
+}
+
+describe("Saga compensation", () => {
+  it("compensates successful steps in reverse order with approval and durable receipts", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const order: string[] = [];
+    const cancel = vi.fn(async (input: Record<string, unknown>) => {
+      order.push(String(input.originalStepId));
+      return { output: { cancelled: true }, summary: "Cancelled" };
+    });
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({
+        id: "order.cancel", compensationCapability: undefined,
+        sideEffect: "reversible", risk: "medium", requiredPermissions: [],
+        inputSchema: openObject, outputSchema: openObject, execute: cancel,
+      }),
+    ]);
+    const requestApproval = vi.fn(async () => ({ approved: true, approverId: "operator-1" }));
+    const result = await compensateRun(run, { registry, policyEngine: policy(), approvalGate: { requestApproval }, store });
+    expect(result.status).toBe("compensated");
+    expect(order).toEqual(["create-b", "create-a"]);
+    expect(requestApproval).toHaveBeenCalledOnce();
+    expect(await store.getCapabilityReceipt("run-saga:create-b:compensation", 1)).toMatchObject({ status: "completed" });
+    expect((await store.listEvents(run.id)).map((item) => item.type)).toContain("saga.compensation.succeeded");
+    const replay = await compensateRun(run, { registry, policyEngine: policy(), approvalGate: { requestApproval }, store });
+    expect(replay.status).toBe("compensated");
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails preflight before any side effect when a successful step lacks compensation", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const execute = vi.fn(async () => ({ output: {}, summary: "should not run" }));
+    const registry = new CapabilityRegistry([
+      registration({ compensationCapability: undefined }),
+      registration({ id: "order.cancel", compensationCapability: undefined, execute, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    const result = await compensateRun(run, { registry, policyEngine: policy(), approvalGate: { async requestApproval() { return true; } }, store });
+    expect(result.status).toBe("failed");
+    expect(result.compensatedStepIds).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("does not automatically repeat an uncertain compensation", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async () => { throw new Error("provider connection dropped"); });
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", compensationCapability: undefined, execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    const dependencies = { registry, policyEngine: policy(), approvalGate: { async requestApproval() { return true; } }, store };
+    const first = await compensateRun(run, dependencies);
+    const second = await compensateRun(run, dependencies);
+    expect(first.status).toBe("interrupted");
+    expect(second.status).toBe("interrupted");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(await store.getCapabilityReceipt("run-saga:create-b:compensation", 1)).toMatchObject({ status: "uncertain" });
+  });
+});
