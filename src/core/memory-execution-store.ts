@@ -56,6 +56,38 @@ export class MemoryExecutionStore implements ExecutionStore {
     this.receipts.set(receiptId, updatedReceipt);
   }
 
+  async reconcileCompensationReceipt(event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+    if (!event.runId || receiptUpdate.runId !== event.runId || !event.stepId ||
+        !receiptUpdate.stepId.endsWith("::compensation") ||
+        (receiptUpdate.outcome === "retry" ? event.type !== "saga.compensation.retry_authorized" : event.type !== "saga.compensation.reconciled")) {
+      throw new Error("Compensation reconciliation identities and event type are invalid.");
+    }
+    const currentRun = this.runs.get(event.runId);
+    if (!currentRun || !["failed", "interrupted"].includes(currentRun.status)) throw new Error("Only a failed or interrupted run can reconcile compensation.");
+    if (currentRun.updatedAt !== receiptUpdate.expectedRunUpdatedAt) throw new Error("Run changed since compensation reconciliation was prepared; reload and retry.");
+    if (event.stepId !== receiptUpdate.stepId.replace(/::compensation$/, "")) throw new Error("Compensation event must identify its original forward step.");
+    const receiptId = `${receiptUpdate.key}:${receiptUpdate.attempt}`;
+    const currentReceipt = this.receipts.get(receiptId);
+    if (!currentReceipt || currentReceipt.runId !== event.runId || currentReceipt.stepId !== receiptUpdate.stepId ||
+        !["started", "uncertain"].includes(currentReceipt.status) ||
+        receiptUpdate.key !== `${event.runId}:${event.stepId}:compensation`) {
+      throw new Error("A matching started or uncertain compensation receipt is required.");
+    }
+    const sequence = (this.events.get(event.runId) ?? []).length + 1;
+    const appended: ExecutionEvent = { ...structuredClone(event), sequence };
+    const base = { ...currentReceipt };
+    delete base.error;
+    delete base.result;
+    const timestamp = new Date().toISOString();
+    const updated: CapabilityReceipt = receiptUpdate.outcome === "completed"
+      ? { ...base, status: "completed", result: structuredClone(receiptUpdate.result), updatedAt: timestamp }
+      : receiptUpdate.outcome === "failed"
+        ? { ...base, status: "failed", error: receiptUpdate.error, updatedAt: timestamp }
+        : { ...base, status: "reconciled", error: receiptUpdate.error, updatedAt: timestamp };
+    this.events.set(event.runId, [...(this.events.get(event.runId) ?? []), structuredClone(appended)]);
+    this.receipts.set(receiptId, updated);
+  }
+
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
