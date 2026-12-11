@@ -3,7 +3,7 @@ import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { cloneAndFreezeJson, validateObjective, validatePlan } from "./plan-validator.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js";
-import type { PolicyEngine } from "./policy.js";
+import type { PolicyEngine, PolicyRequest } from "./policy.js";
 import { CapabilityRegistry } from "./capability-registry.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
@@ -13,14 +13,14 @@ import type {
 
 function approvalBinding(
   run: RunRecord,
-  decisions: Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>,
+  decisions: Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean; policyContext: PolicyRequest }>,
 ): { planHash: string; stepIds: string[]; bindingHash: string } {
   const approvedSteps = run.plan.steps
     .filter((step) => decisions.get(step.id)?.requiresApproval)
     .map((step) => {
       const decision = decisions.get(step.id)!;
       return { stepId: step.id, capability: decision.capability, effectiveRisk: decision.risk,
-        requiredPermissions: [...decision.requiredPermissions].sort(), policyId: decision.policyId };
+        requiredPermissions: [...decision.requiredPermissions].sort(), policyId: decision.policyId, policyContext: decision.policyContext };
     }).sort((a, b) => a.stepId.localeCompare(b.stepId));
   const planHash = hashCapabilityPayload(run.plan as unknown as Record<string, unknown>);
   const bindingHash = hashCapabilityPayload({ tenantId: run.objective.tenantId, principal: run.objective.requestedBy,
@@ -95,7 +95,7 @@ export class Orchestrator {
 
     try {
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
-    const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>();
+    const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean; policyContext: PolicyRequest }>();
     for (const step of plan.steps) {
       const capability = this.resolveCapability(step.capability, step.capabilityVersion);
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
@@ -110,7 +110,7 @@ export class Orchestrator {
         await this.record(run, "run.rejected", { policyDenied: true, stepId: step.id, policyId: decision.policyId });
         return run;
       }
-      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval });
+      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval, policyContext });
     }
     const gatedSteps = plan.steps.filter((step) => policyDecisions.get(step.id)?.requiresApproval);
     if (gatedSteps.length > 0) {
@@ -268,7 +268,7 @@ export class Orchestrator {
 
     const events = await store.listEvents(runId);
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
-    const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>();
+    const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean; policyContext: PolicyRequest }>();
     for (const step of run.plan.steps) {
       const capability = this.resolveCapability(step.capability, step.capabilityVersion);
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
@@ -279,7 +279,7 @@ export class Orchestrator {
         policyContext, resumed: true,
       }, step.id, lease);
       if (decision.effect === "deny") throw new Error(`Policy denied resumed capability ${step.capability}: ${decision.reason}`);
-      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval });
+      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval, policyContext });
     }
     const gated = [...policyDecisions.values()].some((decision) => decision.requiresApproval);
     const priorApprovalRequired = events.some((event) => event.type === "run.awaiting_approval");
