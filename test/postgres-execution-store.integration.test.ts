@@ -28,12 +28,14 @@ integration("PostgresExecutionStore integration", () => {
     const migration4 = await readFile("src/db/migrations/004_capability_receipts.sql", "utf8");
     const migration5 = await readFile("src/db/migrations/005_tenant_row_level_security.sql", "utf8");
     const migration6 = await readFile("src/db/migrations/006_run_snapshot_versioning.sql", "utf8");
+    const migration7 = await readFile("src/db/migrations/007_reconciliation_receipts.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
     await pool.query(migration4);
     await pool.query(migration5);
     await pool.query(migration6);
+    await pool.query(migration7);
     const role = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
     if (role.rows.length === 0) await pool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
@@ -129,6 +131,39 @@ integration("PostgresExecutionStore integration", () => {
     expect(await store.getCapabilityReceipt(key)).toMatchObject({ status: "completed", result });
   });
 
+  it("atomically reconciles the run snapshot, event journal, and capability receipt", async () => {
+    const isolatedRunId = "reconcile-" + crypto.randomUUID();
+    const step = {
+      id: "send", description: "Send external action", capability: "provider.send",
+      input: { destination: "customer" }, dependsOn: [], risk: "low" as const, requiresApproval: false,
+    };
+    const interrupted: RunRecord = {
+      ...run, id: isolatedRunId,
+      objective: { ...run.objective, id: "obj-" + isolatedRunId },
+      plan: { objectiveId: "obj-" + isolatedRunId, rationale: "Reconciliation integration", steps: [step] },
+      status: "interrupted", steps: [{ step, status: "interrupted", attempt: 1 }],
+    };
+    await store.appendRunEvent(interrupted, {
+      id: "created-" + isolatedRunId, runId: isolatedRunId, type: "run.created", occurredAt: interrupted.createdAt,
+    });
+    const key = isolatedRunId + ":send";
+    await store.beginCapability(key, isolatedRunId, "send", "payload-hash", 1);
+    await store.markCapabilityUncertain(key, 1, "provider timeout");
+    const result = { output: { providerId: "pg-123" }, summary: "Confirmed by operator" };
+    interrupted.steps[0] = { step, status: "succeeded", attempt: 1, result };
+    interrupted.updatedAt = new Date().toISOString();
+    await store.reconcileInterruptedStep(interrupted, {
+      id: "reconciled-" + isolatedRunId, runId: isolatedRunId, type: "step.reconciled",
+      occurredAt: interrupted.updatedAt, stepId: "send",
+      payload: { outcome: "completed", operatorId: "operator-1", reason: "Provider record verified" },
+    }, {
+      key, runId: isolatedRunId, stepId: "send", attempt: 1, outcome: "completed", result,
+    });
+    expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({ status: "succeeded", result });
+    expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
+    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({ type: "step.reconciled", sequence: 2 });
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
   it("persists approval decisions in the dedicated decision table", async () => {
     const current = await store.getRun(runId);
     if (!current) throw new Error("Expected seeded run.");
