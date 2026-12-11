@@ -209,11 +209,11 @@ export class Orchestrator {
    * Resume a reconciled interrupted run without replanning or repeating successful steps.
    * Any remaining interrupted/failed/skipped step blocks resumption.
    */
-  async resume(runId: string, lease?: WorkerLease): Promise<RunRecord> {
+  async resume(runId: string, lease?: WorkerLease, signal?: AbortSignal): Promise<RunRecord> {
     const store = this.dependencies.store;
     if (!store) throw new Error("Resuming requires a persistent execution store.");
     if (lease && (lease.runId !== runId || !(await store.isLeaseActive(lease)))) throw new Error("A valid active worker lease is required to resume this run.");
-    const assertLease = async () => { if (lease && !(await store.isLeaseActive(lease))) throw new Error("Worker lease was lost; execution is fenced off."); };
+    const assertLease = async () => { if (signal?.aborted) throw signal.reason ?? new Error("Worker lease was lost; execution is fenced off."); if (lease && !(await store.isLeaseActive(lease))) throw new Error("Worker lease was lost; execution is fenced off."); };
     const run = await store.getRun(runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     validateObjective(run.objective);
@@ -326,16 +326,16 @@ export class Orchestrator {
         }
         const context: ExecutionContext = {
           objective: run.objective, plan: run.plan, completedSteps: completed,
-          idempotencyKey: key,
+          idempotencyKey: key, ...(signal ? { signal } : {}),
         };
         await assertLease();
         const result = await capability.execute(record.step.input, context);
         await assertLease();
-        await store.completeCapability(key, attempt, result);
+        await store.completeCapability(key, attempt, result, lease);
         record.result = result;
         record.status = "succeeded";
         completed.set(record.step.id, result);
-        await this.record(run, "step.succeeded", { summary: result.summary, resumed: true, attempt }, record.step.id);
+        await this.record(run, "step.succeeded", { summary: result.summary, resumed: true, attempt }, record.step.id, lease);
         remaining = remaining.filter((item) => item !== record);
       }
 
@@ -376,6 +376,7 @@ export class Orchestrator {
     type: ExecutionEventType,
     payload?: Record<string, unknown>,
     stepId?: string,
+    lease?: WorkerLease,
   ): Promise<void> {
     run.updatedAt = this.now().toISOString();
     if (!this.dependencies.store) return;
@@ -385,7 +386,7 @@ export class Orchestrator {
       ...(stepId ? { stepId } : {}),
       ...(payload ? { payload } : {}),
     };
-    await this.dependencies.store.appendRunEvent(run, event);
+    await this.dependencies.store.appendRunEvent(run, event, lease);
   }
 
 }
