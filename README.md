@@ -158,7 +158,7 @@ During resumed execution, heartbeat failure aborts the execution signal exposed 
 
 A durable worker should recover interrupted forward executions and unfinished sagas once during process startup, before it begins claiming new work. The core intentionally exposes these as explicit lifecycle hooks because this repository does not own an application server or worker process.
 
-First recover forward execution snapshots. The hook acquires a per-run lease, rereads the snapshot after acquiring it, and atomically records the recovered state and event. Matching completed receipts restore successful step results; uncertain, started, missing, or mismatched receipts remain interrupted for operator reconciliation.
+First recover forward execution snapshots. The hook acquires a per-run lease, rereads the snapshot after acquiring it, and atomically records the recovered state and event. Matching completed receipts restore successful step results; uncertain, started, missing, or mismatched receipts remain interrupted for operator reconciliation. `claimNext()` repeats this lease-fenced scan on each polling cycle, so a worker can recover work whose previous owner’s lease expires after startup.
 
 ```ts
 const worker = new WorkerRuntime({
