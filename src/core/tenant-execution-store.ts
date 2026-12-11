@@ -17,6 +17,12 @@ export class TenantExecutionStore implements ExecutionStore {
     if (run.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run belongs to another tenant.");
   }
 
+  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+    this.assertRun(run);
+    const existing = await this.backing.getRun(run.id);
+    if (existing && existing.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run ID is owned by another tenant.");
+    return this.backing.appendRunEvent(run, event);
+  }
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     this.assertRun(run);
     const existing = await this.backing.getRun(run.id);
