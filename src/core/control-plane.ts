@@ -33,6 +33,7 @@ export async function reconcileInterruptedStep(
 
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? (() => crypto.randomUUID());
+  const expectedRunUpdatedAt = run.updatedAt;
   const timestamp = now().toISOString();
   const originalAttempt = step.attempt ?? 1;
   let type: ExecutionEvent["type"];
@@ -65,10 +66,10 @@ export async function reconcileInterruptedStep(
   const attempt = originalAttempt;
   const key = run.id + ":" + step.step.id;
   const receipt: CapabilityReceiptReconciliation = request.resolution.outcome === "completed"
-    ? { key, runId: run.id, stepId: step.step.id, attempt, outcome: "completed", result: request.resolution.result }
+    ? { key, runId: run.id, stepId: step.step.id, attempt, expectedRunUpdatedAt, outcome: "completed", result: request.resolution.result }
     : request.resolution.outcome === "failed"
-      ? { key, runId: run.id, stepId: step.step.id, attempt, outcome: "failed", error: "Operator confirmed failure: " + request.reason }
-      : { key, runId: run.id, stepId: step.step.id, attempt, outcome: "retry", error: "Operator authorized retry after confirming no external effect: " + request.reason };
+      ? { key, runId: run.id, stepId: step.step.id, attempt, expectedRunUpdatedAt, outcome: "failed", error: "Operator confirmed failure: " + request.reason }
+      : { key, runId: run.id, stepId: step.step.id, attempt, expectedRunUpdatedAt, outcome: "retry", error: "Operator authorized retry after confirming no external effect: " + request.reason };
   await store.reconcileInterruptedStep(run, event, receipt);
   return run;
 }
