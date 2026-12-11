@@ -51,13 +51,12 @@ export function canonicalJson(value: unknown): string {
       if (prototype !== Object.prototype && prototype !== null) fail("JSON objects must have a plain object prototype.");
       if (Object.getOwnPropertySymbols(item).length > 0) fail("JSON objects cannot contain symbol keys.");
       const descriptors = Object.getOwnPropertyDescriptors(item);
-      const keys = Object.keys(descriptors).sort();
+      const normalizedEntries = Object.keys(descriptors).map((key) => ({ key, normalizedKey: key.normalize("NFC"), descriptor: descriptors[key]! }));
+      normalizedEntries.sort((left, right) => left.normalizedKey < right.normalizedKey ? -1 : left.normalizedKey > right.normalizedKey ? 1 : 0);
       const output: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       const normalizedKeys = new Set<string>();
-      for (const key of keys) {
-        const descriptor = descriptors[key]!;
+      for (const { normalizedKey, descriptor } of normalizedEntries) {
         if (!descriptor.enumerable || !("value" in descriptor)) fail("JSON objects cannot contain accessors or non-enumerable properties.");
-        const normalizedKey = key.normalize("NFC");
         if (normalizedKeys.has(normalizedKey)) fail("JSON object keys collide after Unicode NFC normalization.");
         normalizedKeys.add(normalizedKey);
         output[normalizedKey] = visit(descriptor.value, depth + 1);
