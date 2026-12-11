@@ -40,7 +40,9 @@ export function canonicalJson(value: unknown): string {
           if (!Object.prototype.hasOwnProperty.call(item, index)) fail("Sparse arrays are not valid JSON input.");
           output.push(visit(item[index], depth + 1));
         }
-        if (Object.keys(item).some((key) => !/^(0|[1-9]\\d*)$/.test(key) || Number(key) >= item.length)) {
+        if (Object.getOwnPropertySymbols(item).length > 0 ||
+            Reflect.ownKeys(item).some((key) => key !== "length" &&
+              (typeof key !== "string" || !/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= item.length))) {
           fail("Arrays cannot contain custom properties.");
         }
         return output;
@@ -94,7 +96,9 @@ export function validateObjective(value: unknown): asserts value is Objective {
     fail("Objective constraints must be an array of non-empty strings.");
   }
   if (value.context !== undefined && !isRecord(value.context)) fail("Objective context must be a JSON object.");
-  if (value.context !== undefined) canonicalJson(value.context);
+  if (value.context !== undefined && Buffer.byteLength(canonicalJson(value.context), "utf8") > MAX_PLAN_INPUT_BYTES) {
+    fail(`Objective context exceeds the maximum serialized size of ${MAX_PLAN_INPUT_BYTES} bytes.`);
+  }
 }
 
 export function validatePlan(value: unknown, expectedObjectiveId?: string): asserts value is ExecutionPlan {
