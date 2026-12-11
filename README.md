@@ -56,7 +56,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql` through `006_run_snapshot_versioning.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
+Apply migrations `001_execution_store.sql` through `007_reconciliation_receipts.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
 ## Policy and execution governance
 
@@ -81,6 +81,12 @@ Planner output is treated as untrusted input. Before a run is created, the runti
 Capability inputs and objective context must be strict JSON. The canonicalizer rejects undefined values, non-finite numbers, BigInt, functions, symbols, circular references, sparse arrays, custom object prototypes, accessors, non-enumerable properties, and Unicode-normalized key collisions. Strings and keys are normalized to Unicode NFC, object keys are sorted, and negative zero is normalized before hashing. Capability payload hashes use this same canonical representation.
 
 The runtime clones and deeply freezes the validated objective and plan before passing them to the planner, capabilities, evaluator, or approval flow, preventing downstream code from mutating caller-owned input or changing the validated execution definition. Resumed runs validate their persisted objective and plan again before execution.
+
+## Operator reconciliation integrity
+
+When an operator resolves an interrupted capability, the runtime commits four related facts as one store operation: the updated run snapshot, the next ordered event-journal entry, the capability receipt transition, and the operator's audit context in the event payload. A confirmed completion changes the receipt to `completed` and stores the supplied result; a confirmed failure changes it to `failed`; an explicitly authorized retry closes the old attempt as `reconciled` and increments the step attempt so a new receipt can be created without overwriting history. The old attempt is never silently reused.
+
+The PostgreSQL adapter performs this work in one transaction while holding the run row and receipt row locks. It verifies that the persisted step is still interrupted at the expected attempt and that the receipt belongs to the same run and step. Concurrent or stale reconciliations are rejected. The in-memory adapter applies the same state and identity checks for tests and development. Migration `007_reconciliation_receipts.sql` adds the distinct `reconciled` receipt state.
 
 ## Snapshot compatibility
 
