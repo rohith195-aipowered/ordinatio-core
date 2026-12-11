@@ -16,6 +16,7 @@ An objective-to-execution orchestration runtime. Applications express outcomes; 
 - Human approval gate for policy-sensitive actions
 - Dependency-aware deterministic execution
 - Execution-store abstraction with in-memory and PostgreSQL adapters
+- Explicitly versioned durable run snapshots with fail-closed upgrade handling
 - Atomic PostgreSQL run-snapshot + event writes
 - Append-only, per-run ordered event history
 - Crash recovery that marks in-flight capabilities interrupted instead of blindly retrying them
@@ -55,7 +56,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql` through `005_tenant_row_level_security.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
+Apply migrations `001_execution_store.sql` through `006_run_snapshot_versioning.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
 ## Policy and execution governance
 
@@ -72,6 +73,10 @@ Every objective must carry a non-empty `tenantId`. Resolve the principal and ten
 Treat the backing store as a privileged infrastructure dependency: do not expose it to application handlers, capability implementations, or tenant-facing code. Give each request the scoped facade for its authenticated tenant. Tenant identity must come from trusted authentication/session context, never from planner output or untrusted objective payloads.
 
 **Boundary:** PostgreSQL RLS now protects the durable execution tables, including runs, events, approval decisions, worker leases, and capability receipts. The adapter requires an explicit tenant context, and composite foreign keys prevent child records from being attached to a run in another tenant. The application must still resolve tenant identity from verified authentication claims and use a non-superuser, non-`BYPASSRLS` database role. The in-memory adapter and application facade remain useful defense-in-depth, not substitutes for database enforcement.
+
+## Snapshot compatibility
+
+Every durable `RunRecord` carries a `schemaVersion`. The current format is version `1`; the PostgreSQL adapter stores the version both in the JSON snapshot and in the `snapshot_version` column, with a database check that keeps them consistent. Migration `006_run_snapshot_versioning.sql` upgrades historical unversioned snapshots (v0) to v1. Store reads pass snapshots through the upgrade boundary before exposing them to the runtime. Unknown future versions and inconsistent metadata fail closed; they are never silently interpreted as the current shape. When the snapshot contract changes, add an explicit version-to-version upgrader and a migration before incrementing `CURRENT_RUN_SNAPSHOT_VERSION`.
 
 ## Recovery safety
 
