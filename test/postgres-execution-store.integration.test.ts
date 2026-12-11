@@ -2,12 +2,14 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
+import { Orchestrator } from "../src/core/orchestrator.js";
+import { WorkerRuntime } from "../src/core/worker-runtime.js";
 import { CapabilityRegistry } from "../src/core/capability-registry.js";
-import { StaticPolicyEngine } from "../src/core/policy.js";
+import { capabilityPolicyRequest, StaticPolicyEngine } from "../src/core/policy.js";
 import { recoverInterruptedSagas, recoverInterruptedRuns } from "../src/core/recovery.js";
 import { hashCapabilityPayload } from "../src/core/idempotency.js";
 import type { CapabilityReceiptReconciliation } from "../src/core/execution-store.js";
-import type { ExecutionEvent, RunRecord } from "../src/core/types.js";
+import type { Evaluator, ExecutionEvent, Planner, RunRecord } from "../src/core/types.js";
 
 const connectionString = process.env.TEST_DATABASE_URL;
 const integration = describe.skipIf(!connectionString);
