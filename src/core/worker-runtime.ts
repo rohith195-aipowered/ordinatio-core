@@ -18,11 +18,6 @@ export class WorkerRuntime {
   }
 
   /**
-   * Explicit startup hook for durable saga recovery. Call once before this worker
-   * begins claiming new work. Recovery itself acquires per-run leases and renews
-   * them while provider compensation is in progress.
-   */
-  /**
    * Recover interrupted forward executions once during process startup, before
    * this worker begins claiming resumable runs. Each run is protected by a lease.
    */
@@ -37,6 +32,11 @@ export class WorkerRuntime {
     });
   }
 
+  /**
+   * Explicit startup hook for durable saga recovery. Call once before this worker
+   * begins claiming new work. Recovery itself acquires per-run leases and renews
+   * them while provider compensation is in progress.
+   */
   async recoverSagasOnStartup(dependencies: {
     registry: CapabilityRegistry;
     policyEngine: PolicyEngine;
