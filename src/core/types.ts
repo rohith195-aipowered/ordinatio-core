@@ -48,6 +48,8 @@ export interface StepRecord {
   error?: string;
 }
 export interface RunRecord {
+  /** Persisted snapshot schema version; increment only with an explicit upgrader. */
+  schemaVersion: 1;
   id: string;
   objective: Objective;
   plan: ExecutionPlan;
