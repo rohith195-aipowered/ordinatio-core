@@ -9,6 +9,13 @@ export class MemoryExecutionStore implements ExecutionStore {
   private readonly leases = new Map<string, WorkerLease>();
   private readonly receipts = new Map<string, CapabilityReceipt>();
 
+  async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+    const current = this.events.get(run.id) ?? [];
+    const appended: ExecutionEvent = { ...structuredClone(event), sequence: current.length + 1 };
+    await this.saveRun(run, appended);
+    return structuredClone(appended);
+  }
+
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     const current = this.events.get(run.id) ?? [];
