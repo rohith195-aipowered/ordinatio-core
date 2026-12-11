@@ -40,7 +40,7 @@ describe("ExecutionStore and recovery", () => {
       id: "event-1", runId: run.id, sequence: 1, type: "step.started",
       occurredAt: run.updatedAt, stepId: "send",
     });
-    const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker", workerId: "recovery-worker",
+    const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
       createId: () => "event-2",
     });
