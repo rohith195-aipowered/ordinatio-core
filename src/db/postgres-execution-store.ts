@@ -54,10 +54,10 @@ export class PostgresExecutionStore implements ExecutionStore {
       if (!locked.rows[0]) throw new Error("Run does not exist in the current tenant context.");
       if (lease) {
         const fenced = await client.query<{ active: boolean }>(
-          "SELECT EXISTS (SELECT 1 FROM ordinatio_worker_leases WHERE run_id = $1 AND worker_id = $2 AND lease_token = $3 AND expires_at > NOW()) AS active",
+          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id = $1 AND worker_id = $2 AND lease_token = $3 AND expires_at > NOW() FOR UPDATE",
           [run.id, lease.workerId, lease.token],
         );
-        if (!fenced.rows[0]?.active) throw new Error("Worker lease lost; stale worker write rejected.");
+        if (!fenced.rows[0]) throw new Error("Worker lease lost; stale worker write rejected.");
       }
       const sequenceResult = await client.query<{ last_sequence: string }>(
         "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
@@ -238,34 +238,39 @@ export class PostgresExecutionStore implements ExecutionStore {
   async completeCapability(key: string, attempt: number, result: CapabilityResult, lease?: WorkerLease): Promise<CapabilityReceipt> {
     const client = await this.connect();
     try {
+      await client.query("BEGIN");
       if (lease) {
-        const fenced = await client.query<{ active: boolean }>(
-          "SELECT EXISTS (SELECT 1 FROM ordinatio_worker_leases WHERE run_id = (SELECT run_id FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2) AND worker_id = $3 AND lease_token = $4 AND expires_at > NOW()) AS active",
+        const fenced = await client.query<{ run_id: string }>(
+          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id = (SELECT run_id FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2) AND worker_id = $3 AND lease_token = $4 AND expires_at > NOW() FOR UPDATE",
           [key, attempt, lease.workerId, lease.token],
         );
-        if (!fenced.rows[0]?.active) throw new Error("Worker lease lost; stale capability completion rejected.");
+        if (!fenced.rows[0]) throw new Error("Worker lease lost; stale capability completion rejected.");
       }
       const updated = await client.query<{
         logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
         status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
         created_at: Date; updated_at: Date;
       }>(
-        `UPDATE ordinatio_capability_receipts
-         SET status = 'completed', result = $3::jsonb, error = NULL, updated_at = NOW()
-         WHERE logical_key = $1 AND attempt = $2 AND status = 'started'
-         RETURNING *`,
+        `UPDATE ordinatio_capability_receipts SET status = 'completed', result = $3::jsonb, error = NULL, updated_at = NOW()
+         WHERE logical_key = $1 AND attempt = $2 AND status = 'started' RETURNING *`,
         [key, attempt, JSON.stringify(result)],
       );
-      if (updated.rows[0]) return this.mapReceipt(updated.rows[0]);
-      const existing = await client.query<{
-        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
-        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
-        created_at: Date; updated_at: Date;
-      }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2", [key, attempt]);
-      const row = existing.rows[0];
-      if (!row) throw new Error("Capability receipt not found.");
-      if (row.status !== "completed") throw new Error(`Cannot complete a capability receipt in ${row.status} state.`);
+      let row = updated.rows[0];
+      if (!row) {
+        const existing = await client.query<{
+          logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+          status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
+          created_at: Date; updated_at: Date;
+        }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE", [key, attempt]);
+        row = existing.rows[0];
+        if (!row) throw new Error("Capability receipt not found.");
+        if (row.status !== "completed") throw new Error(`Cannot complete a capability receipt in ${row.status} state.`);
+      }
+      await client.query("COMMIT");
       return this.mapReceipt(row);
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
     } finally { client.release(); }
   }
 
