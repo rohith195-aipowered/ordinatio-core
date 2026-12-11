@@ -1,4 +1,4 @@
-import type { BeginCapabilityResult, CapabilityReceipt, ExecutionStore } from "../core/execution-store.js";
+import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconciliation, ExecutionStore } from "../core/execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.js";
 import type { WorkerLease } from "../core/execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "../core/snapshot.js";
