@@ -84,4 +84,5 @@ export interface Planner { createPlan(objective: Objective): Promise<ExecutionPl
 export interface Evaluator {
   evaluate(objective: Objective, plan: ExecutionPlan, results: ReadonlyMap<string, CapabilityResult>): Promise<Evaluation>;
 }
-export interface ApprovalGate { requestApproval(run: RunRecord, steps: PlannedStep[]): Promise<boolean>; }
+export type ApprovalGateResult = boolean | { approved: boolean; approverId: string };
+export interface ApprovalGate { requestApproval(run: RunRecord, steps: PlannedStep[]): Promise<ApprovalGateResult>; }
