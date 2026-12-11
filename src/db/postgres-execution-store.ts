@@ -46,9 +46,9 @@ export class PostgresExecutionStore implements ExecutionStore {
     try {
       await client.query("BEGIN");
       await client.query(
-        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, created_at, updated_at)
-         VALUES ($1, $7, $2, $3, $4::jsonb, $5, $6) ON CONFLICT (id) DO NOTHING`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId],
+        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
+         VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6) ON CONFLICT (id) DO NOTHING`,
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
       );
       const locked = await client.query<{ id: string }>("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
       if (!locked.rows[0]) throw new Error("Run does not exist in the current tenant context.");
@@ -57,8 +57,8 @@ export class PostgresExecutionStore implements ExecutionStore {
       );
       const appended: ExecutionEvent = { ...event, sequence: Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1 };
       await client.query(
-        `UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, updated_at = $5 WHERE id = $1`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt],
+        `UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5 WHERE id = $1`,
+        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
       );
       await client.query(
         `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
