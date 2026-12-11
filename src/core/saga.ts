@@ -22,7 +22,7 @@ interface CompensationWork {
   capability: ReturnType<CapabilityRegistry["resolve"]>;
   input: Record<string, unknown>;
   step: PlannedStep;
-  policyRequiresApproval: boolean;
+  policyRequiresApproval: boolean;\n  policyId: string;
 }
 
 /**
@@ -104,7 +104,7 @@ export async function compensateRun(
       ...(compensation.version ? { capabilityVersion: compensation.version } : {}),
       input, dependsOn: [], risk: compensation.risk ?? "high", requiresApproval: policy.requiresApproval,
     };
-    work.push({ original, capability: compensation, input, step, policyRequiresApproval: policy.requiresApproval });
+    work.push({ original, capability: compensation, input, step, policyRequiresApproval: policy.requiresApproval, policyId: policy.policyId });
   }
 
   if (work.some((item) => item.policyRequiresApproval)) {
