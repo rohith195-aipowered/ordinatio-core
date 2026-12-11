@@ -1,5 +1,5 @@
 import {
-  canonicalFactValue, factIsVisible, validateBusinessFactInput,
+  canonicalFactValue, factIsVisible, validateBusinessFactInput, validateContextSnapshot,
   type BusinessContextStore, type BusinessFact, type BusinessFactInput,
   type BusinessFactQuery, type ContextSnapshot,
 } from "./business-context.js";
@@ -91,7 +91,7 @@ export class MemoryBusinessContextStore implements BusinessContextStore {
   }
 
   async saveSnapshot(snapshot: ContextSnapshot): Promise<ContextSnapshot> {
-    if (snapshot.tenantId !== this.tenantId) throw new Error("Context snapshot tenant does not match this store.");
+    validateContextSnapshot(snapshot, this.tenantId);
     if (this.snapshots.has(snapshot.id)) throw new Error("Context snapshot ID already exists.");
     this.snapshots.set(snapshot.id, clone(snapshot));
     return clone(snapshot);
