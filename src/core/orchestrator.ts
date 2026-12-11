@@ -9,6 +9,24 @@ import type {
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
 } from "./types.js";
 
+
+function approvalBinding(
+  run: RunRecord,
+  decisions: Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>,
+): { planHash: string; stepIds: string[]; bindingHash: string } {
+  const approvedSteps = run.plan.steps
+    .filter((step) => decisions.get(step.id)?.requiresApproval)
+    .map((step) => {
+      const decision = decisions.get(step.id)!;
+      return { stepId: step.id, capability: decision.capability, effectiveRisk: decision.risk,
+        requiredPermissions: [...decision.requiredPermissions].sort(), policyId: decision.policyId };
+    }).sort((a, b) => a.stepId.localeCompare(b.stepId));
+  const planHash = hashCapabilityPayload(run.plan as unknown as Record<string, unknown>);
+  const bindingHash = hashCapabilityPayload({ tenantId: run.objective.tenantId, principal: run.objective.requestedBy,
+    planHash, approvedSteps } as unknown as Record<string, unknown>);
+  return { planHash, stepIds: approvedSteps.map((step) => step.stepId), bindingHash };
+}
+
 export interface OrchestratorDependencies {
   planner: Planner;
   evaluator: Evaluator;
@@ -50,7 +68,7 @@ export class Orchestrator {
 
     try {
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
-    const policyDecisions = new Map<string, { requiresApproval: boolean }>();
+    const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>();
     for (const step of plan.steps) {
       const capability = this.capabilities.get(step.capability);
       if (!capability) throw new MissingCapabilityError(step.capability);
@@ -63,19 +81,23 @@ export class Orchestrator {
         await this.record(run, "run.rejected", { policyDenied: true, stepId: step.id, policyId: decision.policyId });
         return run;
       }
-      policyDecisions.set(step.id, { requiresApproval: decision.requiresApproval });
+      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval });
     }
     const gatedSteps = plan.steps.filter((step) => policyDecisions.get(step.id)?.requiresApproval);
     if (gatedSteps.length > 0) {
       run.status = "awaiting_approval";
       await this.record(run, "run.awaiting_approval", { stepIds: gatedSteps.map((step) => step.id) });
-      const approved = await this.dependencies.approvalGate.requestApproval(run, gatedSteps);
+      const approval = await this.dependencies.approvalGate.requestApproval(run, gatedSteps);
+      const approved = typeof approval === "boolean" ? approval : approval.approved;
       if (!approved) {
         run.status = "rejected";
         await this.record(run, "run.rejected");
         return run;
       }
-      await this.record(run, "run.approved");
+      const binding = approvalBinding(run, policyDecisions);
+      const approverId = typeof approval === "boolean" ? "approval-gate" : approval.approverId.trim();
+      if (!approverId) throw new Error("An approving identity is required.");
+      await this.record(run, "run.approved", { ...binding, approverId, policyBound: true });
     }
 
     run.status = "running";
@@ -216,7 +238,7 @@ export class Orchestrator {
 
     const events = await store.listEvents(runId);
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
-    const policyDecisions = new Map<string, { requiresApproval: boolean }>();
+    const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean }>();
     for (const step of run.plan.steps) {
       const capability = this.capabilities.get(step.capability);
       if (!capability) throw new MissingCapabilityError(step.capability);
@@ -225,11 +247,23 @@ export class Orchestrator {
         policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval, resumed: true,
       }, step.id);
       if (decision.effect === "deny") throw new Error(`Policy denied resumed capability ${step.capability}: ${decision.reason}`);
-      policyDecisions.set(step.id, { requiresApproval: decision.requiresApproval });
+      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval });
     }
     const gated = [...policyDecisions.values()].some((decision) => decision.requiresApproval);
-    if (gated && !events.some((event) => event.type === "run.approved")) {
-      throw new Error("The original approval decision is missing; resumption is blocked.");
+    const priorApprovalRequired = events.some((event) => event.type === "run.awaiting_approval");
+    const approvalEvent = [...events].reverse().find((event) => event.type === "run.approved");
+    if (gated || priorApprovalRequired) {
+      if (!approvalEvent || approvalEvent.payload?.policyBound !== true) {
+        throw new Error("A policy-bound approval record is missing; resumption is blocked.");
+      }
+      const binding = approvalBinding(run, policyDecisions);
+      const approvedStepIds = approvalEvent.payload.stepIds;
+      if (approvalEvent.payload.bindingHash !== binding.bindingHash ||
+          approvalEvent.payload.planHash !== binding.planHash ||
+          JSON.stringify(approvedStepIds) !== JSON.stringify(binding.stepIds) ||
+          typeof approvalEvent.payload.approverId !== "string" || !approvalEvent.payload.approverId.trim()) {
+        throw new Error("Approval is stale or does not match the current plan and policy context; resumption is blocked.");
+      }
     }
 
     const completed = new Map<string, CapabilityResult>();
