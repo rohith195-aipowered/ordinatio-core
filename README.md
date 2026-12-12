@@ -296,7 +296,7 @@ Permission filtering requires every permission attached to a fact. Explicit fact
 
 A `BusinessContextResolver` persists a content-hashed snapshot of the exact fact versions it resolved. Snapshot identity, tenant, run reference, timestamp, and fact content are covered by the hash. Fact versions and snapshots are append-only at the database boundary. A later fact revision does not change a previously stored context snapshot.
 
-Apply migration `008_business_context.sql` after the existing execution migrations. It creates tenant-RLS-protected fact identity, immutable version, and context snapshot tables. The application database role needs SELECT/INSERT/UPDATE on the fact identity table and SELECT/INSERT on the immutable version and snapshot tables; UPDATE/DELETE on immutable tables are rejected by database triggers.
+Apply migration `008_business_context.sql` after the existing execution migrations, followed by `009_resource_budgets.sql` when enabling budget governance. It creates tenant-RLS-protected fact identity, immutable version, and context snapshot tables. The application database role needs SELECT/INSERT/UPDATE on the fact identity table and SELECT/INSERT on the immutable version and snapshot tables; UPDATE/DELETE on immutable tables are rejected by database triggers.
 
 
 ## Objective execution with Business Context (GAP-006)
@@ -324,3 +324,12 @@ const snapshot = run.objective.businessContext;
 ```
 
 The permission callback is application-owned and receives verified tenant/principal context; permissions are never accepted from objective input. If no callback is provided, the host grants no fact permissions (least privilege). A mismatched tenant store fails at host construction. Caller-supplied context snapshots are stripped at the host boundary. The run-created event records the snapshot ID and content hash, and resume validates the embedded snapshot hash and run binding instead of resolving newer facts. Without a configured Business Context store, existing objective execution remains unchanged.
+
+
+## Durable resource budgets (GAP-007)
+
+A budgeted reference host receives a tenant-bound `ResourceBudgetStore` and a trusted `resourceBudgetPolicy` callback. The policy includes a stable `tenantBudgetId` (normally the billing period), tenant-wide and per-run cost ceilings, capability-call ceilings, step ceilings, and a maximum run duration. Budget policy is snapshotted into each run so recovery cannot silently adopt a more permissive policy.
+
+Every registered capability must declare `maxCostMicros` in trusted registry metadata when budgets are enabled. Values are USD microdollars. The runtime reserves this maximum atomically against both tenant-window and run budgets before invoking the capability. A successful capability may report `usage.costMicros`; otherwise the full reservation is charged conservatively. If actual reported cost exceeds the reservation, the overrun is journaled and the run fails after recording the completed external action. Uncertain effects retain their reservation; the runtime never refunds an unknown outcome automatically.
+
+The PostgreSQL adapter uses tenant RLS and transactional row locks to serialize concurrent reservations. The in-memory adapter is for tests and development only. Provider/model planning costs are not inferred by the core; planner adapters must be separately metered if those costs are to be included in a complete organization bill. This milestone enforces capability execution budgets, not external provider-side hard spending caps.
