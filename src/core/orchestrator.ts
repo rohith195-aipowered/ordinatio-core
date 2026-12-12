@@ -332,7 +332,6 @@ export class Orchestrator {
           await this.record(run, "budget.settled", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, attempt }, record.step.id);
           if (actualCost > settled.reservedCostMicros) {
             await this.record(run, "budget.exceeded", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, overrunMicros: actualCost - settled.reservedCostMicros }, record.step.id);
-            throw new Error(`Capability ${capability.id} reported actual cost above its reserved maximum.`);
           }
         }
         completed.set(record.step.id, result);
@@ -340,6 +339,9 @@ export class Orchestrator {
         record.status = "succeeded";
         await this.record(run, "step.succeeded", { summary: result.summary, attempt }, record.step.id);
         remaining = remaining.filter((item) => item !== record);
+        if (budgetReservation && (result.usage?.costMicros ?? budgetReservation.reservedCostMicros) > budgetReservation.reservedCostMicros) {
+          throw new Error(`Capability ${capability.id} reported actual cost above its reserved maximum.`);
+        }
       }
 
       const evaluation = await this.dependencies.evaluator.evaluate(safeObjective, plan, completed);
@@ -551,7 +553,6 @@ export class Orchestrator {
           await this.record(run, "budget.settled", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, attempt, resumed: true }, record.step.id, lease);
           if (actualCost > settled.reservedCostMicros) {
             await this.record(run, "budget.exceeded", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, overrunMicros: actualCost - settled.reservedCostMicros }, record.step.id, lease);
-            throw new Error(`Capability ${capability.id} reported actual cost above its reserved maximum.`);
           }
         }
         record.result = result;
@@ -559,6 +560,9 @@ export class Orchestrator {
         completed.set(record.step.id, result);
         await this.record(run, "step.succeeded", { summary: result.summary, resumed: true, attempt }, record.step.id, lease);
         remaining = remaining.filter((item) => item !== record);
+        if (budgetReservation && (result.usage?.costMicros ?? budgetReservation.reservedCostMicros) > budgetReservation.reservedCostMicros) {
+          throw new Error(`Capability ${capability.id} reported actual cost above its reserved maximum.`);
+        }
       }
 
       if (run.steps.some((step) => step.status !== "succeeded")) {
