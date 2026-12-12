@@ -9,7 +9,7 @@ import type { Objective, ExecutionPlan } from "../src/core/types.js";
 const policy: ResourceBudgetPolicy = {
   tenantBudgetId: "2026-12",
   tenantMaxCostMicros: 1_000,
-  runMaxCostMicros: 500,
+  runMaxCostMicros: 800,
   tenantMaxCapabilityCalls: 20,
   runMaxCapabilityCalls: 10,
   tenantMaxSteps: 30,
