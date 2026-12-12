@@ -13,7 +13,7 @@
 - PostgreSQL migration `012_capability_concurrency.sql` with tenant RLS, policy-row serialization, durable slot rows, unique invocation identity, and BIGINT fencing tokens.
 - Tenant transaction runner with transaction-local RLS context.
 - PostgreSQL and in-memory adapters for reserve, activate + started receipt, renew, complete + release, quarantine + uncertain receipt, reconciliation, and expiry recovery.
-- Reaper releases expired `reserved` slots only when the exact receipt is absent; expired `active` slots become `quarantined`.
+- Reaper releases expired `reserved` slots only when the exact receipt is absent; expired `active` slots become `quarantined`. WorkerRuntime invokes it during startup recovery and before each claim cycle.
 - Forward orchestrator and resumed forward execution reserve before rate/budget admission and atomically activate before provider invocation.
 - Automatic compensation, startup saga recovery, and operator saga resumption receive the same concurrency store.
 - Forward and compensation provider execution renews the slot lease; loss of renewal aborts local execution and quarantines the slot.
@@ -44,7 +44,7 @@
 
 ## Remaining work / review gates
 
-1. Complete and inspect the current CI run, including PostgreSQL 16 integration tests and production build.
+1. Complete and inspect CI #463, including PostgreSQL 16 integration tests and production build.
 2. Add/verify fault-injection coverage for crash boundaries, expired reservation recovery, active-slot quarantine, policy reduction, and reconciliation atomicity.
 3. Review the optional provider recovery adapter contract; providers without authoritative status/cancellation guarantees remain operator-reconciliation-only.
 4. Review migration privileges and deployment/rollback notes against the production database role strategy.
