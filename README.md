@@ -24,12 +24,12 @@ See [ORDINATIO Product & Technical Specification](./PRODUCT_SPEC.md) for the pro
 
 ## GAP-008 — Evidence & Verification Contract (in progress)
 
-Evidence is modeled as immutable, tenant- and run-scoped artifacts with provenance and a canonical SHA-256 content hash. Verification decisions are separate append-only records bound to the exact artifact hash. Agent assertions may be retained as evidence, but an agent cannot mark its own assertion verified. The initial core contract, in-memory adapter, and PostgreSQL schema are being implemented; runtime evidence capture and independent verification adapters remain part of this milestone.
+Evidence is modeled as immutable, tenant- and run-scoped artifacts with provenance and a canonical SHA-256 content hash. Capability outputs are captured automatically after successful receipt completion, including recovery from a completed receipt. Evidence writes use deterministic per-step-attempt IDs and idempotent content matching. The evaluator receives the run's evidence artifacts and must reference at least one artifact for each criterion it marks satisfied. These references establish traceability, not independent verification: agent/capability output remains unverified until a separate verifier records a decision bound to the exact artifact hash. PostgreSQL persistence enforces tenant RLS and immutable records.
 
 ## Current engineering slice
 
 - Structured objective and success-criteria contract
-- Evidence artifact and verification contracts with provenance, canonical content hashes, append-only verification history, and an in-memory adapter (GAP-008 foundation)
+- Evidence artifact and verification contracts with provenance, canonical content hashes, append-only verification history, in-memory and PostgreSQL adapters, automatic capability-output capture, recovery-safe idempotency, and evaluator-to-evidence references (GAP-008 in progress)
 - Provider-independent planner and evaluator interfaces
 - Execution-plan validation and dependency-cycle detection
 - Versioned capability registry with input/output contracts, side-effect and idempotency metadata
@@ -133,7 +133,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql` through `010_evidence_verification.sql` in order. Construct `PostgresEvidenceStore` with a `pg.Pool` and the authenticated tenant ID when storing evidence. Evidence artifacts and verification decisions are immutable, tenant-scoped, and hash-bound. Apply migration `010_evidence_verification.sql` after the earlier migrations. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
+Apply migrations `001_execution_store.sql` through `010_evidence_verification.sql` in order. Construct `PostgresEvidenceStore` with a `pg.Pool` and the authenticated tenant ID when storing evidence. Evidence artifacts and verification decisions are immutable, tenant-scoped, and hash-bound. Construct `PostgresExecutionStore with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
 ## Capability-aware policy intelligence
 
