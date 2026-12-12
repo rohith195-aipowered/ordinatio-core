@@ -93,6 +93,19 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
     });
   }
 
+  async getReceipt(input: { tenantId: string; receiptKey: string; attempt: number }): Promise<{ status: "started" | "completed" | "uncertain" | "failed" | "reconciled"; result?: CapabilityResult; error?: string } | null> {
+    this.assertTenant(input.tenantId);
+    if (!input.receiptKey.trim() || !Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("Valid receipt identity is required.");
+    return this.transactions.run(async client => {
+      const result = await client.query<{status:"started"|"completed"|"uncertain"|"failed"|"reconciled";result:CapabilityResult|null;error:string|null}>(
+        "SELECT status,result,error FROM ordinatio_capability_receipts WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3",
+        [this.tenantId,input.receiptKey,input.attempt],
+      );
+      const row=result.rows[0];
+      return row ? {status:row.status,...(row.result ? {result:row.result} : {}),...(row.error ? {error:row.error} : {})} : null;
+    });
+  }
+
   async reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult> {
     this.assertTenant(input.tenantId);
     if (![input.capabilityId,input.capabilityVersion,input.runId,input.stepId,input.receiptKey,input.payloadHash].every(v=>typeof v==="string"&&v.trim()) ||
