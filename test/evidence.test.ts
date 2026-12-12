@@ -126,7 +126,7 @@ describe("Evidence contract", () => {
     const store = new MemoryEvidenceStore("tenant-a");
     const saved = await store.appendArtifact(artifact);
     const traceable = summarizeEvidenceVerification({
-      runId: "run-a", satisfiedCriteria: ["Research is complete"],
+      tenantId: "tenant-a", runId: "run-a", satisfiedCriteria: ["Research is complete"],
       evidenceByCriterion: { "Research is complete": [saved.id] },
       artifacts: [saved], verifications: [],
     });
@@ -136,7 +136,7 @@ describe("Evidence contract", () => {
 
     const checked = await store.appendVerification(verification());
     const verified = summarizeEvidenceVerification({
-      runId: "run-a", satisfiedCriteria: ["Research is complete"],
+      tenantId: "tenant-a", runId: "run-a", satisfiedCriteria: ["Research is complete"],
       evidenceByCriterion: { "Research is complete": [saved.id] },
       artifacts: [saved], verifications: [checked],
     });
@@ -144,7 +144,7 @@ describe("Evidence contract", () => {
     expect(verified.verifiedArtifactCount).toBe(1);
 
     const missing = summarizeEvidenceVerification({
-      runId: "run-a", satisfiedCriteria: ["Research is complete", "Launch is ready"],
+      tenantId: "tenant-a", runId: "run-a", satisfiedCriteria: ["Research is complete", "Launch is ready"],
       evidenceByCriterion: { "Research is complete": [saved.id] },
       artifacts: [saved], verifications: [checked],
     });
@@ -152,7 +152,7 @@ describe("Evidence contract", () => {
     expect(missing.untraceableCriteria).toEqual(["Launch is ready"]);
 
     const wrongRun = summarizeEvidenceVerification({
-      runId: "another-run", satisfiedCriteria: ["Research is complete"],
+      tenantId: "tenant-a", runId: "another-run", satisfiedCriteria: ["Research is complete"],
       evidenceByCriterion: { "Research is complete": [saved.id] },
       artifacts: [saved], verifications: [checked],
     });
