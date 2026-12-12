@@ -42,6 +42,7 @@ export interface EvidenceVerificationPolicy {
 
 export interface EvidenceVerifierAdapter {
   identity: string;
+  version?: string;
   kind: TrustedEvidenceVerifierKind;
   verify(artifact: EvidenceArtifact): Promise<{
     verdict: EvidenceVerdict;
@@ -240,6 +241,12 @@ export class EvidenceVerificationCoordinator {
     this.adapters = [...adapters];
   }
 
+  assertCompatible(store: EvidenceStore, tenantId: string): void {
+    if (store !== this.store || tenantId !== this.tenantId) {
+      throw new Error("EvidenceVerificationCoordinator must use the same EvidenceStore and tenant as the orchestrator.");
+    }
+  }
+
   async verifyArtifact(runId: string, artifactId: string): Promise<EvidenceVerification[]> {
     const artifact = (await this.store.listArtifacts(runId)).find((item) => item.id === artifactId);
     if (!artifact || artifact.tenantId !== this.tenantId) {
@@ -251,7 +258,7 @@ export class EvidenceVerificationCoordinator {
       if (adapter.identity === artifact.source.identity) continue;
       const prior = existing.find((item) =>
         item.verifier.identity === adapter.identity && item.verifier.kind === adapter.kind &&
-        item.artifactHash === artifact.contentHash,
+        item.verifier.version === adapter.version && item.artifactHash === artifact.contentHash,
       );
       if (prior) {
         decisions.push(prior);
@@ -261,7 +268,7 @@ export class EvidenceVerificationCoordinator {
       const decision: EvidenceVerificationInput = {
         id: this.createId(), tenantId: this.tenantId, runId, artifactId,
         artifactHash: artifact.contentHash, verdict: result.verdict,
-        verifier: { kind: adapter.kind, identity: adapter.identity },
+        verifier: { kind: adapter.kind, identity: adapter.identity, ...(adapter.version ? { version: adapter.version } : {}) },
         method: result.method, rationale: result.rationale, checkedAt: this.now().toISOString(),
       };
       decisions.push(await this.store.appendVerification(decision));
