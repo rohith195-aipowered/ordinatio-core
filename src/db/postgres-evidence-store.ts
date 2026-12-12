@@ -7,7 +7,7 @@ import {
 interface QueryResult<Row> { rows: Row[]; }
 interface SqlClient {
   query<Row = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<QueryResult<Row>>;
-  release(error?: Error): void;
+  release(error?: Error): Promise<void>;
 }
 interface SqlPool { connect(): Promise<SqlClient>; }
 
@@ -62,10 +62,15 @@ export class PostgresEvidenceStore implements EvidenceStore {
     }
     return {
       query: (sql, values) => client.query(sql, values),
-      release: (error) => {
-        void client.query("SELECT set_config('ordinatio.tenant_id', '', false)")
-          .then(() => client.release(error))
-          .catch((resetError) => client.release(resetError instanceof Error ? resetError : new Error(String(resetError))));
+      release: async (error) => {
+        let releaseError = error;
+        try {
+          await client.query("SELECT set_config('ordinatio.tenant_id', '', false)");
+        } catch (resetError) {
+          releaseError = resetError instanceof Error ? resetError : new Error(String(resetError));
+        }
+        client.release(releaseError);
+        if (!error && releaseError) throw releaseError;
       },
     };
   }
@@ -97,7 +102,7 @@ export class PostgresEvidenceStore implements EvidenceStore {
       const artifact = mapArtifact(persisted.rows[0]);
       if (artifact.contentHash !== contentHash) throw new Error("Evidence artifact id already exists with different content.");
       return artifact;
-    } finally { client.release(); }
+    } finally { await client.release(); }
   }
 
   async appendVerification(input: EvidenceVerificationInput): Promise<EvidenceVerification> {
@@ -123,7 +128,7 @@ export class PostgresEvidenceStore implements EvidenceStore {
           input.method, input.rationale, input.checkedAt, recordedAt],
       );
       return { ...structuredClone(input), recordedAt };
-    } finally { client.release(); }
+    } finally { await client.release(); }
   }
 
   async listArtifacts(runId: string, stepId?: string): Promise<EvidenceArtifact[]> {
@@ -136,7 +141,7 @@ export class PostgresEvidenceStore implements EvidenceStore {
          ORDER BY recorded_at, evidence_id`, [runId, stepId ?? null],
       );
       return result.rows.map(mapArtifact);
-    } finally { client.release(); }
+    } finally { await client.release(); }
   }
 
   async listVerifications(runId: string, artifactId?: string): Promise<EvidenceVerification[]> {
@@ -149,6 +154,6 @@ export class PostgresEvidenceStore implements EvidenceStore {
          ORDER BY recorded_at, verification_id`, [runId, artifactId ?? null],
       );
       return result.rows.map(mapVerification);
-    } finally { client.release(); }
+    } finally { await client.release(); }
   }
 }
