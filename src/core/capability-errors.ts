@@ -9,6 +9,7 @@ export type CapabilityFailureCategory =
   | "transient"
   | "permanent"
   | "rate_limited"
+  | "concurrency_limited"
   | "configuration"
   | "unknown";
 
