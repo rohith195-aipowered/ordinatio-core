@@ -96,7 +96,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
   private readonly policies = new Map<string, CapabilityConcurrencyLimit & { enabled: boolean }>();
   private readonly slots = new Map<string, CapabilitySlotReservation>();
   private readonly invocationIndex = new Map<string, string>();
-  private readonly receipts = new Map<string, CapabilityConcurrencyReceipt>();
+  private readonly receipts = new Map<string, Omit<CapabilityConcurrencyReceipt, "attempt">>();
   private readonly fences = new Map<string, bigint>();
 
   constructor(private readonly now: () => Date = () => new Date(), private readonly createId: () => string = () => crypto.randomUUID()) {}
