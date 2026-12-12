@@ -143,8 +143,13 @@ export class MemoryEvidenceStore implements EvidenceStore {
     validateEvidenceArtifact(input);
     if (input.tenantId !== this.tenantId) throw new Error("Evidence tenantId does not match the store tenant.");
     const key = `${input.runId}:${input.id}`;
-    if (this.artifacts.has(key)) throw new Error("Evidence artifacts are immutable and cannot be overwritten.");
-    const artifact: EvidenceArtifact = { ...clone(input), recordedAt: this.now().toISOString(), contentHash: hashEvidenceContent(input) };
+    const contentHash = hashEvidenceContent(input);
+    const existing = this.artifacts.get(key);
+    if (existing) {
+      if (existing.contentHash !== contentHash) throw new Error("Evidence artifact id already exists with different content.");
+      return clone(existing);
+    }
+    const artifact: EvidenceArtifact = { ...clone(input), recordedAt: this.now().toISOString(), contentHash };
     this.artifacts.set(key, artifact);
     return clone(artifact);
   }
