@@ -76,6 +76,19 @@ describe("Evidence contract", () => {
     expect(first).toHaveLength(1);
     expect(replay).toEqual(first);
     expect(await store.listVerifications("run-a", saved.id)).toHaveLength(1);
+    const versioned = new (await import("../src/core/evidence.js")).EvidenceVerificationCoordinator(
+      store, "tenant-a",
+      [{
+        identity: "independent-checker", version: "v2", kind: "independent",
+        async verify() {
+          return { verdict: "verified", method: "source-retrieval-v2", rationale: "Rechecked with verifier version 2." };
+        },
+      }],
+      () => new Date("2026-12-12T10:03:00.000Z"),
+      () => "verification-2",
+    );
+    await versioned.verifyArtifact("run-a", saved.id);
+    expect(await store.listVerifications("run-a", saved.id)).toHaveLength(2);
   });
 
   it("rejects provider/runtime/agent classes and source self-verification for verified verdicts", async () => {
