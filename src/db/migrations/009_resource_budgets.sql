@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_resource_budgets (
   scope_id TEXT NOT NULL,
   run_id TEXT,
   tenant_budget_id TEXT,
+  approval_threshold_micros BIGINT CHECK (approval_threshold_micros IS NULL OR approval_threshold_micros >= 0),
   cost_limit_micros BIGINT NOT NULL CHECK (cost_limit_micros >= 0),
   reserved_cost_micros BIGINT NOT NULL DEFAULT 0 CHECK (reserved_cost_micros >= 0),
   spent_cost_micros BIGINT NOT NULL DEFAULT 0 CHECK (spent_cost_micros >= 0),
