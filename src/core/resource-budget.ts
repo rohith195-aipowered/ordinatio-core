@@ -7,6 +7,8 @@ export interface ResourceBudgetPolicy {
   runMaxCapabilityCalls: number;
   tenantMaxSteps: number;
   runMaxSteps: number;
+  /** Require human approval when projected maximum run cost reaches this threshold. */
+  approvalThresholdMicros?: number;
   maxRunDurationMs: number;
 }
 
@@ -71,6 +73,12 @@ export function validateResourceBudgetPolicy(policy: ResourceBudgetPolicy): void
   requireInteger(policy.tenantMaxSteps, "tenantMaxSteps", 1);
   requireInteger(policy.runMaxSteps, "runMaxSteps", 1);
   requireInteger(policy.maxRunDurationMs, "maxRunDurationMs", 1);
+  if (policy.approvalThresholdMicros !== undefined) {
+    requireInteger(policy.approvalThresholdMicros, "approvalThresholdMicros");
+    if (policy.approvalThresholdMicros > policy.runMaxCostMicros) {
+      throw new Error("approvalThresholdMicros cannot exceed runMaxCostMicros.");
+    }
+  }
 }
 
 interface BudgetScope {
