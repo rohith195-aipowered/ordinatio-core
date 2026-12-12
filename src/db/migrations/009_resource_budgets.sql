@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_resource_budgets (
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (tenant_id, scope_type, scope_id),
-  CHECK ((scope_type = 'tenant' AND run_id IS NULL) OR (scope_type = 'run' AND run_id IS NOT NULL))
+  CHECK ((scope_type = 'tenant' AND run_id IS NULL AND tenant_budget_id IS NULL) OR (scope_type = 'run' AND run_id IS NOT NULL AND tenant_budget_id IS NOT NULL))
 );
 
 CREATE TABLE IF NOT EXISTS ordinatio_resource_budget_reservations (
