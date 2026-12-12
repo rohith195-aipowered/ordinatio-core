@@ -93,7 +93,7 @@ describe("Resource budget governance", () => {
     const run = await orchestrator.run(objective);
     expect(run.status).toBe("succeeded");
     await budgetStore.initializeRun("tenant-a", "run-usage", run.createdAt, 1, policy);
-    await expect(budgetStore.reserveCapability("tenant-a", "run-usage", "step-a", 1, 100)).rejects.toThrow(/same capability attempt/);
+    await expect(budgetStore.reserveCapability("tenant-a", "run-usage", "step-a", 1, 99)).rejects.toThrow(/same capability attempt/);
     expect((await budgetStore.settleCapability("tenant-a", "run-usage", "step-a", 1, 30)).actualCostMicros).toBe(30);
   });
 });
