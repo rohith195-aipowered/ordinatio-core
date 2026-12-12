@@ -82,7 +82,7 @@ export function hashEvidenceContent(input: EvidenceArtifactInput): string {
   const canonical = canonicalize({
     tenantId: input.tenantId, runId: input.runId, stepId: input.stepId ?? null,
     attempt: input.attempt ?? null, source: input.source, claim: input.claim,
-    mediaType: input.mediaType, payload: input.payload, observedAt: input.observedAt,
+    mediaType: input.mediaType, payload: input.payload,
   });
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
