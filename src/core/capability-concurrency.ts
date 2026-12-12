@@ -41,7 +41,7 @@ export type CapabilityTerminalOutcome =
 
 export interface CapabilityConcurrencyStore {
   /** Trusted provisioning operation; policy changes serialize with reservations. */
-  setPolicy(input: CapabilityInvocationIdentity & { policy: CapabilityConcurrencyLimit }): Promise<void>;
+  setPolicy(input: { tenantId: string; capabilityId: string; capabilityVersion: string; policy: CapabilityConcurrencyLimit; enabled?: boolean }): Promise<void>;
   reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult>;
   /** Atomically inserts the started receipt and changes reserved -> active. */
   activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation>;
@@ -101,9 +101,10 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     return current;
   }
 
-  async setPolicy(input: CapabilityInvocationIdentity & { policy: CapabilityConcurrencyLimit }): Promise<void> {
-    validateIdentity(input); validateCapabilityConcurrencyLimit(input.policy);
-    this.policies.set(this.policyKey(input), Object.freeze({ ...input.policy }));
+  async setPolicy(input: { tenantId: string; capabilityId: string; capabilityVersion: string; policy: CapabilityConcurrencyLimit; enabled?: boolean }): Promise<void> {
+    if (!input.tenantId.trim() || !input.capabilityId.trim() || !input.capabilityVersion.trim()) throw new Error("Tenant, capability and version are required for concurrency policy.");
+    validateCapabilityConcurrencyLimit(input.policy);
+    this.policies.set(this.policyKey(input), Object.freeze({ ...input.policy, enabled: input.enabled ?? true }));
   }
 
   async reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult> {
@@ -138,6 +139,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     this.receipts.set(current.receiptKey, { status: "started" });
     current.state = "active";
     this.slots.set(current.slotId, current);
+    return { ...current };
   }
 
   async releaseReservation(reservation: CapabilitySlotReservation): Promise<boolean> {
@@ -175,7 +177,9 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     this.slots.set(current.slotId, current);
   }
 
-  async reconcile(reservation: CapabilitySlotReservation, outcome: CapabilityTerminalOutcome): Promise<void> {
+  async reconcile(input: { reservation: CapabilitySlotReservation; operatorId: string; reason: string; outcome: CapabilityTerminalOutcome }): Promise<void> {
+    if (!input.operatorId.trim() || !input.reason.trim()) throw new Error("Authenticated operator identity and reconciliation reason are required.");
+    const { reservation, outcome } = input;
     const current = this.assertReservation(reservation, ["quarantined"]);
     const receipt = this.receipts.get(current.receiptKey);
     if (!receipt || receipt.status !== "uncertain") throw new Error("Only an uncertain receipt can be authoritatively reconciled.");
