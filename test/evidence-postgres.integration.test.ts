@@ -63,6 +63,9 @@ integration("PostgresEvidenceStore integration", () => {
     await expect(insertVerification("independent", "http-checker")).rejects.toThrow(/cannot verify its own/);
     const otherTenant = new PostgresEvidenceStore(appPool, "evidence-other-tenant");
     expect(await otherTenant.listArtifacts(input.runId)).toEqual([]);
+    expect(await otherTenant.listVerifications(input.runId)).toEqual([]);
+    const restartedStore = new PostgresEvidenceStore(appPool, tenantId);
+    expect(await restartedStore.listVerifications(input.runId, input.id)).toEqual([checked]);
     await expect(otherTenant.appendVerification({
       ...checked, id: crypto.randomUUID(), tenantId: "evidence-other-tenant",
     })).rejects.toThrow(/requires an evidence artifact/);
@@ -78,6 +81,10 @@ integration("PostgresEvidenceStore integration", () => {
     await expect(adminPool.query(
       "UPDATE ordinatio_evidence_artifacts SET claim = 'rewritten' WHERE tenant_id = $1 AND run_id = $2 AND evidence_id = $3",
       [tenantId, input.runId, input.id],
+    )).rejects.toThrow(/immutable/);
+    await expect(adminPool.query(
+      "UPDATE ordinatio_evidence_verifications SET rationale = 'rewritten' WHERE tenant_id = $1 AND run_id = $2",
+      [tenantId, input.runId],
     )).rejects.toThrow(/immutable/);
   });
 });
