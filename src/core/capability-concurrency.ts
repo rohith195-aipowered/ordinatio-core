@@ -21,7 +21,7 @@ export interface CapabilityInvocationIdentity {
   payloadHash: string;
 }
 
-export interface CapabilityConcurrencyReceipt { status: "started" | "completed" | "uncertain" | "failed" | "reconciled"; result?: CapabilityResult; error?: string; }
+export interface CapabilityConcurrencyReceipt { attempt: number; status: "started" | "completed" | "uncertain" | "failed" | "reconciled"; result?: CapabilityResult; error?: string; }
 
 export interface CapabilitySlotReservation extends CapabilityInvocationIdentity {
   slotId: string;
@@ -153,14 +153,14 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     if (!input.tenantId.trim() || !input.receiptKey.trim() || (input.attempt !== undefined && (!Number.isSafeInteger(input.attempt) || input.attempt < 1))) throw new Error("Valid receipt identity is required.");
     if (input.attempt !== undefined) {
       const receipt = this.receipts.get(this.receiptIdentity({tenantId:input.tenantId,receiptKey:input.receiptKey,attempt:input.attempt}));
-      return receipt ? structuredClone(receipt) : null;
+      return receipt ? { ...structuredClone(receipt), attempt: input.attempt } : null;
     }
     let latest: { attempt: number; receipt: CapabilityConcurrencyReceipt } | undefined;
     for (const [key, receipt] of this.receipts) {
       const parsed = JSON.parse(key) as [string,string,number];
       if (parsed[0] === input.tenantId && parsed[1] === input.receiptKey && (!latest || parsed[2] > latest.attempt)) latest = { attempt: parsed[2], receipt };
     }
-    return latest ? structuredClone(latest.receipt) : null;
+    return latest ? { ...structuredClone(latest.receipt), attempt: latest.attempt } : null;
   }
 
   async activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation> {
