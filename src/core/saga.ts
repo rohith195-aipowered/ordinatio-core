@@ -318,15 +318,27 @@ export async function compensateRun(
       });
       const result: CapabilityResult = await Promise.race([execution, timeout, cancellation]);
       dependencies.registry.validateResult(item.capability, result);
-      if (activeSlot && dependencies.capabilityConcurrencyStore) {\n        await dependencies.capabilityConcurrencyStore.complete(activeSlot, result);\n        activeSlot = undefined;\n      } else await dependencies.store.completeCapability(key, attempt, result, dependencies.lease);
+      if (activeSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.complete(activeSlot, result);
+        activeSlot = undefined;
+      } else await dependencies.store.completeCapability(key, attempt, result, dependencies.lease);
       await emit("saga.compensation.succeeded", {
         compensationCapability: item.capability.id, summary: result.summary, attempt,
       });
       compensatedStepIds.push(item.original.step.id);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      const receipt = await dependencies.store.getCapabilityReceipt(key, attempt);
-      if (receipt?.status === "started") await dependencies.store.markCapabilityUncertain(key, attempt, reason);
+      if (activeSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.quarantine(activeSlot, reason);
+        activeSlot = undefined;
+      } else {
+        const receipt = await dependencies.store.getCapabilityReceipt(key, attempt);
+        if (receipt?.status === "started") await dependencies.store.markCapabilityUncertain(key, attempt, reason);
+      }
+      if (reservedSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.releaseReservation(reservedSlot);
+        reservedSlot = undefined;
+      }
       await emit("saga.compensation.interrupted", {
         compensationCapability: item.capability.id, error: reason, automaticRetry: false,
       });
