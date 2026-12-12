@@ -44,7 +44,7 @@ export class MemoryCapabilityAdmissionStore implements CapabilityAdmissionStore 
       throw new Error("A valid tenant, capability version, and fixed-window start are required.");
     }
     validateCapabilityRateLimit(input.policy);
-    const key = [input.tenantId, input.capabilityId, input.capabilityVersion, input.windowStartMs].join(":");
+    const key = JSON.stringify([input.tenantId, input.capabilityId, input.capabilityVersion, input.windowStartMs]);
     const current = this.buckets.get(key) ?? { calls: 0, ...input.policy };
     if (current.maxCalls !== input.policy.maxCalls || current.windowMs !== input.policy.windowMs) {
       throw new Error("Capability rate-limit policy changed within an active window.");
