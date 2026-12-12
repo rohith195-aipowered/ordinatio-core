@@ -484,6 +484,7 @@ describe("Orchestrator", () => {
       planner: { async createPlan() { return twoStepPlan; } },
       capabilities: [],
       capabilityRegistry: registry,
+      policyEngine: new StaticPolicyEngine([{ id: "admission-test", principal: "test", capability: "task.run", permissions: [], maxRisk: "low", allowedSideEffects: ["read_only"] }]),
       capabilityAdmissionStore: new MemoryCapabilityAdmissionStore(),
       now: () => new Date("2026-12-12T10:00:00.000Z"),
     }).run(objective);
