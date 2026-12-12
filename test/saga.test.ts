@@ -142,7 +142,7 @@ describe("Saga compensation", () => {
     });
     const registry = new CapabilityRegistry([
       registration({}),
-      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium", rateLimit: { maxCalls: 2, windowMs: 60_000 } }),
     ]);
     const plan = {
       objectiveId: objective.id, rationale: "Two dependent order writes.",
@@ -161,7 +161,7 @@ describe("Saga compensation", () => {
         { id: "order-forward", principal: "order-agent", capability: "order.create", permissions: [], maxRisk: "medium", allowedSideEffects: ["reversible"] },
         { id: "order-compensation", principal: "order-agent", capability: "order.cancel", permissions: [], maxRisk: "medium", allowedSideEffects: ["reversible"], requiresApproval: true },
       ]),
-      store, createId: () => `event-${++sequence}`,
+      store, capabilityAdmissionStore: new MemoryCapabilityAdmissionStore(), createId: () => `event-${++sequence}`,
     });
 
     const result = await orchestrator.run(objective);
