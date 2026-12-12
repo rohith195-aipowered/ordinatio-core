@@ -287,6 +287,48 @@ export class Orchestrator {
     }
   }
 
+  private async executeCapabilityWithConcurrencyLease(
+    capability: Capability,
+    input: Record<string, unknown>,
+    context: ExecutionContext,
+    version: string,
+    reservation: CapabilitySlotReservation,
+    onRenew: (reservation: CapabilitySlotReservation) => void,
+  ): Promise<CapabilityResult> {
+    const store = this.dependencies.capabilityConcurrencyStore;
+    const policy = this.dependencies.capabilityRegistry?.resolve(capability.id, version).concurrencyLimit;
+    if (!store || !policy) throw new Error("Concurrency lease renewal requires its durable store and registered policy.");
+    let current = reservation;
+    let renewalInFlight = false;
+    const controller = new AbortController();
+    const abortFromParent = () => controller.abort(context.signal?.reason ?? new Error("Capability execution was cancelled."));
+    if (context.signal?.aborted) abortFromParent();
+    else context.signal?.addEventListener("abort", abortFromParent, { once: true });
+    const heartbeat = setInterval(async () => {
+      if (renewalInFlight || controller.signal.aborted) return;
+      renewalInFlight = true;
+      try {
+        const renewed = await store.renew(current);
+        if (!renewed) {
+          controller.abort(new Error("Capability concurrency lease was lost; provider result is no longer authoritative."));
+          return;
+        }
+        current = renewed;
+        onRenew(renewed);
+      } catch (error) {
+        controller.abort(error instanceof Error ? error : new Error(String(error)));
+      } finally {
+        renewalInFlight = false;
+      }
+    }, Math.max(1_000, Math.floor(policy.leaseDurationMs / 3)));
+    try {
+      return await this.executeCapability(capability, input, { ...context, signal: controller.signal }, version);
+    } finally {
+      clearInterval(heartbeat);
+      context.signal?.removeEventListener("abort", abortFromParent);
+    }
+  }
+
   /**
    * Finalize a definite forward failure through the same durable saga lifecycle,
    * regardless of whether the failure occurred during the initial run or a resume.
@@ -554,7 +596,9 @@ export class Orchestrator {
         record.status = "running";
         await this.record(run, "step.started", { capability: record.step.capability, attempt }, record.step.id);
         const context: ExecutionContext = { objective: safeObjective, plan, completedSteps: completed, idempotencyKey: key };
-        const result = await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
+        const result = activeCapabilitySlot && registration?.concurrencyLimit
+          ? await this.executeCapabilityWithConcurrencyLease(capability, record.step.input, context, registration.version, activeCapabilitySlot, (renewed) => { activeCapabilitySlot = renewed; })
+          : await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
         this.validateCapabilityResult(capability, result, record.step.capabilityVersion);
         if (activeCapabilitySlot) {
           await this.dependencies.capabilityConcurrencyStore!.complete(activeCapabilitySlot, result);
@@ -855,7 +899,9 @@ export class Orchestrator {
           idempotencyKey: key, ...(signal ? { signal } : {}),
         };
         await assertLease();
-        const result = await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
+        const result = activeResumeSlot && registration?.concurrencyLimit
+          ? await this.executeCapabilityWithConcurrencyLease(capability, record.step.input, context, registration.version, activeResumeSlot, (renewed) => { activeResumeSlot = renewed; })
+          : await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
         this.validateCapabilityResult(capability, result, record.step.capabilityVersion);
         await assertLease();
         if (activeResumeSlot) {
