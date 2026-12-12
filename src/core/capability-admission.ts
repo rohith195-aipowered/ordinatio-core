@@ -58,12 +58,9 @@ export class MemoryCapabilityAdmissionStore implements CapabilityAdmissionStore 
 
 
 import { CapabilityExecutionError } from "./capability-errors.js";
+import type { CapabilityRegistration } from "./capability-registry.js";
 
-export interface GovernedCapability {
-  id: string;
-  version?: string;
-  rateLimit?: CapabilityRateLimit;
-}
+export type GovernedCapability = CapabilityRegistration;
 
 export interface CapabilityAdmissionDependencies {
   store?: CapabilityAdmissionStore;
