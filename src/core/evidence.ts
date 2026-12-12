@@ -142,8 +142,11 @@ export function validateEvidenceVerification(input: EvidenceVerificationInput, a
       input.artifactId !== artifact.id || input.artifactHash !== artifact.contentHash) {
     throw new Error("Verification must bind to the exact tenant, run, artifact, and content hash.");
   }
-  if (input.verdict === "verified" && input.verifier.kind === "agent") {
-    throw new Error("An agent assertion cannot independently verify evidence.");
+  if (input.verdict === "verified" && input.verifier.kind !== "independent" && input.verifier.kind !== "human") {
+    throw new Error("Only independent or human verifiers may mark evidence verified.");
+  }
+  if (input.verdict === "verified" && input.verifier.identity === artifact.source.identity) {
+    throw new Error("An evidence source cannot verify its own artifact.");
   }
 }
 
