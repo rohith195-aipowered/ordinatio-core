@@ -1,4 +1,5 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
+import type { CapabilityConcurrencyStore, CapabilitySlotReservation } from "./capability-concurrency.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { assertCapabilityInvocationAdmitted, type CapabilityAdmissionStore, type CapabilityAvailability } from "./capability-admission.js";
 import { CapabilityExecutionError } from "./capability-errors.js";
@@ -48,6 +49,7 @@ export async function compensateRun(
     signal?: AbortSignal;
     lease?: WorkerLease;
     capabilityAdmissionStore?: CapabilityAdmissionStore;
+    capabilityConcurrencyStore?: CapabilityConcurrencyStore;
     capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
   },
 ): Promise<SagaCompensationResult> {
@@ -187,11 +189,48 @@ export async function compensateRun(
     }
     const attempt = previousReceipt?.status === "reconciled" ? previousReceipt.attempt + 1 : previousReceipt?.attempt ?? 1;
     const payloadHash = hashCapabilityPayload(item.input);
+    const receiptStepId = `${item.original.step.id}::compensation`;
+    if (previousReceipt && previousReceipt.status !== "completed" && previousReceipt.status !== "reconciled") {
+      return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
+        failedStepId: item.original.step.id,
+        reason: `Compensation receipt is ${previousReceipt.status}; operator reconciliation is required.` };
+    }
     await assertLease();
+    const availability = await (dependencies.capabilityAvailability?.(run.objective.tenantId, item.capability) ?? Promise.resolve("enabled" as const));
+    if (availability === "disabled" || availability === "unavailable" || !["enabled","degraded","disabled","unavailable"].includes(availability)) {
+      const reason = `Compensation capability ${item.capability.id} is not available (${availability}).`;
+      await appendEvent({
+        id: createId(), runId: run.id, type: "saga.compensation.interrupted", occurredAt: now().toISOString(),
+        stepId: item.original.step.id, payload: { compensationCapability: item.capability.id, error: reason, admissionBlocked: true, providerInvoked: false, automaticRetry: false },
+      });
+      return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds, failedStepId: item.original.step.id, reason, admissionBlocked: true };
+    }
+    let reservedSlot: CapabilitySlotReservation | undefined;
+    let activeSlot: CapabilitySlotReservation | undefined;
+    if (item.capability.concurrencyLimit) {
+      if (!dependencies.capabilityConcurrencyStore) throw new CapabilityExecutionError("A durable CapabilityConcurrencyStore is required for this compensation capability.", { category: "configuration" });
+      const reservation = await dependencies.capabilityConcurrencyStore.reserve({
+        tenantId: run.objective.tenantId, capabilityId: item.capability.id, capabilityVersion: item.capability.version,
+        runId: run.id, stepId: receiptStepId, attempt, kind: "compensation", receiptKey: key, payloadHash,
+      });
+      if (reservation.status === "unconfigured") throw new CapabilityExecutionError(`Compensation capability ${item.capability.id}@${item.capability.version} has no matching durable concurrency policy.`, { category: "configuration" });
+      if (reservation.status === "limited") {
+        const reason = `Compensation capability ${item.capability.id}@${item.capability.version} concurrency capacity is exhausted.`;
+        await appendEvent({
+          id: createId(), runId: run.id, type: "saga.compensation.interrupted", occurredAt: now().toISOString(),
+          stepId: item.original.step.id, payload: { compensationCapability: item.capability.id, error: reason, concurrencyBlocked: true, providerInvoked: false, automaticRetry: false },
+        });
+        return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds, failedStepId: item.original.step.id, reason, admissionBlocked: true };
+      }
+      if (reservation.reservation.state !== "reserved") {
+        return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds, failedStepId: item.original.step.id,
+          reason: `Compensation slot is ${reservation.reservation.state}; provider replay is forbidden.` };
+      }
+      reservedSlot = reservation.reservation;
+    }
     try {
       await assertCapabilityInvocationAdmitted(run.objective.tenantId, item.capability, {
         ...(dependencies.capabilityAdmissionStore ? { store: dependencies.capabilityAdmissionStore } : {}),
-        ...(dependencies.capabilityAvailability ? { availability: dependencies.capabilityAvailability } : {}),
         now,
       });
     } catch (error) {
@@ -209,16 +248,24 @@ export async function compensateRun(
           ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
         },
       });
+      if (reservedSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.releaseReservation(reservedSlot);
+        reservedSlot = undefined;
+      }
       return {
         status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
         failedStepId: item.original.step.id, reason, admissionBlocked: true,
         ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
       };
     }
-    const begun = await dependencies.store.beginCapability(
-      key, run.id, `${item.original.step.id}::compensation`, payloadHash, attempt,
-    );
-    if (!begun.created) {
+    const begun = reservedSlot
+      ? undefined
+      : await dependencies.store.beginCapability(key, run.id, receiptStepId, payloadHash, attempt);
+    if (reservedSlot && dependencies.capabilityConcurrencyStore) {
+      activeSlot = await dependencies.capabilityConcurrencyStore.activate(reservedSlot);
+      reservedSlot = undefined;
+    }
+    if (begun && !begun.created) {
       if (begun.receipt.status === "completed" && begun.receipt.result) {
         compensatedStepIds.push(item.original.step.id);
         continue;
@@ -271,7 +318,7 @@ export async function compensateRun(
       });
       const result: CapabilityResult = await Promise.race([execution, timeout, cancellation]);
       dependencies.registry.validateResult(item.capability, result);
-      await dependencies.store.completeCapability(key, attempt, result, dependencies.lease);
+      if (activeSlot && dependencies.capabilityConcurrencyStore) {\n        await dependencies.capabilityConcurrencyStore.complete(activeSlot, result);\n        activeSlot = undefined;\n      } else await dependencies.store.completeCapability(key, attempt, result, dependencies.lease);
       await emit("saga.compensation.succeeded", {
         compensationCapability: item.capability.id, summary: result.summary, attempt,
       });
