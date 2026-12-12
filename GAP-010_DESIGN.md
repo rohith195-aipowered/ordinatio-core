@@ -253,3 +253,96 @@ These are design gates, not details to guess during coding:
 - The exact bounded policy values and migration rollback/forward-compatibility strategy.
 
 **Safety invariant:** A concurrency slot is reusable only when the prior invocation is known to be terminal. Lease expiry and elapsed time alone never establish that fact.
+
+## 15. Independent architecture review — decisions required by implementation
+
+The implementation review of `main` confirms that receipt persistence and slot governance cannot safely be composed by calling the current store methods one after another. `PostgresExecutionStore` checks out its own connection per operation, while rate admission is a separate atomic operation. The current `ExecutionContext` also exposes an optional abort signal, but the forward execution path does not currently pass a worker-owned signal into the capability call. These are concrete integration constraints, not merely adapter details.
+
+The following decisions close the design gates for the first implementation.
+
+### 15.1 Slot lifecycle distinguishes reservation from provider execution
+
+Use four states:
+
+- `reserved`: capacity has been claimed, but no receipt exists and the provider has not been called.
+- `active`: the started receipt and slot were committed atomically; the provider may have been invoked.
+- `quarantined`: the provider outcome or termination is uncertain; capacity remains consumed.
+- `released`: authoritative terminal outcome is recorded; capacity is free.
+
+Both `reserved`, `active`, and `quarantined` consume capacity. Only `released` frees capacity.
+
+This distinction closes the crash window between slot acquisition and receipt creation. The provider invocation contract is strict: no provider call may occur before the transaction that atomically changes the slot from `reserved` to `active` and inserts the `started` receipt commits. A reaper may release an expired `reserved` slot only after confirming that no receipt exists for its exact invocation identity. It must never apply this absence-based rule to an `active` or `quarantined` slot.
+
+### 15.2 PostgreSQL transaction boundary
+
+Use a tenant-scoped transaction runner that checks out one connection, sets `ordinatio.tenant_id` on that connection, begins a transaction, and passes a transaction-scoped query client to the operation. It must reset tenant context and release the connection only after commit/rollback and cleanup have completed.
+
+The core persistence contract should expose invocation-level atomic operations rather than asking the orchestrator to coordinate separate store calls:
+
+- reserve a slot idempotently;
+- atomically activate that reservation and insert the started receipt;
+- atomically complete the receipt and release the slot;
+- atomically mark the receipt uncertain and quarantine the slot;
+- atomically reconcile a receipt and release the slot only for an authoritative terminal outcome.
+
+The PostgreSQL implementation must execute each paired transition in one transaction. A shared transaction runner is the infrastructure seam; receipt/slot atomicity is the domain contract. Do not introduce a generic cross-store distributed transaction abstraction.
+
+Use one documented lock order for all mutations: policy row, slot row, receipt row, then run/event rows when required. Code paths must not acquire these in reverse order. Policy updates and slot acquisition serialize on the policy row.
+
+### 15.3 Ordering with rate admission and budgets
+
+For a governed invocation:
+
+`availability → reserve slot → rate admission → budget reservation → atomic receipt/slot activation → provider invocation`
+
+- A rate or budget denial releases a still-`reserved` slot; no receipt exists and the provider has not been called.
+- If the process crashes after rate admission but before activation, the expired reservation can be released after exact receipt-absence verification. The rate unit may be conservatively consumed; no refund protocol is added in this milestone.
+- The provider is invoked only after activation commits.
+- If receipt/activation fails, no provider call is allowed and the reservation is released when safely possible.
+- A completed receipt is reused without a new slot or rate admission.
+- An existing started/uncertain receipt never starts another provider invocation.
+
+### 15.4 Recovery adapter contract
+
+Do not make cancellation/status methods mandatory on every capability implementation. Add an optional, trusted recovery interface for adapters that can establish provider state. It must return a typed result that distinguishes at least:
+
+- authoritative terminal success;
+- authoritative terminal failure;
+- cancellation acknowledged with a documented guarantee that execution has stopped;
+- still running;
+- unknown/unavailable.
+
+A generic HTTP 202, accepted cancellation request, timeout, local abort, or elapsed grace period is not terminal proof. Adapters without authoritative recovery support remain quarantined until authenticated operator reconciliation. The runtime must not automatically replay the uncertain operation.
+
+Pass the worker-owned `AbortSignal` through `ExecutionContext` to the capability. Abort is a cooperative stop request, not proof of provider termination and not grounds to release a slot.
+
+### 15.5 Policy activation and drift
+
+A capability registration with `concurrencyLimit` requires a tenant-bound durable concurrency store and a matching persisted policy row for the exact capability version. Missing or mismatched policy is a configuration error and fails closed; it must not silently fall back to ungoverned execution.
+
+A registration without `concurrencyLimit` retains current ungoverned behavior. Policy rows are provisioned/updated only by trusted host administration, never by planner input. Disabling/deleting a policy blocks new reservations while preserving existing slot records and recovery obligations.
+
+### 15.6 Contention response
+
+Return a distinct `concurrency_limited` execution error and do not automatically retry. Do not promise a `retryAfterMs`: active leases can expire into quarantine, so their expiry does not predict when capacity becomes reusable. A caller may retry a later objective attempt under existing authorization and idempotency rules; it must not cause automatic replay of an existing uncertain receipt.
+
+### 15.7 Initial bounds and compatibility
+
+Use bounded trusted configuration: `maxConcurrent` 1–1,000; `leaseDurationMs` 5,000–600,000; `recoveryGracePeriodMs` 0–86,400,000. Validate safe integers and reject invalid values at registration and persistence boundaries. These are operational guardrails, not promises that a lease or grace period ends provider execution.
+
+Migration `012` is additive. Existing registrations without concurrency policy and existing receipt rows retain their current semantics. Rollback must not drop slot/policy data while any non-released slot exists; operational rollback is forward-compatible code rollback, not destructive schema reversal.
+
+### 15.8 Revised acceptance gates
+
+In addition to section 13:
+
+- A `reserved` slot is released after crash only when its exact receipt is absent; an `active` slot is never released on receipt absence.
+- Slot activation and receipt insertion are one transaction.
+- Receipt completion and slot release are one transaction.
+- Receipt uncertainty and slot quarantine are one transaction.
+- Provider invocation is impossible before successful activation.
+- Local abort and lease expiry never release capacity.
+- Declared concurrency policy with missing/mismatched durable policy fails closed.
+- Forward, compensation, startup recovery, and operator resume share the same invocation coordinator.
+- PostgreSQL tests inject failures at every boundary between reservation, rate admission, budget reservation, activation, provider invocation, and finalization.
+
