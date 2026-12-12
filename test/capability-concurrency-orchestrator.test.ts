@@ -41,7 +41,7 @@ describe("Orchestrator capability concurrency", () => {
       },
     }]);
     const store = new MemoryExecutionStore();
-    const planner: Planner = { async createPlan() { return plan; } };
+    const planner: Planner = { async createPlan(input) { return { ...plan, objectiveId: input.id }; } };
     const policyEngine = new StaticPolicyEngine([{
       id: "task-grant", principal: "test", capability: "task.run", permissions: [],
       maxRisk: "low", allowedSideEffects: ["read_only"],
