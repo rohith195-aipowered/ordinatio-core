@@ -46,7 +46,7 @@ export interface ReferenceHostOptions {
   /** Trusted per-tenant budget policy; tenantBudgetId identifies its billing window. */
   resourceBudgetPolicy?(context: TenantContext): Promise<ResourceBudgetBinding>;
   /** Durable tenant-bound rate admission ledger, required by rate-limited capabilities. */
-  capabilityAdmissionStore?: CapabilityAdmissionStore & { tenantId?: string };
+  capabilityAdmissionStore?: CapabilityAdmissionStore & { readonly tenantId: string };
   /** Trusted operational availability resolver; degraded remains executable, disabled/unavailable fail closed. */
   capabilityAvailability?(context: TenantContext, capability: import("../core/types.js").Capability): Promise<CapabilityAvailability>;
   capabilities: CapabilityRegistration[];
@@ -89,7 +89,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   if (options.resourceBudgetPolicy && !options.resourceBudgetStore) {
     throw new Error("A tenant-bound ResourceBudgetStore is required when resource budget policies are enabled.");
   }
-  if (options.capabilityAdmissionStore?.tenantId && options.capabilityAdmissionStore.tenantId !== context.tenantId) {
+  if (options.capabilityAdmissionStore && options.capabilityAdmissionStore.tenantId !== context.tenantId) {
     throw new Error("Capability admission store tenant does not match the verified host tenant.");
   }
   if (options.capabilities.some((capability) => capability.rateLimit) && !options.capabilityAdmissionStore) {
