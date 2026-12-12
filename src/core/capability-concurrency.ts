@@ -48,7 +48,8 @@ export type CapabilityTerminalOutcome =
   | { status: "completed"; result: CapabilityResult }
   | { status: "failed"; error: string }
   | { status: "reconciled"; outcome: "completed"; result: CapabilityResult }
-  | { status: "reconciled"; outcome: "failed"; error: string };
+  | { status: "reconciled"; outcome: "failed"; error: string }
+  | { status: "reconciled"; outcome: "retry"; error: string };
 
 export interface CapabilityConcurrencyStore {
   /** Trusted provisioning operation; policy changes serialize with reservations. */
@@ -197,7 +198,9 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     if (!receipt || receipt.status !== "uncertain") throw new Error("Only an uncertain receipt can be authoritatively reconciled.");
     this.receipts.set(current.receiptKey, outcome.status === "completed" || (outcome.status === "reconciled" && outcome.outcome === "completed")
       ? { status: "completed", result: structuredClone(outcome.result) }
-      : { status: "failed", error: outcome.error });
+      : outcome.status === "reconciled" && outcome.outcome === "retry"
+        ? { status: "reconciled", error: outcome.error }
+        : { status: "failed", error: outcome.error });
     current.state = "released";
     this.slots.set(current.slotId, current);
   }
