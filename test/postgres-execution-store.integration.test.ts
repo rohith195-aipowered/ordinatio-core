@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
-import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";\nimport { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capability-concurrency-store.js";
+import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
+import { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capability-concurrency-store.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -39,7 +40,8 @@ integration("PostgresExecutionStore integration", () => {
     const migration5 = await readFile("src/db/migrations/005_tenant_row_level_security.sql", "utf8");
     const migration6 = await readFile("src/db/migrations/006_run_snapshot_versioning.sql", "utf8");
     const migration7 = await readFile("src/db/migrations/007_reconciliation_receipts.sql", "utf8");
-    const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");\n    const migration12 = await readFile("src/db/migrations/012_capability_concurrency.sql", "utf8");
+    const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");
+    const migration12 = await readFile("src/db/migrations/012_capability_concurrency.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -47,7 +49,8 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration5);
     await pool.query(migration6);
     await pool.query(migration7);
-    await pool.query(migration10);\n    await pool.query(migration12);
+    await pool.query(migration10);
+    await pool.query(migration12);
     const role = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
     if (role.rows.length === 0) await pool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
@@ -928,4 +931,4 @@ integration("PostgresExecutionStore integration", () => {
     expect((await concurrency.reserve({ ...base, runId: `${isolatedRunId}-next`, receiptKey: `${isolatedRunId}-next:refund:compensation` })).status).toBe("reserved");
     await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
   });
-\n
+
