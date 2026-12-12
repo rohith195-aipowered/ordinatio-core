@@ -1,3 +1,5 @@
+import type { ContextSnapshot } from "./business-context.js";
+
 export type RiskLevel = "low" | "medium" | "high";
 export type RunStatus = "planned" | "awaiting_approval" | "running" | "succeeded" | "failed" | "rejected" | "interrupted";
 export type StepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped" | "interrupted";
@@ -11,6 +13,8 @@ export interface Objective {
   constraints?: string[];
   requestedBy: string;
   context?: Record<string, unknown>;
+  /** Immutable, tenant-authorized business facts used to interpret and execute this objective. */
+  businessContext?: ContextSnapshot;
 }
 export interface PlannedStep {
   id: string;
