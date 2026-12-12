@@ -122,6 +122,11 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   const worker = new WorkerRuntime({
     store,
     workerId: options.workerId,
+    ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+    ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
+      if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
+      return options.capabilityAvailability!(context, capability);
+    } } : {}),
     ...(options.leaseDurationMs !== undefined ? { leaseDurationMs: options.leaseDurationMs } : {}),
   });
 
@@ -210,6 +215,11 @@ export function createReferenceHost(options: ReferenceHostOptions) {
           policyEngine: options.policyEngine,
           approvalGate: options.approvalGate,
           ...(options.leaseDurationMs !== undefined ? { leaseMs: options.leaseDurationMs } : {}),
+          ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+          ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
+            if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
+            return options.capabilityAvailability!(context, capability);
+          } } : {}),
         },
       );
     },
