@@ -40,16 +40,17 @@ Last updated: 2026-12-12
 
 ## Explicit boundaries / follow-up review
 - Fixed-window rate limiting is the implemented algorithm; it is not a token bucket or rolling-window limiter.
-- This slice governs forward capability invocation. Confirm compensation-path coverage during review before declaring all capability execution paths governed.
+- Capability admission now governs both forward and compensation invocations. The saga path applies the trusted availability resolver and durable rate ledger after policy/approval but before starting a new compensation receipt. Completed receipts are reused without another quota consume.
+- Admission-only denials append `saga.compensation.interrupted` with `admissionBlocked: true` and `providerInvoked: false`, create no compensation receipt, and are surfaced in the saga lifecycle. The control plane permits explicit operator resumption from this state without inventing a provider reconciliation; uncertain provider receipts still require the existing operator reconciliation flow.
+- The same dependencies are threaded through automatic orchestrator compensation, startup saga recovery, operator resume, and the reference host/worker composition root.
 - Degraded is an allowed execution state; availability telemetry/automatic degradation decisions remain host responsibilities.
 - Availability is supplied by a trusted host callback, never by planner output.
 - Memory admission is not suitable for multi-process production enforcement; use PostgreSQL.
 - Do not automatically replay uncertain receipts because a rate-limit window has reset.
 
 ## Validation
-- CI #374 passed on exact final code/test head `6234b2dab08696d084b12f36c787408660e12ade`: typecheck, full unit/integration suite including PostgreSQL 16 concurrency/RLS tests, and production build.
-- Earlier CI attempts exposed an incorrect policy fixture in the new orchestrator test; the fixture was corrected and the final run passed.
-- A later handoff-only documentation commit does not change source or tests.
+- CI #374 passed on the earlier forward-admission code/test head `6234b2dab08696d084b12f36c787408660e12ade`.
+- Compensation-path admission and resumption tests have now been added; rerun typecheck, the full suite including PostgreSQL 16 integration, and production build on the updated PR head before treating GAP-009 as validated.
 - No local test execution is claimed.
 
 ## Working protocol
