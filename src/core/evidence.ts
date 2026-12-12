@@ -310,6 +310,7 @@ export interface EvidenceVerificationSummary {
 }
 
 export function summarizeEvidenceVerification(input: {
+  tenantId: string;
   runId: string;
   satisfiedCriteria: readonly string[];
   evidenceByCriterion?: Record<string, readonly string[]>;
@@ -326,7 +327,7 @@ export function summarizeEvidenceVerification(input: {
   }
 
   const artifactsById = new Map(input.artifacts
-    .filter((artifact) => artifact.runId === input.runId)
+    .filter((artifact) => artifact.tenantId === input.tenantId && artifact.runId === input.runId)
     .map((artifact) => [artifact.id, artifact]));
   const traceableCriteria: string[] = [];
   const attestedCriteria: string[] = [];
