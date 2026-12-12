@@ -299,6 +299,10 @@ export class Orchestrator {
     const policy = this.dependencies.capabilityRegistry?.resolve(capability.id, version).concurrencyLimit;
     if (!store || !policy) throw new Error("Concurrency lease renewal requires its durable store and registered policy.");
     let current = reservation;
+    const initialRenewal = await store.renew(current);
+    if (!initialRenewal) throw new Error("Capability concurrency lease expired before provider invocation.");
+    current = initialRenewal;
+    onRenew(initialRenewal);
     let renewalInFlight = false;
     const controller = new AbortController();
     const abortFromParent = () => controller.abort(context.signal?.reason ?? new Error("Capability execution was cancelled."));
