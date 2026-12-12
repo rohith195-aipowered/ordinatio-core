@@ -57,17 +57,13 @@ describe("Capability concurrency lifecycle", () => {
   it("releases expired reservations without receipts but quarantines expired active work", async () => {
     let clock = new Date("2026-12-12T00:00:00.000Z");
     const store = new MemoryCapabilityConcurrencyStore(() => clock);
-    await store.setPolicy({ tenantId: identity.tenantId, capabilityId: identity.capabilityId, capabilityVersion: identity.capabilityVersion, policy });
+    await store.setPolicy({ tenantId: identity.tenantId, capabilityId: identity.capabilityId, capabilityVersion: identity.capabilityVersion, policy: { ...policy, maxConcurrent: 2 } });
     const reserved = await store.reserve({ ...identity, runId: "reserved-run", receiptKey: "reserved-run:charge" });
     if (reserved.status !== "reserved") throw new Error("expected reservation");
-    const activeReservation = await store.reserve({ ...identity, runId: "active-run", receiptKey: "active-run:charge" });
-    if (activeReservation.status !== "limited") {
-      // Increase capacity for this independent recovery fixture.
-      await store.setPolicy({ tenantId: identity.tenantId, capabilityId: identity.capabilityId, capabilityVersion: identity.capabilityVersion, policy: { ...policy, maxConcurrent: 2 } });
-    }
-    const activeReserved = activeReservation.status === "reserved" ? activeReservation : await store.reserve({ ...identity, runId: "active-run", receiptKey: "active-run:charge" });
+    const activeReserved = await store.reserve({ ...identity, runId: "active-run", receiptKey: "active-run:charge" });
     if (activeReserved.status !== "reserved") throw new Error("expected active reservation");
     const active = await store.activate(activeReserved.reservation);
+    await store.setPolicy({ tenantId: identity.tenantId, capabilityId: identity.capabilityId, capabilityVersion: identity.capabilityVersion, policy });
     clock = new Date(clock.getTime() + 31_000);
     expect(await store.recoverExpiredSlots()).toEqual({ releasedReservations: 1, quarantined: 1 });
     expect(await store.getReceipt({ tenantId: identity.tenantId, receiptKey: "active-run:charge", attempt: 1 })).toMatchObject({ status: "uncertain" });
