@@ -37,7 +37,8 @@
 - CI run #430 exposed lifecycle typing and test placement issues; those were corrected.
 - CI run #438 exposed memory receipt typing; that was corrected.
 - CI run #442 exposed receipt-attempt typing; that was corrected.
-- Latest CI run #444: TypeScript typecheck passed; unit/integration tests are running; build has not yet been observed.
+- CI run #444: TypeScript typecheck passed; tests exposed two issues — memory receipt lookups still used an unscoped legacy key, and migration grants assumed the application role already existed. Both were corrected: all memory receipt transitions now use tenant/key/attempt identity, and migration 012 conditionally grants privileges only when `ordinatio_app` already exists.
+- CI run #450 is validating those fixes plus an explicit expired-reservation/active-slot reaper integration test. Its test and build results are not yet available.
 - Do not claim full CI success until the current run completes. No local test execution is claimed.
 
 ## Remaining work / review gates
