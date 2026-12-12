@@ -22,14 +22,14 @@ See [ORDINATIO Product & Technical Specification](./PRODUCT_SPEC.md) for the pro
 
 
 
-## GAP-008 — Evidence & Verification Contract (in progress)
+## GAP-008 — Evidence & Verification Contract
 
 Evidence is modeled as immutable, tenant- and run-scoped artifacts with provenance and a canonical SHA-256 content hash. Capability outputs are captured automatically after successful receipt completion, including recovery from a completed receipt. Evidence writes use deterministic per-step-attempt IDs and idempotent content matching. The evaluator receives the run's evidence artifacts and must reference at least one artifact for each criterion it marks satisfied. These references establish traceability, not independent verification: agent/capability output remains unverified until a separate verifier records a decision bound to the exact artifact hash. PostgreSQL persistence enforces tenant RLS and immutable records. A host-configured `EvidenceVerificationCoordinator` can run independent or human verifier adapters; only those verifier classes may record a `verified` verdict, and a source cannot verify its own artifact. A trusted verification policy can require qualifying verified artifacts for every satisfied criterion (the default) or a named subset of objective criteria; invalid criterion names and insufficient evidence fail closed.
 
 ## Current engineering slice
 
 - Structured objective and success-criteria contract
-- Evidence artifact and verification contracts with provenance, canonical content hashes, append-only verification history, in-memory and PostgreSQL adapters, automatic capability-output capture, recovery-safe idempotency, and evaluator-to-evidence references (GAP-008 in progress)
+- Evidence artifact and verification contracts with provenance, canonical content hashes, append-only verification history, in-memory and PostgreSQL adapters, automatic capability-output capture, recovery-safe idempotency, evaluator-to-evidence references, separate-process persistence coverage, and run-level verification summaries (GAP-008)
 - Provider-independent planner and evaluator interfaces
 - Execution-plan validation and dependency-cycle detection
 - Versioned capability registry with input/output contracts, side-effect and idempotency metadata
