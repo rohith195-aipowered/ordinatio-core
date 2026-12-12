@@ -100,7 +100,7 @@ integration("PostgresEvidenceStore integration", () => {
       '  if (rows.length !== 1 || rows[0].artifactHash !== process.env.EVIDENCE_HASH || rows[0].verdict !== "verified") throw new Error("Persisted verification decision was not recovered in the new process.");',
       '  process.stdout.write(JSON.stringify(rows[0]));',
       '} finally { await pool.end(); }',
-    ].join("\\n");
+    ].join("\n");
     const child = spawnSync(process.execPath, ["--import", "tsx/esm", "--input-type=module", "-e", script], {
       cwd: process.cwd(),
       encoding: "utf8",
