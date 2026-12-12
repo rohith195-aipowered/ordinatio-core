@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_evidence_verifications (
   verifier_kind TEXT NOT NULL CHECK (verifier_kind IN ('independent','human','provider','runtime','agent')),
   verifier_identity TEXT NOT NULL, verifier_version TEXT, method TEXT NOT NULL, rationale TEXT NOT NULL,
   checked_at TIMESTAMPTZ NOT NULL, recorded_at TIMESTAMPTZ NOT NULL,
+  CHECK (verdict <> 'verified' OR verifier_kind IN ('independent','human')),
   PRIMARY KEY (tenant_id, run_id, verification_id),
   FOREIGN KEY (tenant_id, run_id, evidence_id, artifact_hash)
     REFERENCES ordinatio_evidence_artifacts(tenant_id, run_id, evidence_id, content_hash) ON DELETE RESTRICT
@@ -45,3 +46,28 @@ BEGIN
     EXECUTE format('CREATE POLICY ordinatio_tenant_isolation ON %I USING (tenant_id = current_setting(''ordinatio.tenant_id'', true)) WITH CHECK (tenant_id = current_setting(''ordinatio.tenant_id'', true))', t);
   END LOOP;
 END $$;
+
+-- Enforce trusted verifier class and source/verifier separation even for direct SQL writes.
+CREATE OR REPLACE FUNCTION ordinatio_validate_evidence_verification()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE artifact_source_identity TEXT;
+BEGIN
+  IF NEW.verdict = 'verified' AND NEW.verifier_kind NOT IN ('independent','human') THEN
+    RAISE EXCEPTION 'Only independent or human verifiers may mark evidence verified';
+  END IF;
+  SELECT source_identity INTO artifact_source_identity
+    FROM ordinatio_evidence_artifacts
+    WHERE tenant_id = NEW.tenant_id AND run_id = NEW.run_id AND evidence_id = NEW.evidence_id;
+  IF artifact_source_identity IS NULL THEN
+    RAISE EXCEPTION 'Evidence artifact does not exist for verification';
+  END IF;
+  IF NEW.verdict = 'verified' AND NEW.verifier_identity = artifact_source_identity THEN
+    RAISE EXCEPTION 'An evidence source cannot verify its own artifact';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS ordinatio_evidence_verification_trusted_verifier ON ordinatio_evidence_verifications;
+CREATE TRIGGER ordinatio_evidence_verification_trusted_verifier
+  BEFORE INSERT ON ordinatio_evidence_verifications
+  FOR EACH ROW EXECUTE FUNCTION ordinatio_validate_evidence_verification();
