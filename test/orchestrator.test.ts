@@ -306,6 +306,7 @@ describe("Orchestrator", () => {
     const execute = vi.fn(async () => ({ output: { done: true }, summary: "must not execute again" }));
     const resumed = await makeOrchestrator({
       store: executionStore, evidenceStore,
+      policyEngine: { async evaluate() { return { effect: "allow" as const, requiresApproval: false, reason: "recovery test grant", policyId: "recovery-test" }; } },
       capabilities: [{ id: "task.run", description: "Runs task", risk: "low", execute }],
       evaluator: {
         async evaluate(_objective, _plan, _results, evidence) {
