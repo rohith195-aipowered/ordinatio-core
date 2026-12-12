@@ -10,7 +10,7 @@ Last updated: 2026-12-12
 - GAP-008 PR: https://github.com/rohith195-aipowered/ordinatio-core/pull/14
 - PR #14 is intended to remain open until implementation and CI are complete; do not merge without explicit user approval.
 - Current implementation includes core evidence contracts, PostgreSQL persistence, automatic capability output capture, and evaluation references.
-- CI run #302 passed for the initial evidence-contract foundation (typecheck, unit tests, PostgreSQL integration, production build). Subsequent runtime-integration commits require a fresh CI verification.
+- CI run #302 passed for the initial evidence-contract foundation (typecheck, unit tests, PostgreSQL integration, production build). CI run #315 failed typecheck on a regression that has since been restored; verify the fresh run on the latest branch head before relying on the runtime integration.
 
 ## Product/architecture invariants
 - ExecutionStore remains the sole source of truth for run execution state and capability receipts.
@@ -21,6 +21,15 @@ Last updated: 2026-12-12
 - An agent cannot mark evidence verified.
 - Evidence references in an evaluation establish traceability only; they do not themselves prove independent verification.
 - No automatic external side-effect replay: recovery reuses completed capability receipts.
+
+## Latest implementation status
+- Automatic capability-output evidence capture now runs after successful capability completion.
+- Completed receipts are used to reconstruct evidence during resume without re-executing the capability.
+- Evidence-aware evaluators receive all run artifacts and must attach evidence IDs to each satisfied criterion.
+- Added trusted `independent` and `human` verifier adapter coordinator; `agent`, `provider`, and `runtime` classes cannot produce a `verified` verdict.
+- Verification policy can require a minimum number of verified artifacts per satisfied criterion from explicitly allowed trusted verifier kinds.
+- Verifier replay checks existing decisions to avoid duplicate verification writes after recovery.
+- CI run #315 failed at typecheck because an edit removed the existing budget-approval and capability-timeout methods. Those methods have been restored in the current branch commit `fb9c0e8e0fff3043aa663e5568dc2cbcad504c18`; a fresh CI run is still required.
 
 ## Implemented in PR #14
 1. `src/core/evidence.ts`
@@ -63,7 +72,7 @@ Last updated: 2026-12-12
 - This still does not make those artifacts independently verified. A separate verifier must append a verification decision.
 
 ## Remaining GAP-008 work
-1. Implement a verifier adapter contract and verification policy:
+1. Harden the verifier adapter contract and verification policy:
    - distinguish independent verifier, human, provider, runtime, and agent identity;
    - ensure only trusted verifier classes can produce a verified verdict;
    - prevent same-identity/self-verification and ideally define independence policy.
