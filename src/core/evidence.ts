@@ -38,6 +38,8 @@ export interface EvidenceVerificationPolicy {
   allowedVerifierKinds: TrustedEvidenceVerifierKind[];
   /** Minimum distinct artifacts with qualifying verification required per satisfied criterion. */
   minimumVerifiedArtifactsPerCriterion: number;
+  /** When omitted, every satisfied criterion requires verification. Otherwise only these objective criteria do. */
+  requiredCriteria?: string[];
 }
 
 export interface EvidenceVerifierAdapter {
@@ -163,6 +165,11 @@ export function validateEvidenceVerificationPolicy(policy: EvidenceVerificationP
   }
   if (!Number.isSafeInteger(policy.minimumVerifiedArtifactsPerCriterion) || policy.minimumVerifiedArtifactsPerCriterion < 1) {
     throw new Error("minimumVerifiedArtifactsPerCriterion must be a positive safe integer.");
+  }
+  if (policy.requiredCriteria !== undefined && (!Array.isArray(policy.requiredCriteria) ||
+      policy.requiredCriteria.some((criterion) => typeof criterion !== "string" || !criterion.trim()) ||
+      new Set(policy.requiredCriteria).size !== policy.requiredCriteria.length)) {
+    throw new Error("Evidence verification requiredCriteria must contain unique, non-empty criterion names.");
   }
 }
 
