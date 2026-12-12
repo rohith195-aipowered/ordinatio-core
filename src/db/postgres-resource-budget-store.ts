@@ -150,7 +150,8 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
         [tenantId, runId],
       );
       const run = runResult.rows[0];
-      if (!run || !tenant) throw new Error("Tenant or run resource budget scope is missing.");
+      const tenantBudgetId = preview.tenant_budget_id;
+      if (!run || !tenant || !tenantBudgetId) throw new Error("Tenant or run resource budget scope is missing.");
       const elapsed = Date.now() - Date.parse(new Date(run.created_at).toISOString());
       if (!Number.isFinite(elapsed) || elapsed > Number(run.max_run_duration_ms)) throw new Error("Run resource budget exceeded: duration limit.");
       for (const [label, row] of [["Tenant", tenant], ["Run", run]] as const) {
