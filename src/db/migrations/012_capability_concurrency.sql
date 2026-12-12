@@ -67,6 +67,3 @@ DROP POLICY IF EXISTS ordinatio_tenant_isolation ON ordinatio_execution_slots;
 CREATE POLICY ordinatio_tenant_isolation ON ordinatio_execution_slots
   USING (tenant_id = current_setting('ordinatio.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('ordinatio.tenant_id', true));
-
-GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_capability_concurrency_policies TO ordinatio_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_execution_slots TO ordinatio_app;
