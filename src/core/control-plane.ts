@@ -197,6 +197,43 @@ export async function resumeSagaCompensation(
   if (admissionBlockedResume && !request.operatorId?.trim()) {
     throw new Error("An authenticated operator identity is required to resume an admission-blocked saga.");
   }
+  if (admissionBlockedResume) {
+    const blockEvent = events.filter((event) =>
+      event.type === "saga.compensation.interrupted" &&
+      event.payload?.admissionBlocked === true &&
+      event.payload?.providerInvoked === false &&
+      event.sequence < (lastLifecycle?.sequence ?? 0),
+    ).at(-1);
+    if (!blockEvent?.stepId) {
+      throw new Error("A durable compensation admission-block event is required; lifecycle metadata alone cannot authorize resumption.");
+    }
+    const blockedOriginal = run.steps.find((item) => item.step.id === blockEvent.stepId);
+    if (!blockedOriginal || blockedOriginal.status !== "succeeded" || !blockedOriginal.result) {
+      throw new Error("The admission-block event must reference a successful forward step.");
+    }
+    const forward = dependencies.registry.resolve(blockedOriginal.step.capability, blockedOriginal.step.capabilityVersion);
+    if (!forward.compensationCapability) throw new Error("The blocked forward capability has no registered compensation.");
+    const compensation = dependencies.registry.resolve(forward.compensationCapability);
+    if (blockEvent.payload?.compensationCapability !== compensation.id) {
+      throw new Error("The admission-block event does not match the registered compensation capability.");
+    }
+    const compensationInput = {
+      originalStepId: blockedOriginal.step.id,
+      originalInput: blockedOriginal.step.input,
+      originalOutput: blockedOriginal.result.output,
+      originalSummary: blockedOriginal.result.summary,
+      originalIdempotencyKey: `${run.id}:${blockedOriginal.step.id}`,
+    };
+    const receipt = await store.getCapabilityReceipt(`${run.id}:${blockedOriginal.step.id}:compensation`);
+    if (receipt && (receipt.payloadHash !== hashCapabilityPayload(compensationInput) ||
+        !["reconciled", "completed"].includes(receipt.status))) {
+      throw new Error("The blocked compensation has an uncertain or mismatched receipt and requires operator reconciliation.");
+    }
+    if (receipt?.status === "completed" && receipt.result) {
+      dependencies.registry.validateResult(compensation, receipt.result);
+    }
+    resumeFromStepId = blockedOriginal.step.id;
+  }
   if (!admissionBlockedResume) {
     const reconciliationBoundary = recoveringInitialSaga || recoveringSagaFailure
       ? (lastLifecycle?.sequence ?? 0)
