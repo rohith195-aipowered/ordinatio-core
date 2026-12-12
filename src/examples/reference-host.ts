@@ -1,4 +1,6 @@
 import type { CapabilityRegistration } from "../core/capability-registry.js";
+import { BusinessContextResolver } from "../core/business-context.js";
+import type { BusinessContextStore } from "../core/business-context.js";
 import type { ExecutionStore } from "../core/execution-store.js";
 import {
   reconcileInterruptedCompensation,
@@ -33,6 +35,10 @@ export interface ReferenceHostOptions {
   workerId: string;
   /** Construct the backing store only after the trusted tenant context is resolved. */
   createStore(tenantId: string): ExecutionStore;
+  /** Optional tenant-bound authoritative Business Context store. */
+  businessContextStore?: BusinessContextStore;
+  /** Trusted authorization adapter; omitted permissions default to least privilege. */
+  businessContextPermissions?(context: TenantContext): Promise<string[]>;
   capabilities: CapabilityRegistration[];
   planner: Planner;
   evaluator: Evaluator;
@@ -43,7 +49,7 @@ export interface ReferenceHostOptions {
   leaseDurationMs?: number;
 }
 
-export type ObjectiveSubmission = Omit<Objective, "tenantId" | "requestedBy">;
+export type ObjectiveSubmission = Omit<Objective, "tenantId" | "requestedBy" | "businessContext">;
 
 export interface ReferenceHostStartup {
   recoveredRuns: RunRecord[];
@@ -64,6 +70,9 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   const context = resolveTenantContext(options.identity, options.tenantId);
   const backingStore = options.createStore(context.tenantId);
   const store = new TenantExecutionStore(context.tenantId, backingStore);
+  if (options.businessContextStore && options.businessContextStore.tenantId !== context.tenantId) {
+    throw new Error("Business Context store tenant does not match the verified host tenant.");
+  }
   const registry = new CapabilityRegistry(options.capabilities);
   const orchestrator = new Orchestrator({
     planner: options.planner,
@@ -72,6 +81,12 @@ export function createReferenceHost(options: ReferenceHostOptions) {
     policyEngine: options.policyEngine,
     approvalGate: options.approvalGate,
     store,
+    ...(options.businessContextStore ? {
+      businessContextResolver: new BusinessContextResolver(options.businessContextStore),
+      businessContextPermissions: async () => options.businessContextPermissions
+        ? options.businessContextPermissions(context)
+        : [],
+    } : {}),
   });
   const worker = new WorkerRuntime({
     store,
@@ -110,8 +125,10 @@ export function createReferenceHost(options: ReferenceHostOptions) {
     /** Tenant and principal are injected from verified identity, never caller payload. */
     async submit(submission: ObjectiveSubmission): Promise<RunRecord> {
       assertStarted();
+      // Strip any runtime-supplied snapshot even if an untyped caller bypasses ObjectiveSubmission.
+      const { businessContext: _untrustedSnapshot, ...safeSubmission } = submission as ObjectiveSubmission & { businessContext?: unknown };
       const objective: Objective = {
-        ...submission,
+        ...safeSubmission,
         tenantId: context.tenantId,
         requestedBy: context.principalId,
       };
