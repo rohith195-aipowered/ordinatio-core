@@ -93,7 +93,8 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
         if (new Date(row.created_at).toISOString() !== new Date(createdAt).toISOString() ||
             Number(row.cost_limit_micros) !== policy.runMaxCostMicros ||
             row.max_capability_calls !== policy.runMaxCapabilityCalls || row.max_steps !== policy.runMaxSteps ||
-            Number(row.max_run_duration_ms) !== policy.maxRunDurationMs || row.planned_steps !== plannedSteps) {
+            Number(row.max_run_duration_ms) !== policy.maxRunDurationMs || row.planned_steps !== plannedSteps ||
+            row.tenant_budget_id !== policy.tenantBudgetId) {
           throw new Error("Persisted resource budget binding does not match the resumed run.");
         }
         await client.query("COMMIT");
@@ -152,6 +153,15 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
       const run = runResult.rows[0];
       const tenantBudgetId = preview.tenant_budget_id;
       if (!run || !tenant || !tenantBudgetId) throw new Error("Tenant or run resource budget scope is missing.");
+      const racedReservation = await client.query<ReservationRow>(
+        "SELECT * FROM ordinatio_resource_budget_reservations WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 FOR UPDATE",
+        [tenantId, runId, stepId, attempt],
+      );
+      if (racedReservation.rows[0]) {
+        if (Number(racedReservation.rows[0].reserved_cost_micros) !== amountMicros) throw new Error("Resource reservation amount changed for the same capability attempt.");
+        await client.query("COMMIT");
+        return this.mapReservation(racedReservation.rows[0]);
+      }
       const elapsed = Date.now() - Date.parse(new Date(run.created_at).toISOString());
       if (!Number.isFinite(elapsed) || elapsed > Number(run.max_run_duration_ms)) throw new Error("Run resource budget exceeded: duration limit.");
       for (const [label, row] of [["Tenant", tenant], ["Run", run]] as const) {
