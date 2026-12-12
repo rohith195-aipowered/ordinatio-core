@@ -306,27 +306,30 @@ export async function compensateRun(
     };
     dependencies.signal?.addEventListener("abort", abort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let renewalInFlight = false;
+    let renewalInFlight: Promise<void> | undefined;
     const heartbeat = activeSlot && item.capability.concurrencyLimit && dependencies.capabilityConcurrencyStore
-      ? setInterval(async () => {
+      ? setInterval(() => {
           if (renewalInFlight || controller.signal.aborted || !activeSlot) return;
-          renewalInFlight = true;
-          try {
-            const renewed = await dependencies.capabilityConcurrencyStore!.renew(activeSlot);
-            if (!renewed) {
-              const reason = new Error("Compensation concurrency lease was lost; provider result is no longer authoritative.");
+          renewalInFlight = (async () => {
+            try {
+              const renewed = await dependencies.capabilityConcurrencyStore!.renew(activeSlot!);
+              if (!renewed) {
+                const reason = new Error("Compensation concurrency lease was lost; provider result is no longer authoritative.");
+                controller.abort(reason);
+                rejectCancellation(reason);
+              } else activeSlot = renewed;
+            } catch (error) {
+              const reason = error instanceof Error ? error : new Error(String(error));
               controller.abort(reason);
               rejectCancellation(reason);
-            } else activeSlot = renewed;
-          } catch (error) {
-            const reason = error instanceof Error ? error : new Error(String(error));
-            controller.abort(reason);
-            rejectCancellation(reason);
-          } finally {
-            renewalInFlight = false;
-          }
+            }
+          })().finally(() => { renewalInFlight = undefined; });
         }, Math.max(1_000, Math.floor(item.capability.concurrencyLimit.leaseDurationMs / 3)))
       : undefined;
+    const stopHeartbeat = async (): Promise<void> => {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      if (renewalInFlight) await renewalInFlight;
+    };
     try {
       if (dependencies.signal?.aborted) abort();
       if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Saga compensation cancelled.");
@@ -345,6 +348,8 @@ export async function compensateRun(
         }, item.capability.timeoutMs);
       });
       const result: CapabilityResult = await Promise.race([execution, timeout, cancellation]);
+      await stopHeartbeat();
+      if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Compensation concurrency lease was lost.");
       dependencies.registry.validateResult(item.capability, result);
       if (activeSlot && dependencies.capabilityConcurrencyStore) {
         await dependencies.capabilityConcurrencyStore.complete(activeSlot, result);
@@ -355,6 +360,7 @@ export async function compensateRun(
       });
       compensatedStepIds.push(item.original.step.id);
     } catch (error) {
+      await stopHeartbeat();
       const reason = error instanceof Error ? error.message : String(error);
       if (activeSlot && dependencies.capabilityConcurrencyStore) {
         await dependencies.capabilityConcurrencyStore.quarantine(activeSlot, reason);
@@ -374,7 +380,7 @@ export async function compensateRun(
         failedStepId: item.original.step.id, reason };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
-      if (heartbeat !== undefined) clearInterval(heartbeat);
+      await stopHeartbeat();
       dependencies.signal?.removeEventListener("abort", abort);
     }
   }
