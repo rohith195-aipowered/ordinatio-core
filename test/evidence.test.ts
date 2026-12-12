@@ -154,16 +154,21 @@ describe("Evidence contract", () => {
     expect(verified.status).toBe("independently_verified");
     expect(verified.verifiedArtifactCount).toBe(1);
 
+    const unverifiedArtifact = await store.appendArtifact({
+      ...artifact, id: "evidence-2", claim: "The launch checklist is prepared.",
+      source: { type: "provider_receipt", identity: "launch-system" },
+    });
     const partiallyVerified = summarizeEvidenceVerification({
       tenantId: "tenant-a", runId: "run-a",
       satisfiedCriteria: ["Research is complete", "Launch is ready"],
       evidenceByCriterion: {
         "Research is complete": [saved.id],
-        "Launch is ready": [saved.id],
+        "Launch is ready": [unverifiedArtifact.id],
       },
-      artifacts: [saved], verifications: [checked],
+      artifacts: [saved, unverifiedArtifact], verifications: [checked],
     });
-    expect(partiallyVerified.status).toBe("independently_verified");
+    expect(partiallyVerified.status).toBe("partially_verified");
+    expect(partiallyVerified.independentlyVerifiedCriteria).toEqual(["Research is complete"]);
 
     const missing = summarizeEvidenceVerification({
       tenantId: "tenant-a", runId: "run-a", satisfiedCriteria: ["Research is complete", "Launch is ready"],
