@@ -27,6 +27,7 @@ export class WorkerRuntime {
     now?: () => Date;
     createId?: () => string;
   } = {}): Promise<RunRecord[]> {
+    await this.options.capabilityConcurrencyStore?.recoverExpiredSlots();
     return recoverInterruptedRuns(this.options.store, {
       ...options,
       workerId: this.options.workerId,
@@ -49,6 +50,7 @@ export class WorkerRuntime {
     capabilityConcurrencyStore?: CapabilityConcurrencyStore;
     capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
   }): Promise<SagaRecoveryOutcome[]> {
+    await this.options.capabilityConcurrencyStore?.recoverExpiredSlots();
     return recoverInterruptedSagas(this.options.store, {
       ...dependencies,
       workerId: this.options.workerId,
@@ -60,6 +62,7 @@ export class WorkerRuntime {
   }
 
   async claimNext(): Promise<ClaimedRun | null> {
+    await this.options.capabilityConcurrencyStore?.recoverExpiredSlots();
     // Repeat the lease-fenced recovery scan on each polling cycle. If another
     // worker dies after this process starts, its lease will eventually expire
     // and this worker can recover the abandoned run without requiring a restart.
