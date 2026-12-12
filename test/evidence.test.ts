@@ -134,6 +134,17 @@ describe("Evidence contract", () => {
     expect(traceable.traceableCriteria).toEqual(["Research is complete"]);
     expect(traceable.independentlyVerifiedCriteria).toEqual([]);
 
+    const capabilityStore = new MemoryEvidenceStore("tenant-a");
+    const capabilityOnly = await capabilityStore.appendArtifact({
+      ...artifact, id: "capability-only", source: { type: "capability_output", identity: "research-agent" },
+    });
+    const capabilitySummary = summarizeEvidenceVerification({
+      tenantId: "tenant-a", runId: "run-a", satisfiedCriteria: ["Research is complete"],
+      evidenceByCriterion: { "Research is complete": [capabilityOnly.id] },
+      artifacts: [capabilityOnly], verifications: [],
+    });
+    expect(capabilitySummary.status).toBe("traceable");
+
     const checked = await store.appendVerification(verification());
     const verified = summarizeEvidenceVerification({
       tenantId: "tenant-a", runId: "run-a", satisfiedCriteria: ["Research is complete"],
@@ -142,6 +153,17 @@ describe("Evidence contract", () => {
     });
     expect(verified.status).toBe("independently_verified");
     expect(verified.verifiedArtifactCount).toBe(1);
+
+    const partiallyVerified = summarizeEvidenceVerification({
+      tenantId: "tenant-a", runId: "run-a",
+      satisfiedCriteria: ["Research is complete", "Launch is ready"],
+      evidenceByCriterion: {
+        "Research is complete": [saved.id],
+        "Launch is ready": [saved.id],
+      },
+      artifacts: [saved], verifications: [checked],
+    });
+    expect(partiallyVerified.status).toBe("independently_verified");
 
     const missing = summarizeEvidenceVerification({
       tenantId: "tenant-a", runId: "run-a", satisfiedCriteria: ["Research is complete", "Launch is ready"],
