@@ -27,9 +27,11 @@ Last updated: 2026-12-12
 - Completed receipts are used to reconstruct evidence during resume without re-executing the capability.
 - Evidence-aware evaluators receive all run artifacts and must attach evidence IDs to each satisfied criterion.
 - Added trusted `independent` and `human` verifier adapter coordinator; `agent`, `provider`, and `runtime` classes cannot produce a `verified` verdict.
-- Verification policy can require a minimum number of verified artifacts per satisfied criterion from explicitly allowed trusted verifier kinds.
+- Verification policy can require a minimum number of verified artifacts for all satisfied criteria or a configured subset via trusted `requiredCriteria`; unknown criterion names fail closed.
 - Verifier replay checks existing decisions to avoid duplicate verification writes after recovery. Adapter identity + version distinguish new verification revisions; coordinator asserts it is bound to the exact same tenant and EvidenceStore as the orchestrator.
-- CI run #315 failed at typecheck because an edit removed the existing budget-approval and capability-timeout methods. Those methods have been restored in the current branch commit `fb9c0e8e0fff3043aa663e5568dc2cbcad504c18`; a fresh CI run is still required.
+- PostgreSQL connection cleanup now awaits clearing the session-scoped tenant setting before returning a client to the pool; a failed reset destroys the connection. Unit tests cover setup/reset failure paths.
+- PostgreSQL integration coverage now checks tenant isolation for verification history, adapter reconstruction reads persisted decisions, and both evidence tables reject direct mutation.
+- Added criterion-scoped verification policy selection and validation; the default remains fail-closed for every satisfied criterion.
 
 ## Implemented in PR #14
 1. `src/core/evidence.ts`
@@ -72,27 +74,16 @@ Last updated: 2026-12-12
 - This still does not make those artifacts independently verified. A separate verifier must append a verification decision.
 
 ## Remaining GAP-008 work
-1. Harden the verifier adapter contract and verification policy:
-   - distinguish independent verifier, human, provider, runtime, and agent identity;
-   - ensure only trusted verifier classes can produce a verified verdict;
-   - prevent same-identity/self-verification and ideally define independence policy.
-2. Connect verification outcomes to evaluation:
-   - allow criteria to declare whether independent verification is required;
-   - block verified completion where required evidence is only an agent/capability assertion, rejected, or inconclusive.
-3. Harden PostgreSQL behavior:
-   - test append idempotency on duplicate artifact ID and conflict on changed content;
-   - test tenant RLS with app role and immutability trigger;
-   - inspect pool tenant-setting cleanup and failure handling.
-4. Add end-to-end integration tests for:
-   - capability receipt completed -> worker crash before evidence append -> resume -> one artifact, no duplicate execution;
-   - evidence verification survives process restart;
-   - evaluator cannot reference another tenant/run artifact;
-   - independent verification required by a success criterion.
-5. Re-run CI and inspect exact latest head SHA before reporting completion.
-6. Update PR body and this handoff document as work progresses.
+1. Add an end-to-end PostgreSQL-backed worker recovery test that crashes after receipt completion but before evidence append, then resumes with exactly one artifact and no capability replay.
+2. Add a true separate-process persistence test for verification decisions (the current adapter-reconstruction test proves persistence across adapter instances, not an OS process restart).
+3. Add explicit evaluator cross-run reference coverage at the orchestrator boundary.
+4. Run full CI on the latest exact PR head and inspect typecheck, unit tests, PostgreSQL integration tests, and production build. CI #333 passed on the pre-hardening baseline; the latest engineering commits still need a fresh run.
+5. Refresh PR #14 description and this handoff after CI results are available.
 
-## Next recommended engineering slice
-Implement trusted verifier adapters and a criterion-level verification policy. Do not claim a run is independently verified merely because a capability returned a success-shaped payload or an evaluator referenced it.
+## Latest engineering slice
+Criterion-scoped verification policy and PostgreSQL tenant-session lifecycle hardening are implemented in the branch. The global default remains strict: when `requiredCriteria` is omitted, every satisfied criterion needs the configured number of verified artifacts. A trusted policy may narrow verification to named objective criteria; unknown names, malformed lists, missing coordinators, and insufficient verified evidence fail closed.
+
+Do not claim a run is independently verified merely because a capability returned a success-shaped payload or an evaluator referenced it.
 
 ## Working protocol
 - Do real repository edits and tests, not pseudocode.
