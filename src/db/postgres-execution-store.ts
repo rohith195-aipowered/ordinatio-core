@@ -171,7 +171,7 @@ export class PostgresExecutionStore implements ExecutionStore {
           `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$3,
              reconciled_by=$4,reconciled_at=NOW()
            WHERE slot_id=$1 AND tenant_id=$2 AND state='quarantined'`,
-          [slotResult.rows[0].slot_id,this.tenantId,receiptUpdate.error ?? 'operator reconciliation',requestOperatorId(event)],
+          [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
         );
       }
       const sequenceResult = await client.query<{ last_sequence: string }>(
@@ -265,7 +265,7 @@ export class PostgresExecutionStore implements ExecutionStore {
           `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$3,
              reconciled_by=$4,reconciled_at=NOW()
            WHERE slot_id=$1 AND tenant_id=$2 AND state='quarantined'`,
-          [slotResult.rows[0].slot_id,this.tenantId,receiptUpdate.error ?? "operator reconciliation",requestOperatorId(event)],
+          [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
         );
       }
       const sequenceResult = await client.query<{ last_sequence: string }>(
