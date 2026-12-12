@@ -203,9 +203,9 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
 
   async quarantine(reservation: CapabilitySlotReservation, error: string): Promise<void> {
     const current = this.assertReservation(reservation, ["active"]);
-    const receipt = this.receipts.get(current.receiptKey);
+    const receipt = this.receipts.get(this.receiptIdentity(current));
     if (!receipt || !["started", "uncertain"].includes(receipt.status)) throw new Error("Only a started or uncertain capability receipt can be quarantined.");
-    this.receipts.set(current.receiptKey, { status: "uncertain", error });
+    this.receipts.set(this.receiptIdentity(current), { status: "uncertain", error });
     current.state = "quarantined";
     this.slots.set(current.slotId, current);
   }
@@ -214,9 +214,9 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     if (!input.operatorId.trim() || !input.reason.trim()) throw new Error("Authenticated operator identity and reconciliation reason are required.");
     const { reservation, outcome } = input;
     const current = this.assertReservation(reservation, ["quarantined"]);
-    const receipt = this.receipts.get(current.receiptKey);
+    const receipt = this.receipts.get(this.receiptIdentity(current));
     if (!receipt || receipt.status !== "uncertain") throw new Error("Only an uncertain receipt can be authoritatively reconciled.");
-    this.receipts.set(current.receiptKey, outcome.status === "completed" || (outcome.status === "reconciled" && outcome.outcome === "completed")
+    this.receipts.set(this.receiptIdentity(current), outcome.status === "completed" || (outcome.status === "reconciled" && outcome.outcome === "completed")
       ? { status: "completed", result: structuredClone(outcome.result) }
       : outcome.status === "reconciled" && outcome.outcome === "retry"
         ? { status: "reconciled", error: outcome.error }
