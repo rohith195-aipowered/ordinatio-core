@@ -38,7 +38,8 @@
 - CI run #438 exposed memory receipt typing; that was corrected.
 - CI run #442 exposed receipt-attempt typing; that was corrected.
 - CI run #444: TypeScript typecheck passed; tests exposed two issues — memory receipt lookups still used an unscoped legacy key, and migration grants assumed the application role already existed. Both were corrected: all memory receipt transitions now use tenant/key/attempt identity, and migration 012 conditionally grants privileges only when `ordinatio_app` already exists.
-- CI run #450 is validating those fixes plus an explicit expired-reservation/active-slot reaper integration test. Its test and build results are not yet available.
+- CI run #450 passed: TypeScript typecheck, all 170 tests across 27 files (including PostgreSQL 16 integration), and production build. This run validated the reaper and initial atomic forward reconciliation tests.
+- CI run #453 passed typecheck but found a test expectation mismatch on duplicate compensation reconciliation: the implementation correctly rejected a second reconciliation because the slot was already released; the test expected an earlier receipt-state error. The assertion was corrected to match the slot-state invariant; latest CI is pending.
 - Do not claim full CI success until the current run completes. No local test execution is claimed.
 
 ## Remaining work / review gates
