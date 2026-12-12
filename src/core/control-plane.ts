@@ -204,8 +204,13 @@ export async function resumeSagaCompensation(
       event.payload?.providerInvoked === false &&
       event.sequence < (lastLifecycle?.sequence ?? 0),
     ).at(-1);
-    if (!blockEvent?.stepId) {
-      throw new Error("A durable compensation admission-block event is required; lifecycle metadata alone cannot authorize resumption.");
+    const latestCompensationEvent = events.filter((event) =>
+      event.type.startsWith("saga.compensation.") &&
+      event.sequence < (lastLifecycle?.sequence ?? 0),
+    ).at(-1);
+    if (!blockEvent?.stepId || latestCompensationEvent?.id !== blockEvent.id ||
+        lastLifecycle?.payload?.failedStepId !== blockEvent.stepId) {
+      throw new Error("A matching latest durable compensation admission-block event is required; lifecycle metadata alone cannot authorize resumption.");
     }
     const blockedOriginal = run.steps.find((item) => item.step.id === blockEvent.stepId);
     if (!blockedOriginal || blockedOriginal.status !== "succeeded" || !blockedOriginal.result) {
