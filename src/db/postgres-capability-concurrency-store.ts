@@ -93,13 +93,13 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
     });
   }
 
-  async getReceipt(input: { tenantId: string; receiptKey: string; attempt: number }): Promise<{ status: "started" | "completed" | "uncertain" | "failed" | "reconciled"; result?: CapabilityResult; error?: string } | null> {
+  async getReceipt(input: { tenantId: string; receiptKey: string; attempt?: number }): Promise<{ status: "started" | "completed" | "uncertain" | "failed" | "reconciled"; result?: CapabilityResult; error?: string } | null> {
     this.assertTenant(input.tenantId);
-    if (!input.receiptKey.trim() || !Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("Valid receipt identity is required.");
+    if (!input.receiptKey.trim() || (input.attempt !== undefined && (!Number.isSafeInteger(input.attempt) || input.attempt < 1))) throw new Error("Valid receipt identity is required.");
     return this.transactions.run(async client => {
       const result = await client.query<{status:"started"|"completed"|"uncertain"|"failed"|"reconciled";result:CapabilityResult|null;error:string|null}>(
-        "SELECT status,result,error FROM ordinatio_capability_receipts WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3",
-        [this.tenantId,input.receiptKey,input.attempt],
+        "SELECT status,result,error FROM ordinatio_capability_receipts WHERE tenant_id=$1 AND logical_key=$2 AND ($3::integer IS NULL OR attempt=$3) ORDER BY attempt DESC LIMIT 1",
+        [this.tenantId,input.receiptKey,input.attempt ?? null],
       );
       const row=result.rows[0];
       return row ? {status:row.status,...(row.result ? {result:row.result} : {}),...(row.error ? {error:row.error} : {})} : null;
