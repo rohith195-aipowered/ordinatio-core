@@ -161,6 +161,9 @@ export class CapabilityRegistry {
     if (registration.maxCostMicros !== undefined && (!Number.isSafeInteger(registration.maxCostMicros) || registration.maxCostMicros < 0)) {
       throw new Error(`Capability ${registration.id} maxCostMicros must be a non-negative safe integer.`);
     }
+    if (registration.maxCostMicros !== undefined && (!Number.isSafeInteger(registration.maxCostMicros) || registration.maxCostMicros < 0)) {
+      throw new Error(`Capability ${registration.id} maxCostMicros must be a non-negative safe integer.`);
+    }
     if (!Number.isSafeInteger(registration.timeoutMs) || registration.timeoutMs < 1 || registration.timeoutMs > 900_000) {
       throw new Error(`Capability ${registration.id} timeoutMs must be between 1 and 900000.`);
     }
@@ -204,6 +207,9 @@ export class CapabilityRegistry {
       fail(`capability.${capability.id}.result`, "result must contain an object output and a non-empty summary.");
     }
     validateCapabilityValue(result.output, capability.outputSchema, `capability.${capability.id}.output`);
+    if (result.usage !== undefined && (!result.usage || !Number.isSafeInteger(result.usage.costMicros) || result.usage.costMicros < 0)) {
+      fail(`capability.${capability.id}.result.usage`, "costMicros must be a non-negative safe integer.");
+    }
     if (result.usage !== undefined && (!result.usage || !Number.isSafeInteger(result.usage.costMicros) || result.usage.costMicros < 0)) {
       fail(`capability.${capability.id}.result.usage`, "costMicros must be a non-negative safe integer.");
     }
