@@ -56,6 +56,12 @@ Last updated: 2026-12-12
 - Earlier CI attempts caught exact-optional-property/callback-variance type errors and an incomplete admission-block test fixture; these were corrected before CI #396 passed.
 - No local test execution is claimed.
 
+## Next architectural gap — GAP-010
+
+The implementation audit identified **GAP-010 — Distributed Capability Concurrency Governance**. The reviewed protocol is documented in [PR #16](https://github.com/rohith195-aipowered/ordinatio-core/pull/16) and its [design document](https://github.com/rohith195-aipowered/ordinatio-core/blob/docs/gap-010-concurrency-design/GAP-010_DESIGN.md).
+
+Implementation is underway in [PR #17](https://github.com/rohith195-aipowered/ordinatio-core/pull/17), with current status and validation evidence in [GAP-010_PROGRESS.md](https://github.com/rohith195-aipowered/ordinatio-core/blob/feat/gap-010-concurrency-governance/GAP-010_PROGRESS.md). The implementation branch contains the four-state slot lifecycle, durable tenant-scoped concurrency policy, atomic receipt/slot transitions, forward and compensation wiring, worker reaping, and PostgreSQL 16 integration coverage. It remains unmerged pending review and explicit user approval.
+
 ## Working protocol
 - Preserve tenant isolation, idempotency, receipt semantics, policy/approval, budgets, evidence and saga invariants.
 - Do not merge without explicit user approval.
