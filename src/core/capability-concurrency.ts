@@ -57,7 +57,7 @@ export interface CapabilityConcurrencyStore {
   /** Trusted provisioning operation; policy changes serialize with reservations. */
   setPolicy(input: { tenantId: string; capabilityId: string; capabilityVersion: string; policy: CapabilityConcurrencyLimit; enabled?: boolean }): Promise<void>;
   reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult>;
-  getReceipt(input: { tenantId: string; receiptKey: string; attempt: number }): Promise<CapabilityConcurrencyReceipt | null>;
+  getReceipt(input: { tenantId: string; receiptKey: string; attempt?: number }): Promise<CapabilityConcurrencyReceipt | null>;
   /** Atomically inserts the started receipt and changes reserved -> active. */
   activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation>;
   /** Only reserved slots with no matching receipt may be released. */
@@ -149,10 +149,18 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     return { status: "reserved", reservation: { ...reservation } };
   }
 
-  async getReceipt(input: { tenantId: string; receiptKey: string; attempt: number }): Promise<CapabilityConcurrencyReceipt | null> {
-    if (!input.tenantId.trim() || !input.receiptKey.trim() || !Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("Valid receipt identity is required.");
-    const receipt = this.receipts.get(this.receiptIdentity(input));
-    return receipt ? structuredClone(receipt) : null;
+  async getReceipt(input: { tenantId: string; receiptKey: string; attempt?: number }): Promise<CapabilityConcurrencyReceipt | null> {
+    if (!input.tenantId.trim() || !input.receiptKey.trim() || (input.attempt !== undefined && (!Number.isSafeInteger(input.attempt) || input.attempt < 1))) throw new Error("Valid receipt identity is required.");
+    if (input.attempt !== undefined) {
+      const receipt = this.receipts.get(this.receiptIdentity({tenantId:input.tenantId,receiptKey:input.receiptKey,attempt:input.attempt}));
+      return receipt ? structuredClone(receipt) : null;
+    }
+    let latest: { attempt: number; receipt: CapabilityConcurrencyReceipt } | undefined;
+    for (const [key, receipt] of this.receipts) {
+      const parsed = JSON.parse(key) as [string,string,number];
+      if (parsed[0] === input.tenantId && parsed[1] === input.receiptKey && (!latest || parsed[2] > latest.attempt)) latest = { attempt: parsed[2], receipt };
+    }
+    return latest ? structuredClone(latest.receipt) : null;
   }
 
   async activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation> {
