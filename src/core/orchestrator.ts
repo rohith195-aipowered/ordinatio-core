@@ -7,6 +7,7 @@ import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js"
 import type { PolicyEngine, PolicyRequest } from "./policy.js";
 import { CapabilityRegistry } from "./capability-registry.js";
 import { compensateRun } from "./saga.js";
+import { BusinessContextResolver, validateContextSnapshot } from "./business-context.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
@@ -38,6 +39,10 @@ export interface OrchestratorDependencies {
   approvalGate: ApprovalGate;
   policyEngine?: PolicyEngine;
   store?: ExecutionStore;
+  /** Resolves and persists one immutable business-context snapshot before planning. */
+  businessContextResolver?: BusinessContextResolver;
+  /** Permissions are supplied by trusted host authorization, never objective input. */
+  businessContextPermissions?: (objective: Objective) => Promise<string[]>;
   now?: () => Date;
   createId?: () => string;
 }
@@ -170,7 +175,21 @@ export class Orchestrator {
 
   async run(objective: Objective): Promise<RunRecord> {
     validateObjective(objective);
-    const safeObjective = cloneAndFreezeJson(objective);
+    const runId = this.createId();
+    let objectiveWithContext = objective;
+    if (this.dependencies.businessContextResolver) {
+      if (objective.businessContext !== undefined) {
+        throw new Error("Business context snapshots must be resolved by the configured tenant context resolver.");
+      }
+      const permissions = await (this.dependencies.businessContextPermissions?.(objective) ?? Promise.resolve([]));
+      const snapshot = await this.dependencies.businessContextResolver.resolve({ runId, permissions });
+      validateContextSnapshot(snapshot, objective.tenantId);
+      if (snapshot.runId !== runId) throw new Error("Resolved business context snapshot is not bound to this run.");
+      objectiveWithContext = { ...objective, businessContext: snapshot };
+    } else if (objective.businessContext !== undefined) {
+      throw new Error("A business context snapshot cannot be supplied without a configured context resolver.");
+    }
+    const safeObjective = cloneAndFreezeJson(objectiveWithContext);
     const plannerOutput = await this.dependencies.planner.createPlan(safeObjective);
     validatePlan(plannerOutput, safeObjective.id);
     const plan = cloneAndFreezeJson(plannerOutput);
@@ -179,10 +198,16 @@ export class Orchestrator {
     const records: StepRecord[] = plan.steps.map((step) => ({ step, status: "pending" }));
     const run: RunRecord = {
       schemaVersion: 1,
-      id: this.createId(), objective: safeObjective, plan, status: "planned", steps: records,
+      id: runId, objective: safeObjective, plan, status: "planned", steps: records,
       createdAt: timestamp, updatedAt: timestamp,
     };
-    await this.record(run, "run.created", { stepCount: records.length });
+    await this.record(run, "run.created", {
+      stepCount: records.length,
+      ...(safeObjective.businessContext ? {
+        businessContextSnapshotId: safeObjective.businessContext.id,
+        businessContextContentHash: safeObjective.businessContext.contentHash,
+      } : {}),
+    });
 
     try {
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
@@ -346,6 +371,12 @@ export class Orchestrator {
     const run = await store.getRun(runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     validateObjective(run.objective);
+    if (run.objective.businessContext) {
+      validateContextSnapshot(run.objective.businessContext, run.objective.tenantId);
+      if (run.objective.businessContext.runId !== run.id) {
+        throw new Error("Persisted business context snapshot is not bound to the resumed run.");
+      }
+    }
     validatePlan(run.plan, run.objective.id);
     const safeObjective = cloneAndFreezeJson(run.objective);
     const safePlan = cloneAndFreezeJson(run.plan);
