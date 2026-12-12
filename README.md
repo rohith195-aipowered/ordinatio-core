@@ -297,3 +297,30 @@ Permission filtering requires every permission attached to a fact. Explicit fact
 A `BusinessContextResolver` persists a content-hashed snapshot of the exact fact versions it resolved. Snapshot identity, tenant, run reference, timestamp, and fact content are covered by the hash. Fact versions and snapshots are append-only at the database boundary. A later fact revision does not change a previously stored context snapshot.
 
 Apply migration `008_business_context.sql` after the existing execution migrations. It creates tenant-RLS-protected fact identity, immutable version, and context snapshot tables. The application database role needs SELECT/INSERT/UPDATE on the fact identity table and SELECT/INSERT on the immutable version and snapshot tables; UPDATE/DELETE on immutable tables are rejected by database triggers.
+
+
+## Objective execution with Business Context (GAP-006)
+
+The reference host can optionally receive a tenant-bound `BusinessContextStore` and a trusted permission resolver. When configured, each submitted objective is resolved against verified, permission-visible facts before the planner is called. The resulting immutable snapshot is persisted by the Business Context store, bound to the newly allocated run ID, and embedded in the durable objective snapshot. This keeps the execution record self-describing while the Business Context store remains the authoritative fact and snapshot store.
+
+```ts
+const businessContextStore = new PostgresBusinessContextStore(pool, verifiedTenantId);
+const host = createReferenceHost({
+  // ...verified identity, execution store, capabilities, planner, policy and approval adapters
+  businessContextStore,
+  businessContextPermissions: async (tenantContext) =>
+    authorization.permissionsFor(tenantContext.principalId, tenantContext.tenantId),
+});
+
+await host.start();
+const run = await host.submit({
+  id: "objective-42",
+  description: "Prepare a launch plan for the current service area",
+  successCriteria: ["A launch plan is prepared"],
+});
+
+// Planner and capabilities receive the same pinned snapshot through objective.businessContext.
+const snapshot = run.objective.businessContext;
+```
+
+The permission callback is application-owned and receives verified tenant/principal context; permissions are never accepted from objective input. If no callback is provided, the host grants no fact permissions (least privilege). A mismatched tenant store fails at host construction. Caller-supplied context snapshots are stripped at the host boundary. The run-created event records the snapshot ID and content hash, and resume validates the embedded snapshot hash and run binding instead of resolving newer facts. Without a configured Business Context store, existing objective execution remains unchanged.
