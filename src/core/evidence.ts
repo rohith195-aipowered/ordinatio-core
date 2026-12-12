@@ -31,6 +31,24 @@ export interface EvidenceArtifact extends EvidenceArtifactInput {
 
 export type EvidenceVerdict = "verified" | "rejected" | "inconclusive";
 export type EvidenceVerifierKind = "independent" | "human" | "provider" | "runtime" | "agent";
+export type TrustedEvidenceVerifierKind = "independent" | "human";
+
+export interface EvidenceVerificationPolicy {
+  /** A verified artifact must have a verified decision from one of these trusted verifier classes. */
+  allowedVerifierKinds: TrustedEvidenceVerifierKind[];
+  /** Minimum distinct artifacts with qualifying verification required per satisfied criterion. */
+  minimumVerifiedArtifactsPerCriterion: number;
+}
+
+export interface EvidenceVerifierAdapter {
+  identity: string;
+  kind: TrustedEvidenceVerifierKind;
+  verify(artifact: EvidenceArtifact): Promise<{
+    verdict: EvidenceVerdict;
+    method: string;
+    rationale: string;
+  }>;
+}
 
 export interface EvidenceVerificationInput {
   id: string;
@@ -176,5 +194,53 @@ export class MemoryEvidenceStore implements EvidenceStore {
     return [...this.verifications.values()]
       .filter((item) => item.tenantId === this.tenantId && item.runId === runId && (artifactId === undefined || item.artifactId === artifactId))
       .map(clone);
+  }
+}
+
+/**
+ * Runs only host-configured trusted verifier adapters. Agent, provider, and runtime
+ * identities are evidence sources, not independent verification authorities.
+ */
+export class EvidenceVerificationCoordinator {
+  private readonly adapters: EvidenceVerifierAdapter[];
+
+  constructor(
+    private readonly store: EvidenceStore,
+    private readonly tenantId: string,
+    adapters: EvidenceVerifierAdapter[],
+    private readonly now: () => Date = () => new Date(),
+    private readonly createId: () => string = () => crypto.randomUUID(),
+  ) {
+    assertText(tenantId, "Evidence verifier tenantId");
+    const identities = new Set<string>();
+    for (const adapter of adapters) {
+      assertText(adapter.identity, "Verifier adapter identity");
+      if (adapter.kind !== "independent" && adapter.kind !== "human") {
+        throw new Error("Only independent and human verifier adapters can be registered as trusted verifiers.");
+      }
+      if (identities.has(adapter.identity)) throw new Error("Verifier adapter identities must be unique.");
+      identities.add(adapter.identity);
+    }
+    this.adapters = [...adapters];
+  }
+
+  async verifyArtifact(runId: string, artifactId: string): Promise<EvidenceVerification[]> {
+    const artifact = (await this.store.listArtifacts(runId)).find((item) => item.id === artifactId);
+    if (!artifact || artifact.tenantId !== this.tenantId) {
+      throw new Error("Evidence artifact was not found in the verifier tenant and run.");
+    }
+    const decisions: EvidenceVerification[] = [];
+    for (const adapter of this.adapters) {
+      if (adapter.identity === artifact.source.identity) continue;
+      const result = await adapter.verify(clone(artifact));
+      const decision: EvidenceVerificationInput = {
+        id: this.createId(), tenantId: this.tenantId, runId, artifactId,
+        artifactHash: artifact.contentHash, verdict: result.verdict,
+        verifier: { kind: adapter.kind, identity: adapter.identity },
+        method: result.method, rationale: result.rationale, checkedAt: this.now().toISOString(),
+      };
+      decisions.push(await this.store.appendVerification(decision));
+    }
+    return decisions;
   }
 }
