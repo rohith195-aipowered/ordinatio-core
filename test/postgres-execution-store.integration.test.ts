@@ -313,7 +313,7 @@ integration("PostgresExecutionStore integration", () => {
     expect((await store.listEvents(isolatedRunId)).filter((event) => event.type === "evidence.recorded"))
       .toHaveLength(1);
 
-    // Reopening adapters simulates a fresh application process over the same durable database.
+    // A newly constructed adapter reads the same durable database state after recovery.
     const restartedEvidenceStore = new PostgresEvidenceStore(appPool, "tenant-a");
     expect(await restartedEvidenceStore.listArtifacts(isolatedRunId, step.id)).toEqual(artifacts);
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
