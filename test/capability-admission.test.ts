@@ -39,6 +39,7 @@ describe("Capability admission", () => {
   it("validates bounded rate-limit policies", () => {
     expect(() => validateCapabilityRateLimit({ maxCalls: 0, windowMs: 1_000 })).toThrow();
     expect(() => validateCapabilityRateLimit({ maxCalls: 1, windowMs: 86_400_001 })).toThrow();
+    expect(() => validateCapabilityRateLimit({ maxCalls: 2_147_483_648, windowMs: 1_000 })).toThrow();
     expect(() => validateCapabilityRateLimit({ maxCalls: 1, windowMs: 1_000 })).not.toThrow();
   });
 });
