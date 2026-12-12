@@ -305,6 +305,10 @@ export class Orchestrator {
           const begun = await this.dependencies.store.beginCapability(key, run.id, record.step.id, hashCapabilityPayload(record.step.input), attempt);
           if (!begun.created) {
             if (begun.receipt.status === "completed" && begun.receipt.result) {
+              if (budgetReservation) {
+                const actualCost = begun.receipt.result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
+                await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
+              }
               record.result = begun.receipt.result;
               record.status = "succeeded";
               completed.set(record.step.id, begun.receipt.result);
@@ -473,6 +477,14 @@ export class Orchestrator {
     for (const step of run.steps) {
       if (step.status === "succeeded") {
         if (!step.result) throw new Error(`Completed step ${step.step.id} has no persisted result.`);
+        if (run.resourceBudget) {
+          const capability = this.resolveCapability(step.step.capability, step.step.capabilityVersion);
+          const maxCost = this.dependencies.capabilityRegistry?.resolve(capability.id, step.step.capabilityVersion).maxCostMicros;
+          if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted recovery fails closed.`);
+          const reservation = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, step.step.id, step.attempt ?? 1, maxCost);
+          const actualCost = step.result.usage?.costMicros ?? reservation.reservedCostMicros;
+          await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, step.step.id, step.attempt ?? 1, actualCost);
+        }
         completed.set(step.step.id, step.result);
       }
     }
