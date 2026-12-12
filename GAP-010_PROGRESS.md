@@ -45,9 +45,9 @@
 ## Remaining work / review gates
 
 1. Complete and inspect CI #463, including PostgreSQL 16 integration tests and production build.
-2. Add/verify fault-injection coverage for crash boundaries, expired reservation recovery, active-slot quarantine, policy reduction, and reconciliation atomicity.
-3. Review the optional provider recovery adapter contract; providers without authoritative status/cancellation guarantees remain operator-reconciliation-only.
-4. Review migration privileges and deployment/rollback notes against the production database role strategy.
-5. Update final PRODUCT_SPEC/README and keep this handoff current as implementation progresses.
+2. Add further fault-injection coverage for crashes between each admission boundary and policy-update contention; current coverage proves expired reservation recovery, active-slot quarantine, concurrent PostgreSQL acquisition, and atomic operator reconciliation.
+3. Integrate provider-specific automated status/cancellation adapters; the initial implementation remains operator-reconciliation-only when termination cannot be authoritatively proven.
+4. Add durable slot event journal/metrics and escalation reporting for quarantined slots; the current slot table preserves state/timestamps but not a separate append-only slot event stream.\n5. Review migration privileges and deployment/rollback notes against the production database role strategy.
+6. Keep PRODUCT_SPEC/README and this handoff current as review work progresses.
 
 Never merge without explicit user approval.
