@@ -43,7 +43,7 @@ describe("Evidence contract", () => {
     const saved = await store.appendArtifact(assertion);
     await expect(store.appendVerification(verification({
       artifactHash: saved.contentHash, verifier: { kind: "agent", identity: "research-agent" },
-    }))).rejects.toThrow(/cannot independently verify/);
+    }))).rejects.toThrow(/Only independent or human/);
   });
   it("keeps rejected and inconclusive assessments as append-only history", async () => {
     const store = new MemoryEvidenceStore("tenant-a");
