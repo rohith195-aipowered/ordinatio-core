@@ -81,12 +81,22 @@ export class PostgresEvidenceStore implements EvidenceStore {
         `INSERT INTO ordinatio_evidence_artifacts
           (tenant_id, run_id, evidence_id, step_id, attempt, source_type, source_identity, source_version,
            source_reference, claim, media_type, payload, observed_at, recorded_at, content_hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)
+         ON CONFLICT (tenant_id, run_id, evidence_id) DO NOTHING`,
         [this.tenantId, input.runId, input.id, input.stepId ?? null, input.attempt ?? null,
           input.source.type, input.source.identity, input.source.version ?? null, input.source.reference ?? null,
           input.claim, input.mediaType, JSON.stringify(input.payload), input.observedAt, recordedAt, contentHash],
       );
-      return { ...structuredClone(input), recordedAt, contentHash };
+      const persisted = await client.query<ArtifactRow>(
+        `SELECT evidence_id, tenant_id, run_id, step_id, attempt, source_type, source_identity, source_version,
+          source_reference, claim, media_type, payload, observed_at, recorded_at, content_hash
+         FROM ordinatio_evidence_artifacts WHERE run_id = $1 AND evidence_id = $2`,
+        [input.runId, input.id],
+      );
+      if (!persisted.rows[0]) throw new Error("Evidence insert did not produce a persisted artifact.");
+      const artifact = mapArtifact(persisted.rows[0]);
+      if (artifact.contentHash !== contentHash) throw new Error("Evidence artifact id already exists with different content.");
+      return artifact;
     } finally { client.release(); }
   }
 
