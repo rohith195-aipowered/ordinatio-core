@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { CapabilityRegistry, type CapabilityRegistration } from "../src/core/capability-registry.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { MemoryCapabilityAdmissionStore } from "../src/core/capability-admission.js";
+import { recoverInterruptedSagas } from "../src/core/recovery.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { compensateRun } from "../src/core/saga.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -412,6 +414,110 @@ describe("Saga compensation", () => {
     expect(resumed.status).toBe("compensated");
     expect(cancel).toHaveBeenCalledTimes(2);
     expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
+  });
+
+
+  it("blocks compensation when trusted availability disables the compensation capability", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async () => ({ output: { cancelled: true }, summary: "Cancelled" }));
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    const result = await compensateRun(run, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+      store,
+      capabilityAvailability: async () => "disabled",
+    });
+    expect(result).toMatchObject({ status: "interrupted", admissionBlocked: true, failedStepId: "create-b" });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(await store.getCapabilityReceipt("run-saga:create-b:compensation")).toBeNull();
+    expect((await store.listEvents(run.id)).at(-1)?.payload).toMatchObject({
+      admissionBlocked: true, providerInvoked: false, automaticRetry: false,
+    });
+  });
+
+  it("rate-limits compensation before receipt creation and safely resumes after the window resets", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async (input: Record<string, unknown>) => ({
+      output: { cancelled: true }, summary: "Cancelled " + String(input.originalStepId),
+    }));
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({
+        id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium",
+        rateLimit: { maxCalls: 1, windowMs: 60_000 },
+      }),
+    ]);
+    const admissionStore = new MemoryCapabilityAdmissionStore();
+    const firstNow = () => new Date("2026-12-12T10:00:30.000Z");
+    run.updatedAt = new Date(2).toISOString();
+    await store.appendRunEvent(run, {
+      id: "rate-limited-saga-start", runId: run.id, type: "saga.started",
+      occurredAt: run.updatedAt, payload: { trigger: "forward_failure" },
+    });
+    const first = await compensateRun(run, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+      store, capabilityAdmissionStore: admissionStore, now: firstNow,
+    });
+    expect(first).toMatchObject({ status: "interrupted", admissionBlocked: true, retryAfterMs: 30_000 });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(await store.getCapabilityReceipt("run-saga:create-b:compensation", 1)).toMatchObject({ status: "completed" });
+    expect(await store.getCapabilityReceipt("run-saga:create-a:compensation")).toBeNull();
+
+    run.updatedAt = new Date(Math.max(firstNow().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+    await store.appendRunEvent(run, {
+      id: "rate-limited-saga-interrupted", runId: run.id, type: "saga.interrupted",
+      occurredAt: run.updatedAt,
+      payload: { admissionBlocked: true, providerInvoked: false, retryAfterMs: first.retryAfterMs },
+    });
+    const resumed = await resumeSagaCompensation(store, { runId: run.id, workerId: "admission-retry-worker" }, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+      capabilityAdmissionStore: admissionStore,
+      now: () => new Date("2026-12-12T10:01:00.000Z"),
+    });
+    expect(resumed.status).toBe("compensated");
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(await store.getCapabilityReceipt("run-saga:create-b:compensation", 1)).toMatchObject({ status: "completed" });
+    expect(await store.getCapabilityReceipt("run-saga:create-a:compensation", 1)).toMatchObject({ status: "completed" });
+    expect((await store.listEvents(run.id)).filter((event) => event.type === "saga.started").at(-1)?.payload)
+      .toMatchObject({ trigger: "admission_retry" });
+  });
+
+  it("applies the same availability and admission guard during automatic saga recovery", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async () => ({ output: { cancelled: true }, summary: "Cancelled" }));
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    run.updatedAt = new Date(2).toISOString();
+    await store.appendRunEvent(run, {
+      id: "recovery-saga-start", runId: run.id, type: "saga.started",
+      occurredAt: run.updatedAt, payload: { trigger: "forward_failure" },
+    });
+    const outcomes = await recoverInterruptedSagas(store, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+      workerId: "saga-recovery-worker",
+      capabilityAvailability: async () => "unavailable",
+    });
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ status: "interrupted", result: { admissionBlocked: true, status: "interrupted" } });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(await store.getCapabilityReceipt("run-saga:create-b:compensation")).toBeNull();
+    expect((await store.listEvents(run.id)).at(-1)?.payload).toMatchObject({
+      admissionBlocked: true, providerInvoked: false,
+    });
   });
 
 });
