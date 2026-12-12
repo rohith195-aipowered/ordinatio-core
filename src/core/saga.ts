@@ -190,8 +190,8 @@ export async function compensateRun(
     await assertLease();
     try {
       await assertCapabilityInvocationAdmitted(run.objective.tenantId, item.capability, {
-        store: dependencies.capabilityAdmissionStore,
-        availability: dependencies.capabilityAvailability,
+        ...(dependencies.capabilityAdmissionStore ? { store: dependencies.capabilityAdmissionStore } : {}),
+        ...(dependencies.capabilityAvailability ? { availability: dependencies.capabilityAvailability } : {}),
         now,
       });
     } catch (error) {
