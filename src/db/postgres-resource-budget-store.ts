@@ -106,9 +106,9 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
       );
       await client.query(
         `INSERT INTO ordinatio_resource_budgets
-         (tenant_id, scope_type, scope_id, run_id, cost_limit_micros, max_capability_calls, max_steps, max_run_duration_ms, planned_steps, created_at, updated_at)
-         VALUES ($1, 'run', $2, $2, $3, $4, $5, $6, $7, $8, now())`,
-        [tenantId, runId, policy.runMaxCostMicros, policy.runMaxCapabilityCalls, policy.runMaxSteps, policy.maxRunDurationMs, plannedSteps, createdAt],
+         (tenant_id, scope_type, scope_id, run_id, tenant_budget_id, cost_limit_micros, max_capability_calls, max_steps, max_run_duration_ms, planned_steps, created_at, updated_at)
+         VALUES ($1, 'run', $2, $2, $9, $3, $4, $5, $6, $7, $8, now())`,
+        [tenantId, runId, policy.runMaxCostMicros, policy.runMaxCapabilityCalls, policy.runMaxSteps, policy.maxRunDurationMs, plannedSteps, createdAt, policy.tenantBudgetId],
       );
       await client.query("COMMIT");
     } catch (error) {
@@ -134,37 +134,25 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
         await client.query("COMMIT");
         return this.mapReservation(prior.rows[0]);
       }
+      const runPreview = await client.query<BudgetRow>(
+        "SELECT * FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2",
+        [tenantId, runId],
+      );
+      const preview = runPreview.rows[0];
+      if (!preview || !preview.tenant_budget_id) throw new Error("Run resource budget has not been initialized.");
+      const tenantScope = await client.query<BudgetRow>(
+        "SELECT * FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='tenant' AND scope_id=$2 FOR UPDATE",
+        [tenantId, preview.tenant_budget_id],
+      );
+      const tenant = tenantScope.rows[0];
       const runResult = await client.query<BudgetRow>(
         "SELECT * FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2 FOR UPDATE",
         [tenantId, runId],
       );
       const run = runResult.rows[0];
-      if (!run) throw new Error("Run resource budget has not been initialized.");
+      if (!run || !tenant) throw new Error("Tenant or run resource budget scope is missing.");
       const elapsed = Date.now() - Date.parse(new Date(run.created_at).toISOString());
       if (!Number.isFinite(elapsed) || elapsed > Number(run.max_run_duration_ms)) throw new Error("Run resource budget exceeded: duration limit.");
-      const tenantResult = await client.query<BudgetRow>(
-        "SELECT * FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='tenant' AND scope_id=(SELECT scope_id FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2)",
-        [tenantId, runId],
-      );
-      // The tenant window is stored in the run scope's reserved metadata via a stable mapping table lookup.
-      const tenantScopeResult = await client.query<BudgetRow>(
-        `SELECT b.* FROM ordinatio_resource_budgets b
-         JOIN ordinatio_resource_budget_reservations r ON r.tenant_id=b.tenant_id
-         WHERE false`,
-      );
-      void tenantResult; void tenantScopeResult;
-      const tenantScopeIdResult = await client.query<{ tenant_budget_id: string }>(
-        "SELECT tenant_budget_id FROM ordinatio_resource_budget_run_windows WHERE tenant_id=$1 AND run_id=$2",
-        [tenantId, runId],
-      );
-      const tenantBudgetId = tenantScopeIdResult.rows[0]?.tenant_budget_id;
-      if (!tenantBudgetId) throw new Error("Tenant budget window binding is missing for this run.");
-      const tenantScope = await client.query<BudgetRow>(
-        "SELECT * FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='tenant' AND scope_id=$2 FOR UPDATE",
-        [tenantId, tenantBudgetId],
-      );
-      const tenant = tenantScope.rows[0];
-      if (!tenant) throw new Error("Tenant resource budget scope is missing.");
       for (const [label, row] of [["Tenant", tenant], ["Run", run]] as const) {
         if (Number(row.spent_cost_micros) + Number(row.reserved_cost_micros) + amountMicros > Number(row.cost_limit_micros)) {
           throw new Error(`${label} resource budget exceeded: cost limit.`);
@@ -210,12 +198,20 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
         await client.query("COMMIT");
         return this.mapReservation(row);
       }
-      const window = await client.query<{ tenant_budget_id: string }>(
-        "SELECT tenant_budget_id FROM ordinatio_resource_budget_run_windows WHERE tenant_id=$1 AND run_id=$2",
+      const runPreview = await client.query<BudgetRow>(
+        "SELECT * FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2",
         [tenantId, runId],
       );
-      const tenantBudgetId = window.rows[0]?.tenant_budget_id;
+      const tenantBudgetId = runPreview.rows[0]?.tenant_budget_id;
       if (!tenantBudgetId) throw new Error("Tenant budget window binding is missing for this run.");
+      await client.query(
+        "SELECT 1 FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='tenant' AND scope_id=$2 FOR UPDATE",
+        [tenantId, tenantBudgetId],
+      );
+      await client.query(
+        "SELECT 1 FROM ordinatio_resource_budgets WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2 FOR UPDATE",
+        [tenantId, runId],
+      );
       for (const [scopeType, scopeId] of [["tenant", tenantBudgetId], ["run", runId]] as const) {
         await client.query(
           `UPDATE ordinatio_resource_budgets
