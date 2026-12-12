@@ -50,11 +50,12 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration6);
     await pool.query(migration7);
     await pool.query(migration10);
-    await pool.query(migration12);
+    // Provision the runtime role before migration 012 so its conditional grants are exercised.
     const role = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
     if (role.rows.length === 0) await pool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
+    await pool.query(migration12);
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ordinatio_app");
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
@@ -1011,6 +1012,162 @@ integration("PostgresExecutionStore integration", () => {
     });
     expect((await concurrency.reserve({ ...base, runId: nextRunId, receiptKey: `${nextRunId}:refund:compensation` })).status).toBe("reserved");
     await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [[isolatedRunId, nextRunId]]);
+  });
+
+
+  it("enforces tenant and capability-version isolation for PostgreSQL concurrency policies", async () => {
+    const tenantB = "tenant-b";
+    const tenantBExecution = new PostgresExecutionStore(appPool, tenantB);
+    const tenantBConcurrency = new PostgresCapabilityConcurrencyStore(appPool, tenantB);
+    const tenantAConcurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
+    const ids = [`tenant-a-slot-${crypto.randomUUID()}`, `tenant-b-slot-${crypto.randomUUID()}`,
+      `version-a1-${crypto.randomUUID()}`, `version-a2-${crypto.randomUUID()}`];
+    const makeRun = (id: string, tenantId: string): RunRecord => ({
+      ...run, id, objective: { ...run.objective, id: `obj-${id}`, tenantId },
+    });
+    try {
+      await store.appendRunEvent(makeRun(ids[0]!, "tenant-a"), { id: `created-${ids[0]}`, runId: ids[0]!, type: "run.created", occurredAt: new Date().toISOString() });
+      await tenantBExecution.appendRunEvent(makeRun(ids[1]!, tenantB), { id: `created-${ids[1]}`, runId: ids[1]!, type: "run.created", occurredAt: new Date().toISOString() });
+      const policy = { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 };
+      await tenantAConcurrency.setPolicy({ tenantId: "tenant-a", capabilityId: "provider.shared", capabilityVersion: "1.0.0", policy });
+      await tenantBConcurrency.setPolicy({ tenantId: tenantB, capabilityId: "provider.shared", capabilityVersion: "1.0.0", policy });
+      const identity = (tenantId: string, runId: string, version = "1.0.0") => ({
+        tenantId, capabilityId: "provider.shared", capabilityVersion: version, runId, stepId: "invoke",
+        attempt: 1, kind: "forward" as const, receiptKey: `${runId}:invoke`, payloadHash: "same-payload",
+      });
+      const [a, b] = await Promise.all([
+        tenantAConcurrency.reserve(identity("tenant-a", ids[0]!)),
+        tenantBConcurrency.reserve(identity(tenantB, ids[1]!)),
+      ]);
+      expect(a.status).toBe("reserved");
+      expect(b.status).toBe("reserved");
+      await expect(tenantBConcurrency.reserve(identity("tenant-a", ids[1]!))).rejects.toThrow(/tenant mismatch/i);
+      await expect(tenantBConcurrency.getReceipt({ tenantId: "tenant-a", receiptKey: `${ids[0]}:invoke` })).rejects.toThrow(/tenant mismatch/i);
+
+      await tenantAConcurrency.setPolicy({ tenantId: "tenant-a", capabilityId: "provider.versioned", capabilityVersion: "1.0.0", policy });
+      await tenantAConcurrency.setPolicy({ tenantId: "tenant-a", capabilityId: "provider.versioned", capabilityVersion: "2.0.0", policy });
+      await store.appendRunEvent(makeRun(ids[2]!, "tenant-a"), { id: `created-${ids[2]}`, runId: ids[2]!, type: "run.created", occurredAt: new Date().toISOString() });
+      await store.appendRunEvent(makeRun(ids[3]!, "tenant-a"), { id: `created-${ids[3]}`, runId: ids[3]!, type: "run.created", occurredAt: new Date().toISOString() });
+      const v1 = await tenantAConcurrency.reserve({ ...identity("tenant-a", ids[2]!), capabilityId: "provider.versioned" });
+      const v2 = await tenantAConcurrency.reserve({ ...identity("tenant-a", ids[3]!, "2.0.0"), capabilityId: "provider.versioned" });
+      expect(v1.status).toBe("reserved");
+      expect(v2.status).toBe("reserved");
+      const v1Limited = await tenantAConcurrency.reserve({
+        ...identity("tenant-a", ids[3]!), capabilityId: "provider.versioned", stepId: "second",
+        receiptKey: `${ids[3]}:second`,
+      });
+      expect(v1Limited.status).toBe("limited");
+    } finally {
+      await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [ids]);
+    }
+  });
+
+  it("validates migration 012 RLS and runtime-role table privileges", async () => {
+    const result = await pool.query<{
+      table_name: string; rowsecurity: boolean; forced: boolean; can_select: boolean;
+      can_insert: boolean; can_update: boolean; can_delete: boolean;
+    }>(`SELECT c.relname AS table_name, c.relrowsecurity AS rowsecurity,
+        c.relforcerowsecurity AS forced,
+        has_table_privilege('ordinatio_app', c.oid, 'SELECT') AS can_select,
+        has_table_privilege('ordinatio_app', c.oid, 'INSERT') AS can_insert,
+        has_table_privilege('ordinatio_app', c.oid, 'UPDATE') AS can_update,
+        has_table_privilege('ordinatio_app', c.oid, 'DELETE') AS can_delete
+      FROM pg_class c WHERE c.relname IN ('ordinatio_capability_concurrency_policies','ordinatio_execution_slots')
+      ORDER BY c.relname`);
+    expect(result.rows).toHaveLength(2);
+    for (const row of result.rows) {
+      expect(row).toMatchObject({
+        rowsecurity: true, forced: true, can_select: true, can_insert: true, can_update: true, can_delete: true,
+      });
+    }
+  });
+
+  it("rolls back receipt and slot state together when activation, completion, or quarantine fails mid-transaction", async () => {
+    const concurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
+    const isolatedRunId = `atomic-fault-${crypto.randomUUID()}`;
+    const isolatedRun = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    await store.appendRunEvent(isolatedRun, { id: `created-${isolatedRunId}`, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    await concurrency.setPolicy({
+      tenantId: "tenant-a", capabilityId: "provider.atomic-fault", capabilityVersion: "1.0.0",
+      policy: { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 },
+    });
+    const reserved = await concurrency.reserve({
+      tenantId: "tenant-a", capabilityId: "provider.atomic-fault", capabilityVersion: "1.0.0",
+      runId: isolatedRunId, stepId: "invoke", attempt: 1, kind: "forward",
+      receiptKey: `${isolatedRunId}:invoke`, payloadHash: "fault-payload",
+    });
+    if (reserved.status !== "reserved") throw new Error("Expected reserved slot.");
+    const trigger = "gap010_fail_slot_transition";
+    const fn = "gap010_fail_slot_transition_fn";
+    const installFailure = async () => {
+      await pool.query(`CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected slot transition failure'; END $$`);
+      await pool.query(`CREATE TRIGGER ${trigger} BEFORE UPDATE ON ordinatio_execution_slots FOR EACH ROW EXECUTE FUNCTION ${fn}()`);
+    };
+    const removeFailure = async () => {
+      await pool.query(`DROP TRIGGER IF EXISTS ${trigger} ON ordinatio_execution_slots`);
+      await pool.query(`DROP FUNCTION IF EXISTS ${fn}()`);
+    };
+    try {
+      await installFailure();
+      await expect(concurrency.activate(reserved.reservation)).rejects.toThrow(/injected slot transition failure/);
+      await removeFailure();
+      expect(await concurrency.getReceipt({ tenantId: "tenant-a", receiptKey: `${isolatedRunId}:invoke`, attempt: 1 })).toBeNull();
+      let state = await pool.query("SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1", [reserved.reservation.slotId]);
+      expect(state.rows[0]?.state).toBe("reserved");
+
+      const active = await concurrency.activate(reserved.reservation);
+      await installFailure();
+      await expect(concurrency.complete(active, { output: { ok: true }, summary: "done" })).rejects.toThrow(/injected slot transition failure/);
+      await removeFailure();
+      expect(await concurrency.getReceipt({ tenantId: "tenant-a", receiptKey: `${isolatedRunId}:invoke`, attempt: 1 })).toMatchObject({ status: "started" });
+      state = await pool.query("SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1", [active.slotId]);
+      expect(state.rows[0]?.state).toBe("active");
+
+      await installFailure();
+      await expect(concurrency.quarantine(active, "injected quarantine failure")).rejects.toThrow(/injected slot transition failure/);
+      await removeFailure();
+      expect(await concurrency.getReceipt({ tenantId: "tenant-a", receiptKey: `${isolatedRunId}:invoke`, attempt: 1 })).toMatchObject({ status: "started" });
+      state = await pool.query("SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1", [active.slotId]);
+      expect(state.rows[0]?.state).toBe("active");
+      await concurrency.quarantine(active, "test cleanup");
+    } finally {
+      await removeFailure();
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
+    }
+  });
+
+  it("serializes completion against the expiry reaper without producing a released uncertain receipt", async () => {
+    const concurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
+    const isolatedRunId = `completion-reaper-${crypto.randomUUID()}`;
+    const isolatedRun = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    await store.appendRunEvent(isolatedRun, { id: `created-${isolatedRunId}`, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    await concurrency.setPolicy({
+      tenantId: "tenant-a", capabilityId: "provider.reaper-race", capabilityVersion: "1.0.0",
+      policy: { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 },
+    });
+    const reserved = await concurrency.reserve({
+      tenantId: "tenant-a", capabilityId: "provider.reaper-race", capabilityVersion: "1.0.0",
+      runId: isolatedRunId, stepId: "invoke", attempt: 1, kind: "forward",
+      receiptKey: `${isolatedRunId}:invoke`, payloadHash: "race-payload",
+    });
+    if (reserved.status !== "reserved") throw new Error("Expected reserved slot.");
+    const active = await concurrency.activate(reserved.reservation);
+    await pool.query("UPDATE ordinatio_execution_slots SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE slot_id=$1", [active.slotId]);
+    const outcomes = await Promise.allSettled([
+      concurrency.complete(active, { output: { ok: true }, summary: "done" }),
+      concurrency.recoverExpiredSlots(),
+    ]);
+    expect(outcomes.some(item => item.status === "fulfilled")).toBe(true);
+    const slot = await pool.query<{state:string}>("SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1", [active.slotId]);
+    const receipt = await concurrency.getReceipt({ tenantId: "tenant-a", receiptKey: active.receiptKey, attempt: 1 });
+    expect(slot.rows[0]?.state).toBe("quarantined");
+    expect(receipt).toMatchObject({ status: "uncertain" });
+    expect((await concurrency.reserve({
+      tenantId: "tenant-a", capabilityId: "provider.reaper-race", capabilityVersion: "1.0.0",
+      runId: `${isolatedRunId}-next`, stepId: "invoke", attempt: 1, kind: "forward",
+      receiptKey: `${isolatedRunId}-next:invoke`, payloadHash: "next-payload",
+    })).status).toBe("limited");
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
   });
 
 });
