@@ -21,6 +21,8 @@ export interface CapabilityInvocationIdentity {
   payloadHash: string;
 }
 
+export interface CapabilityConcurrencyReceipt { status: "started" | "completed" | "uncertain" | "failed" | "reconciled"; result?: CapabilityResult; error?: string; }
+
 export interface CapabilitySlotReservation extends CapabilityInvocationIdentity {
   slotId: string;
   fencingToken: string;
@@ -55,6 +57,7 @@ export interface CapabilityConcurrencyStore {
   /** Trusted provisioning operation; policy changes serialize with reservations. */
   setPolicy(input: { tenantId: string; capabilityId: string; capabilityVersion: string; policy: CapabilityConcurrencyLimit; enabled?: boolean }): Promise<void>;
   reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult>;
+  getReceipt(input: { tenantId: string; receiptKey: string; attempt: number }): Promise<CapabilityConcurrencyReceipt | null>;
   /** Atomically inserts the started receipt and changes reserved -> active. */
   activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation>;
   /** Only reserved slots with no matching receipt may be released. */
@@ -93,7 +96,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
   private readonly policies = new Map<string, CapabilityConcurrencyLimit & { enabled: boolean }>();
   private readonly slots = new Map<string, CapabilitySlotReservation>();
   private readonly invocationIndex = new Map<string, string>();
-  private readonly receipts = new Map<string, { status: "started" | "completed" | "uncertain" | "failed" | "reconciled"; result?: CapabilityResult; error?: string }>();
+  private readonly receipts = new Map<string, CapabilityConcurrencyReceipt>();
   private readonly fences = new Map<string, bigint>();
 
   constructor(private readonly now: () => Date = () => new Date(), private readonly createId: () => string = () => crypto.randomUUID()) {}
@@ -101,6 +104,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
   private policyKey(input: Pick<CapabilityInvocationIdentity, "tenantId" | "capabilityId" | "capabilityVersion">): string {
     return JSON.stringify([input.tenantId, input.capabilityId, input.capabilityVersion]);
   }
+  private receiptIdentity(input: {tenantId:string;receiptKey:string;attempt:number}): string { return JSON.stringify([input.tenantId,input.receiptKey,input.attempt]); }
   private invocationKey(input: CapabilityInvocationIdentity): string {
     return JSON.stringify([input.tenantId, input.capabilityId, input.capabilityVersion, input.runId, input.stepId, input.attempt, input.kind]);
   }
@@ -145,11 +149,18 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     return { status: "reserved", reservation: { ...reservation } };
   }
 
+  async getReceipt(input: { tenantId: string; receiptKey: string; attempt: number }): Promise<CapabilityConcurrencyReceipt | null> {
+    if (!input.tenantId.trim() || !input.receiptKey.trim() || !Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("Valid receipt identity is required.");
+    const receipt = this.receipts.get(this.receiptIdentity(input));
+    return receipt ? structuredClone(receipt) : null;
+  }
+
   async activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation> {
     const current = this.assertReservation(reservation, ["reserved"]);
     if (Date.parse(current.leaseExpiresAt) <= this.now().getTime()) throw new Error("Capability reservation lease expired before activation.");
-    if (this.receipts.has(current.receiptKey)) throw new Error("A capability receipt already exists for this reservation.");
-    this.receipts.set(current.receiptKey, { status: "started" });
+    const receiptIdentity = this.receiptIdentity(current);
+    if (this.receipts.has(receiptIdentity)) throw new Error("A capability receipt already exists for this reservation.");
+    this.receipts.set(receiptIdentity, { status: "started" });
     current.state = "active";
     this.slots.set(current.slotId, current);
     return { ...current };
@@ -157,7 +168,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
 
   async releaseReservation(reservation: CapabilitySlotReservation): Promise<boolean> {
     const current = this.assertReservation(reservation, ["reserved"]);
-    if (this.receipts.has(current.receiptKey)) throw new Error("A reservation with a receipt cannot be released as unstarted.");
+    if (this.receipts.has(this.receiptIdentity(current))) throw new Error("A reservation with a receipt cannot be released as unstarted.");
     current.state = "released";
     this.slots.set(current.slotId, current);
     return true;
@@ -174,9 +185,9 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
 
   async complete(reservation: CapabilitySlotReservation, result: CapabilityResult): Promise<void> {
     const current = this.assertReservation(reservation, ["active"]);
-    const receipt = this.receipts.get(current.receiptKey);
+    const receipt = this.receipts.get(this.receiptIdentity(current));
     if (!receipt || receipt.status !== "started") throw new Error("Only a started capability receipt can be completed.");
-    this.receipts.set(current.receiptKey, { status: "completed", result: structuredClone(result) });
+    this.receipts.set(this.receiptIdentity(current), { status: "completed", result: structuredClone(result) });
     current.state = "released";
     this.slots.set(current.slotId, current);
   }
