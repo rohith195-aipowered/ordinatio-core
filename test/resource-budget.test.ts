@@ -20,7 +20,8 @@ const policy: ResourceBudgetPolicy = {
 describe("Resource budget governance", () => {
   it("reserves and settles idempotently against tenant-window and run budgets", async () => {
     const store = new MemoryResourceBudgetStore();
-    await store.initializeRun("tenant-a", "run-a", "2026-12-12T00:00:00.000Z", 1, policy);
+    const startedAt = new Date().toISOString();
+    await store.initializeRun("tenant-a", "run-a", startedAt, 1, policy);
     const first = await store.reserveCapability("tenant-a", "run-a", "step-a", 1, 700);
     expect(first.status).toBe("reserved");
     expect(await store.reserveCapability("tenant-a", "run-a", "step-a", 1, 700)).toEqual(first);
@@ -28,7 +29,7 @@ describe("Resource budget governance", () => {
     expect(settled).toMatchObject({ status: "settled", reservedCostMicros: 700, actualCostMicros: 600 });
     expect(await store.settleCapability("tenant-a", "run-a", "step-a", 1, 600)).toEqual(settled);
 
-    await store.initializeRun("tenant-a", "run-b", "2026-12-12T00:00:01.000Z", 1, policy);
+    await store.initializeRun("tenant-a", "run-b", new Date().toISOString(), 1, policy);
     await expect(store.reserveCapability("tenant-a", "run-b", "step-b", 1, 500)).rejects.toThrow(/Tenant resource budget exceeded: cost limit/);
   });
 
