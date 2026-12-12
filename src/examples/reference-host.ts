@@ -203,7 +203,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       });
     },
 
-    /** Resume a saga only after its durable operator reconciliation is recorded. */
+    /** Resume a saga after operator reconciliation or a durable admission-only block. */
     async resumeCompensation(runId: string): Promise<SagaCompensationResult> {
       assertStarted();
       await assertOperator();
