@@ -40,7 +40,7 @@ Migration `012_capability_concurrency.sql` adds tenant-RLS-protected policy and 
 
 The forward/compensation order is availability → slot reservation → rate admission → budget reservation → atomic receipt/slot activation → provider invocation. Admission failures release only an unactivated reservation. Provider timeouts, aborts, lost responses, and lease expiry do not prove provider termination. Quarantined slots require authoritative reconciliation; automatic replay is forbidden. PostgreSQL operator reconciliation releases the quarantined slot and transitions its receipt in the same transaction.
 
-The first implementation slice includes the core contract, registry metadata, PostgreSQL adapter/migration, memory adapter, forward and saga integration, worker/recovery/reference-host wiring, and unit/PostgreSQL integration coverage. It does not enforce provider-global quotas across tenants. CI validation is in progress; do not treat the slice as complete until the full PostgreSQL 16 integration suite and production build pass.
+The implementation slice includes the core contract, registry metadata, PostgreSQL adapter/migration, memory adapter, forward and saga integration, worker/recovery/reference-host wiring, and unit/PostgreSQL integration coverage. CI #463 passed TypeScript typecheck, 171 tests across 27 files (including PostgreSQL 16 integration), and production build on the validated implementation commit. It does not enforce provider-global quotas across tenants. A separate append-only slot event journal/metrics and provider-specific automated recovery adapters remain follow-up work.
 
 ## Current engineering slice
 
