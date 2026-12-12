@@ -1,0 +1,51 @@
+# GAP-010 Progress — Distributed Capability Concurrency Governance
+
+**Status:** Implementation in progress; not merged.  
+**Implementation PR:** https://github.com/rohith195-aipowered/ordinatio-core/pull/17  
+**Branch:** `feat/gap-010-concurrency-governance`  
+**Base:** `main` at `10b92e312cc42adad324e093faa9972922fcea42` (GAP-009 merge).
+
+## Implemented in this slice
+
+- `CapabilityConcurrencyLimit` and immutable per-version `concurrencyLimit` registry metadata with bounded validation.
+- Four-state slot lifecycle: `reserved`, `active`, `quarantined`, `released`.
+- Idempotent invocation identity includes tenant, capability/version, run, step, attempt, and forward/compensation kind.
+- PostgreSQL migration `012_capability_concurrency.sql` with tenant RLS, policy-row serialization, durable slot rows, unique invocation identity, and BIGINT fencing tokens.
+- Tenant transaction runner with transaction-local RLS context.
+- PostgreSQL and in-memory adapters for reserve, activate + started receipt, renew, complete + release, quarantine + uncertain receipt, reconciliation, and expiry recovery.
+- Reaper releases expired `reserved` slots only when the exact receipt is absent; expired `active` slots become `quarantined`.
+- Forward orchestrator and resumed forward execution reserve before rate/budget admission and atomically activate before provider invocation.
+- Automatic compensation, startup saga recovery, and operator saga resumption receive the same concurrency store.
+- Forward and compensation provider execution renews the slot lease; loss of renewal aborts local execution and quarantines the slot.
+- PostgreSQL execution-store operator reconciliation updates the receipt and quarantined slot in one transaction.
+- Reference host validates the tenant-bound concurrency store and fails closed if a registered capability declares concurrency but no store is configured.
+- Unit tests and PostgreSQL 16 integration tests added.
+
+## Safety invariants
+
+- Only `released` frees capacity.
+- Provider invocation occurs only after successful atomic activation.
+- A started/uncertain receipt is never automatically replayed.
+- Timeout, cancellation request, local abort, lease expiry, and grace expiry do not establish provider termination.
+- Stale fencing tokens cannot renew or finalize a newer slot.
+- Policy absence or disablement blocks new reservations; existing active work can continue renewing while its slot remains valid.
+- Per-tenant limits are not provider-global limits.
+
+## Validation
+
+- CI run #415 and #423 exposed escaped-newline source errors; those were corrected.
+- CI run #430 exposed lifecycle typing and test placement issues; those were corrected.
+- CI run #438 exposed memory receipt typing; that was corrected.
+- CI run #442 exposed receipt-attempt typing; that was corrected.
+- Latest CI run #444: TypeScript typecheck passed; unit/integration tests are running; build has not yet been observed.
+- Do not claim full CI success until the current run completes. No local test execution is claimed.
+
+## Remaining work / review gates
+
+1. Complete and inspect the current CI run, including PostgreSQL 16 integration tests and production build.
+2. Add/verify fault-injection coverage for crash boundaries, expired reservation recovery, active-slot quarantine, policy reduction, and reconciliation atomicity.
+3. Review the optional provider recovery adapter contract; providers without authoritative status/cancellation guarantees remain operator-reconciliation-only.
+4. Review migration privileges and deployment/rollback notes against the production database role strategy.
+5. Update final PRODUCT_SPEC/README and keep this handoff current as implementation progresses.
+
+Never merge without explicit user approval.
