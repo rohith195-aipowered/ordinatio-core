@@ -886,7 +886,7 @@ integration("PostgresExecutionStore integration", () => {
     };
     const attempts = await Promise.all([
       concurrency.reserve(base),
-      concurrency.reserve({ ...base, runId: `${isolatedRunId}-other`, receiptKey: `${isolatedRunId}-other:charge` }),
+      concurrency.reserve({ ...base, runId: secondRunId, receiptKey: `${secondRunId}:charge` }),
     ]);
     expect(attempts.filter(item => item.status === "reserved")).toHaveLength(1);
     expect(attempts.filter(item => item.status === "limited")).toHaveLength(1);
@@ -918,7 +918,7 @@ integration("PostgresExecutionStore integration", () => {
     if (reserved.status !== "reserved") throw new Error("Expected reservation.");
     const active = await concurrency.activate(reserved.reservation);
     await concurrency.quarantine(active, "provider response lost");
-    expect((await concurrency.reserve({ ...base, runId: `${isolatedRunId}-next`, receiptKey: `${isolatedRunId}-next:refund:compensation` })).status).toBe("limited");
+    expect((await concurrency.reserve({ ...base, runId: nextRunId, receiptKey: `${nextRunId}:refund:compensation` })).status).toBe("limited");
     await concurrency.reconcile({
       reservation: { ...active, state: "quarantined" },
       operatorId: "integration-operator",
