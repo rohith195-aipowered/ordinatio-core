@@ -314,6 +314,8 @@ export class Orchestrator {
         createId: this.createId,
         ...(signal ? { signal } : {}),
         ...(lease ? { lease } : {}),
+        ...(this.dependencies.capabilityAdmissionStore ? { capabilityAdmissionStore: this.dependencies.capabilityAdmissionStore } : {}),
+        ...(this.dependencies.capabilityAvailability ? { capabilityAvailability: this.dependencies.capabilityAvailability } : {}),
       });
       const terminalType: ExecutionEventType = result.status === "compensated" ? "saga.completed" : `saga.${result.status}`;
       await appendLifecycle(terminalType, {
@@ -323,6 +325,8 @@ export class Orchestrator {
         skippedReadOnlyStepIds: result.skippedReadOnlyStepIds,
         ...(result.failedStepId ? { failedStepId: result.failedStepId } : {}),
         ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.admissionBlocked ? { admissionBlocked: true, providerInvoked: false } : {}),
+        ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
