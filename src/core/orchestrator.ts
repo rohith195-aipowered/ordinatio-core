@@ -9,9 +9,11 @@ import { CapabilityRegistry } from "./capability-registry.js";
 import { compensateRun } from "./saga.js";
 import { BusinessContextResolver, validateContextSnapshot } from "./business-context.js";
 import type { ResourceBudgetBinding, ResourceBudgetStore } from "./resource-budget.js";
+import { validateEvidenceVerificationPolicy } from "./evidence.js";
+import type { EvidenceArtifact, EvidenceStore, EvidenceVerificationCoordinator, EvidenceVerificationPolicy } from "./evidence.js";
 import { validateResourceBudgetPolicy } from "./resource-budget.js";
 import type {
-  ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
+  ApprovalGate, Capability, CapabilityResult, Evaluation, Evaluator, ExecutionContext,
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
 } from "./types.js";
 
@@ -54,6 +56,12 @@ export interface OrchestratorDependencies {
   resourceBudgetStore?: ResourceBudgetStore;
   /** Trusted tenant policy snapshot, including a stable billing-window identifier. */
   resourceBudgetPolicy?: (objective: Objective) => Promise<ResourceBudgetBinding>;
+  /** Durable tenant-scoped evidence ledger; capability outputs are captured when configured. */
+  evidenceStore?: EvidenceStore;
+  /** Trusted verifier adapters; invoked before outcome evaluation. */
+  evidenceVerificationCoordinator?: EvidenceVerificationCoordinator;
+  /** Optional trusted policy requiring verified evidence for satisfied criteria. */
+  evidenceVerificationPolicy?: (objective: Objective) => Promise<EvidenceVerificationPolicy>;
   now?: () => Date;
   createId?: () => string;
 }
@@ -93,6 +101,103 @@ export class Orchestrator {
       const registered = this.dependencies.capabilityRegistry.resolve(capability.id, version);
       this.dependencies.capabilityRegistry.validateResult(registered, result);
     }
+  }
+
+  /**
+   * Capture a deterministic artifact ID for each logical step attempt. The store's
+   * idempotent append lets recovery finish this write if a worker crashed after the
+   * capability receipt completed but before the evidence/event write finished.
+   */
+  private async captureCapabilityEvidence(
+    run: RunRecord,
+    step: StepRecord,
+    capability: Capability,
+    result: CapabilityResult,
+    lease?: WorkerLease,
+  ): Promise<EvidenceArtifact | undefined> {
+    const store = this.dependencies.evidenceStore;
+    if (!store) return undefined;
+    const attempt = step.attempt ?? 1;
+    const evidence = await store.appendArtifact({
+      id: `${step.step.id}::attempt-${attempt}::capability-output`,
+      tenantId: run.objective.tenantId,
+      runId: run.id,
+      stepId: step.step.id,
+      attempt,
+      source: {
+        type: "capability_output",
+        identity: capability.id,
+        ...(step.step.capabilityVersion ? { version: step.step.capabilityVersion } : {}),
+        reference: `${run.id}:${step.step.id}:${attempt}`,
+      },
+      claim: `Capability ${capability.id} returned an output for step ${step.step.id}.`,
+      mediaType: "application/json",
+      payload: { output: result.output, summary: result.summary, ...(result.usage ? { usage: result.usage } : {}) },
+      observedAt: this.now().toISOString(),
+    });
+    await this.record(run, "evidence.recorded", {
+      evidenceId: evidence.id, contentHash: evidence.contentHash,
+      sourceType: evidence.source.type, attempt,
+    }, step.step.id, lease);
+    return evidence;
+  }
+
+  private async evaluateRun(
+    run: RunRecord,
+    completed: ReadonlyMap<string, CapabilityResult>,
+    lease?: WorkerLease,
+  ): Promise<Evaluation> {
+    const evidenceStore = this.dependencies.evidenceStore;
+    if (!evidenceStore) {
+      if (this.dependencies.evidenceVerificationCoordinator || this.dependencies.evidenceVerificationPolicy) {
+        throw new Error("Evidence verification requires a configured EvidenceStore.");
+      }
+      return this.dependencies.evaluator.evaluate(run.objective, run.plan, completed);
+    }
+    const artifacts = await evidenceStore.listArtifacts(run.id);
+    const coordinator = this.dependencies.evidenceVerificationCoordinator;
+    coordinator?.assertCompatible(evidenceStore, run.objective.tenantId);
+    const verificationPolicy = await this.dependencies.evidenceVerificationPolicy?.(run.objective);
+    if (verificationPolicy) {
+      validateEvidenceVerificationPolicy(verificationPolicy);
+      const unknownCriteria = (verificationPolicy.requiredCriteria ?? []).filter((criterion) => !run.objective.successCriteria.includes(criterion));
+      if (unknownCriteria.length) throw new Error(`Evidence verification policy references unknown objective criteria: ${unknownCriteria.join(", ")}`);
+      if (!coordinator) throw new Error("An EvidenceVerificationCoordinator is required by the configured verification policy.");
+    }
+    if (coordinator) {
+      for (const artifact of artifacts) await coordinator.verifyArtifact(run.id, artifact.id);
+    }
+    const evaluation = await this.dependencies.evaluator.evaluate(run.objective, run.plan, completed, artifacts);
+    const byId = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
+    const satisfied = new Set(evaluation.satisfiedCriteria);
+    for (const criterion of evaluation.satisfiedCriteria) {
+      const references = evaluation.evidenceByCriterion?.[criterion];
+      if (!references?.length) throw new Error(`Evidence-aware evaluation must reference at least one artifact for satisfied criterion: ${criterion}`);
+      for (const evidenceId of references) {
+        const artifact = byId.get(evidenceId);
+        if (!artifact || artifact.tenantId !== run.objective.tenantId || artifact.runId !== run.id) {
+          throw new Error(`Evaluation references evidence outside this run: ${evidenceId}`);
+        }
+      }
+      const criterionRequiresVerification = verificationPolicy !== undefined &&
+        (verificationPolicy.requiredCriteria === undefined || verificationPolicy.requiredCriteria.includes(criterion));
+      if (criterionRequiresVerification && verificationPolicy) {
+        const qualifying = new Set<string>();
+        for (const evidenceId of references) {
+          const decisions = await evidenceStore.listVerifications(run.id, evidenceId);
+          if (decisions.some((decision) => decision.verdict === "verified" &&
+            (decision.verifier.kind === "independent" || decision.verifier.kind === "human") &&
+            verificationPolicy.allowedVerifierKinds.includes(decision.verifier.kind))) qualifying.add(evidenceId);
+        }
+        if (qualifying.size < verificationPolicy.minimumVerifiedArtifactsPerCriterion) {
+          throw new Error(`Satisfied criterion lacks the required independently verified evidence: ${criterion}`);
+        }
+      }
+    }
+    for (const criterion of Object.keys(evaluation.evidenceByCriterion ?? {})) {
+      if (!satisfied.has(criterion)) throw new Error(`Evaluation attached evidence to a criterion it did not mark satisfied: ${criterion}`);
+    }
+    return evaluation;
   }
 
   private requiresBudgetApproval(plan: ExecutionPlan, policy?: ResourceBudgetBinding): boolean {
@@ -333,6 +438,7 @@ export class Orchestrator {
               }
               record.result = begun.receipt.result;
               record.status = "succeeded";
+              await this.captureCapabilityEvidence(run, record, capability, begun.receipt.result);
               completed.set(record.step.id, begun.receipt.result);
               await this.record(run, "step.succeeded", { summary: begun.receipt.result.summary, receiptReused: true }, record.step.id);
               remaining = remaining.filter((item) => item !== record);
@@ -352,6 +458,7 @@ export class Orchestrator {
         const result = await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
         this.validateCapabilityResult(capability, result, record.step.capabilityVersion);
         if (this.dependencies.store) await this.dependencies.store.completeCapability(key, attempt, result);
+        await this.captureCapabilityEvidence(run, record, capability, result);
         if (budgetReservation) {
           const actualCost = result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
           const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
@@ -370,7 +477,7 @@ export class Orchestrator {
         }
       }
 
-      const evaluation = await this.dependencies.evaluator.evaluate(safeObjective, plan, completed);
+      const evaluation = await this.evaluateRun(run, completed);
       run.evaluation = evaluation;
       run.status = evaluation.passed ? "succeeded" : "failed";
       await this.record(run, evaluation.passed ? "run.succeeded" : "run.failed", {
@@ -510,6 +617,8 @@ export class Orchestrator {
           await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, step.step.id, step.attempt ?? 1, actualCost);
         }
         completed.set(step.step.id, step.result);
+        const capability = this.resolveCapability(step.step.capability, step.step.capabilityVersion);
+        await this.captureCapabilityEvidence(run, step, capability, step.result, lease);
       }
     }
 
@@ -562,6 +671,7 @@ export class Orchestrator {
               await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
             }
             record.status = "succeeded";
+            await this.captureCapabilityEvidence(run, record, capability, begun.receipt.result, lease);
             completed.set(record.step.id, begun.receipt.result);
             await this.record(run, "step.succeeded", { summary: begun.receipt.result.summary, resumed: true, receiptReused: true }, record.step.id, lease);
             remaining = remaining.filter((item) => item !== record);
@@ -583,6 +693,7 @@ export class Orchestrator {
         this.validateCapabilityResult(capability, result, record.step.capabilityVersion);
         await assertLease();
         await store.completeCapability(key, attempt, result, lease);
+        await this.captureCapabilityEvidence(run, record, capability, result, lease);
         if (budgetReservation) {
           const actualCost = result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
           const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
@@ -604,7 +715,7 @@ export class Orchestrator {
       if (run.steps.some((step) => step.status !== "succeeded")) {
         throw new Error("Resumed execution did not complete every step.");
       }
-      const evaluation = await this.dependencies.evaluator.evaluate(run.objective, run.plan, completed);
+      const evaluation = await this.evaluateRun(run, completed, lease);
       run.evaluation = evaluation;
       run.status = evaluation.passed ? "succeeded" : "failed";
       await this.record(run, evaluation.passed ? "run.succeeded" : "run.failed", {

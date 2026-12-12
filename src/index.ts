@@ -3,4 +3,4 @@ export * from "./db/postgres-execution-store.js";
 export * from "./db/postgres-business-context-store.js";
 export * from "./examples/reference-host.js";
 export * from "./db/postgres-resource-budget-store.js";
-export * from "./db/postgres-resource-budget-store.js";
+export * from "./db/postgres-evidence-store.js";

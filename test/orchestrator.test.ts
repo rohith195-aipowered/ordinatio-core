@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { validatePlan } from "../src/core/plan-validator.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { MemoryEvidenceStore } from "../src/core/evidence.js";
+import { hashCapabilityPayload } from "../src/core/idempotency.js";
+import { recoverInterruptedRuns } from "../src/core/recovery.js";
 import { DenyByDefaultPolicyEngine, StaticPolicyEngine } from "../src/core/policy.js";
-import type { ExecutionPlan, Objective, Planner } from "../src/core/types.js";
+import type { ExecutionPlan, Objective, Planner, RunRecord } from "../src/core/types.js";
 
 const objective: Objective = {
   id: "objective-1",
@@ -237,6 +240,214 @@ describe("Orchestrator", () => {
       planner: { async createPlan() { return { ...basePlan, steps: [{ ...basePlan.steps[0]!, dependsOn: "not-an-array" }] } as unknown as ExecutionPlan; } },
     }).run(objective)).rejects.toThrow(/dependsOn/);
     expect(await store.getRun("run-1")).toBeNull();
+  });
+
+
+  it("captures capability output as provenance-bound evidence and requires criterion references", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    let evaluatorEvidence: readonly import("../src/core/evidence.js").EvidenceArtifact[] = [];
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          evaluatorEvidence = evidence ?? [];
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [],
+            explanation: "Capability output supports completion.",
+            evidenceByCriterion: { "Task completed": [evaluatorEvidence[0]!.id] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("succeeded");
+    expect(evaluatorEvidence).toHaveLength(1);
+    expect(evaluatorEvidence[0]?.source.type).toBe("capability_output");
+    expect(evaluatorEvidence[0]?.source.identity).toBe("task.run");
+    expect(result.evaluation?.evidenceByCriterion?.["Task completed"]).toEqual([evaluatorEvidence[0]!.id]);
+  });
+
+  it("does not accept a passed evaluation without evidence for each satisfied criterion", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evaluator: {
+        async evaluate() {
+          return { passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Trust me." };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("failed");
+    expect(result.evaluation).toBeUndefined();
+  });
+
+  it("reconstructs missing evidence from a completed receipt during worker recovery without rerunning the capability", async () => {
+    const executionStore = new MemoryExecutionStore();
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const timestamp = "2026-12-12T10:00:00.000Z";
+    const running: RunRecord = {
+      schemaVersion: 1, id: "run-1", objective, plan: basePlan, status: "running",
+      steps: [{ step: basePlan.steps[0]!, status: "running", attempt: 1 }],
+      createdAt: timestamp, updatedAt: timestamp,
+    };
+    await executionStore.saveRun(running, {
+      id: "run-created", runId: running.id, sequence: 1, type: "run.created", occurredAt: timestamp,
+    });
+    const receiptKey = "run-1:step-1";
+    await executionStore.beginCapability(receiptKey, running.id, "step-1", hashCapabilityPayload({}), 1);
+    await executionStore.completeCapability(receiptKey, 1, {
+      output: { done: true }, summary: "Completed by provider",
+    });
+    const recovered = await recoverInterruptedRuns(executionStore, {
+      workerId: "recovery-worker", now: () => new Date("2026-12-12T10:00:05.000Z"),
+    });
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]?.steps[0]?.status).toBe("succeeded");
+
+    const execute = vi.fn(async () => ({ output: { done: true }, summary: "must not execute again" }));
+    const resumed = await makeOrchestrator({
+      store: executionStore, evidenceStore,
+      policyEngine: { async evaluate() { return { effect: "allow" as const, requiresApproval: false, reason: "recovery test grant", policyId: "recovery-test" }; } },
+      capabilities: [{ id: "task.run", description: "Runs task", risk: "low", execute }],
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Recovered result checked.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).resume(running.id);
+    expect(resumed.status).toBe("succeeded");
+    expect(execute).not.toHaveBeenCalled();
+    const artifacts = await evidenceStore.listArtifacts(running.id, "step-1");
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]?.payload).toMatchObject({ output: { done: true } });
+  });
+
+  it("requires trusted verification before satisfying criteria when policy demands it", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const { EvidenceVerificationCoordinator } = await import("../src/core/evidence.js");
+    const coordinator = new EvidenceVerificationCoordinator(evidenceStore, objective.tenantId, [{
+      identity: "independent-auditor", kind: "independent",
+      async verify() {
+        return { verdict: "verified", method: "independent-check", rationale: "Output was independently checked." };
+      },
+    }]);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationCoordinator: coordinator,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+      }),
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Verified.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("succeeded");
+    const artifacts = await evidenceStore.listArtifacts(result.id);
+    expect(await evidenceStore.listVerifications(result.id, artifacts[0]!.id)).toHaveLength(1);
+  });
+
+  it("fails closed when required verification is missing", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+      }),
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Claimed done.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("failed");
+  });
+
+
+  it("applies trusted verification requirements only to configured success criteria", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const { EvidenceVerificationCoordinator } = await import("../src/core/evidence.js");
+    const coordinator = new EvidenceVerificationCoordinator(evidenceStore, objective.tenantId, [{
+      identity: "independent-auditor", kind: "independent",
+      async verify() {
+        return { verdict: "inconclusive", method: "partial-check", rationale: "The check could not establish the claim." };
+      },
+    }]);
+    const scopedObjective = { ...objective, successCriteria: [...objective.successCriteria, "Optional criterion"] };
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationCoordinator: coordinator,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+        requiredCriteria: ["Optional criterion"],
+      }),
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: ["Optional criterion"],
+            explanation: "The completed task is traceable; the optional criterion is not claimed.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).run(scopedObjective);
+    expect(result.status).toBe("succeeded");
+    expect((await evidenceStore.listVerifications(result.id))[0]?.verdict).toBe("inconclusive");
+  });
+
+  it("fails closed when verification policy names a criterion outside the objective", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const { EvidenceVerificationCoordinator } = await import("../src/core/evidence.js");
+    const coordinator = new EvidenceVerificationCoordinator(evidenceStore, objective.tenantId, []);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationCoordinator: coordinator,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+        requiredCriteria: ["Not an objective criterion"],
+      }),
+    }).run(objective);
+    expect(result.status).toBe("failed");
+  });
+
+
+  it("rejects evaluator references to evidence from another run", async () => {
+    const evidenceStore = new class extends MemoryEvidenceStore {
+      override async listArtifacts(runId: string, stepId?: string) {
+        const foreign = await super.listArtifacts("foreign-run");
+        const current = await super.listArtifacts(runId, stepId);
+        return [...foreign, ...current];
+      }
+    }(objective.tenantId);
+    const foreign = await evidenceStore.appendArtifact({
+      id: "foreign-evidence", tenantId: objective.tenantId, runId: "foreign-run",
+      source: { type: "external_observation", identity: "external-check" },
+      claim: "Evidence belongs to another run.", mediaType: "application/json",
+      payload: { verified: true }, observedAt: new Date().toISOString(),
+    });
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evaluator: {
+        async evaluate() {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [],
+            explanation: "Attempt to reuse another run's evidence.",
+            evidenceByCriterion: { "Task completed": [foreign.id] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("failed");
+    expect(result.evaluation).toBeUndefined();
   });
 
 });

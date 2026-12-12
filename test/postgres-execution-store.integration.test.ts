@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
+import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -38,6 +39,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration5 = await readFile("src/db/migrations/005_tenant_row_level_security.sql", "utf8");
     const migration6 = await readFile("src/db/migrations/006_run_snapshot_versioning.sql", "utf8");
     const migration7 = await readFile("src/db/migrations/007_reconciliation_receipts.sql", "utf8");
+    const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -45,6 +47,7 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration5);
     await pool.query(migration6);
     await pool.query(migration7);
+    await pool.query(migration10);
     const role = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
     if (role.rows.length === 0) await pool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
@@ -193,6 +196,145 @@ integration("PostgresExecutionStore integration", () => {
       type: "run.recovered",
       payload: { recoveredCompletedStepIds: ["send"], interruptedStepIds: [], automaticRetry: false },
     });
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
+
+  it("reconstructs PostgreSQL evidence after a crash between receipt completion and evidence append", async () => {
+    const isolatedRunId = `evidence-crash-${crypto.randomUUID()}`;
+    const objective = {
+      id: `obj-${isolatedRunId}`, tenantId: "tenant-a",
+      description: "Send a customer notification",
+      successCriteria: ["The customer notification was accepted"],
+      requestedBy: "integration-test",
+    };
+    const step = {
+      id: "send", description: "Send customer notification", capability: "message.send",
+      input: { recipient: "customer-42", message: "Your order is ready" },
+      dependsOn: [], risk: "low" as const, requiresApproval: false,
+    };
+    const plan = {
+      objectiveId: objective.id, rationale: "Send one notification and verify its receipt.",
+      steps: [step],
+    };
+    let capabilityExecutions = 0;
+    const timestamp = new Date().toISOString();
+    const crashedSnapshot: RunRecord = {
+      schemaVersion: 1, id: isolatedRunId, objective, plan, status: "running",
+      steps: [{ step, status: "running", attempt: 1 }],
+      createdAt: timestamp, updatedAt: timestamp,
+    };
+    await store.appendRunEvent(crashedSnapshot, {
+      id: `created-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.created", occurredAt: timestamp,
+    });
+    const capability = {
+      id: "message.send", description: "Send customer notification", risk: "low" as const,
+      async execute() {
+        capabilityExecutions += 1;
+        return { output: { providerMessageId: "unexpected-replay" }, summary: "Must not execute again." };
+      },
+    };
+    const policyContext = capabilityPolicyRequest(objective.requestedBy, capability);
+    const planHash = hashCapabilityPayload(plan as unknown as Record<string, unknown>);
+    const approvedSteps = [{
+      stepId: step.id, capability: capability.id, effectiveRisk: "low",
+      requiredPermissions: [], policyId: "message-send-grant", policyContext,
+    }];
+    const bindingHash = hashCapabilityPayload({
+      tenantId: objective.tenantId, principal: objective.requestedBy, planHash, approvedSteps,
+    } as unknown as Record<string, unknown>);
+    await store.appendRunEvent(crashedSnapshot, {
+      id: `awaiting-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.awaiting_approval", occurredAt: timestamp, payload: { stepIds: [step.id] },
+    });
+    await store.appendRunEvent(crashedSnapshot, {
+      id: `approved-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.approved", occurredAt: timestamp,
+      payload: { planHash, stepIds: [step.id], bindingHash, approverId: "integration-operator", policyBound: true },
+    });
+    await store.appendRunEvent(crashedSnapshot, {
+      id: `started-${isolatedRunId}`, runId: isolatedRunId,
+      type: "step.started", occurredAt: timestamp, stepId: step.id,
+    });
+
+    const receiptKey = `${isolatedRunId}:${step.id}`;
+    const capabilityResult = {
+      output: { providerMessageId: "provider-message-987", accepted: true },
+      summary: "Provider accepted the customer notification.",
+    };
+    await store.beginCapability(
+      receiptKey, isolatedRunId, step.id, hashCapabilityPayload(step.input), 1,
+    );
+    await store.completeCapability(receiptKey, 1, capabilityResult);
+
+    // Simulate process death at the exact boundary: durable receipt exists,
+    // but the separate evidence ledger has not yet received its artifact.
+    const evidenceStore = new PostgresEvidenceStore(appPool, "tenant-a");
+    expect(await evidenceStore.listArtifacts(isolatedRunId)).toEqual([]);
+
+    const recoveryWorker = new WorkerRuntime({
+      store, workerId: `evidence-recovery-${isolatedRunId}`, leaseDurationMs: 30_000,
+    });
+    const recovered = await recoveryWorker.recoverRunsOnStartup({
+      now: () => new Date(Date.parse(timestamp) + 5_000),
+      createId: () => `recovered-${isolatedRunId}`,
+    });
+    expect(recovered.some((item) => item.id === isolatedRunId)).toBe(true);
+    expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({
+      status: "succeeded", attempt: 1, result: capabilityResult,
+    });
+
+    const resumed = await new Orchestrator({
+      planner: { async createPlan() { return plan; } },
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          const artifact = evidence?.find((item) => item.runId === isolatedRunId && item.stepId === step.id);
+          return {
+            passed: Boolean(artifact),
+            satisfiedCriteria: artifact ? ["The customer notification was accepted"] : [],
+            unmetCriteria: artifact ? [] : ["The customer notification was accepted"],
+            explanation: artifact
+              ? "The recovered capability receipt was persisted as evidence."
+              : "No evidence artifact was available after recovery.",
+            ...(artifact ? { evidenceByCriterion: { "The customer notification was accepted": [artifact.id] } } : {}),
+          };
+        },
+      },
+      capabilities: [capability],
+      approvalGate: { async requestApproval() { return true; } },
+      policyEngine: new StaticPolicyEngine([{
+        id: "message-send-grant", principal: objective.requestedBy, capability: "message.send",
+        permissions: [], maxRisk: "low", allowedSideEffects: ["irreversible"],
+      }]),
+      store, evidenceStore,
+      createId: (() => { let n = 0; return () => `resume-${isolatedRunId}-${++n}`; })(),
+    }).resume(isolatedRunId);
+
+    expect(resumed.status).toBe("succeeded");
+    expect(resumed.evaluation?.evidenceByCriterion?.["The customer notification was accepted"])
+      .toEqual(["send::attempt-1::capability-output"]);
+    expect(capabilityExecutions).toBe(0);
+    const artifacts = await evidenceStore.listArtifacts(isolatedRunId, step.id);
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({
+      id: "send::attempt-1::capability-output",
+      tenantId: "tenant-a", runId: isolatedRunId, stepId: step.id, attempt: 1,
+      source: { type: "capability_output", identity: "message.send" },
+      payload: {
+        output: { providerMessageId: "provider-message-987", accepted: true },
+        summary: "Provider accepted the customer notification.",
+      },
+    });
+    expect(await store.getCapabilityReceipt(receiptKey, 1)).toMatchObject({
+      status: "completed", result: capabilityResult,
+    });
+    expect((await store.listEvents(isolatedRunId)).filter((event) => event.type === "evidence.recorded"))
+      .toHaveLength(1);
+
+    // A newly constructed adapter reads the same durable database state after recovery.
+    const restartedEvidenceStore = new PostgresEvidenceStore(appPool, "tenant-a");
+    expect(await restartedEvidenceStore.listArtifacts(isolatedRunId, step.id)).toEqual(artifacts);
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
