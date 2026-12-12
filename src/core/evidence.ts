@@ -146,6 +146,22 @@ export function validateEvidenceVerification(input: EvidenceVerificationInput, a
   }
 }
 
+
+export function validateEvidenceVerificationPolicy(policy: EvidenceVerificationPolicy): void {
+  if (!Array.isArray(policy.allowedVerifierKinds) || policy.allowedVerifierKinds.length === 0) {
+    throw new Error("Evidence verification policy must allow at least one trusted verifier kind.");
+  }
+  if (policy.allowedVerifierKinds.some((kind) => kind !== "independent" && kind !== "human")) {
+    throw new Error("Evidence verification policy may only allow independent or human verifiers.");
+  }
+  if (new Set(policy.allowedVerifierKinds).size !== policy.allowedVerifierKinds.length) {
+    throw new Error("Evidence verification policy contains duplicate verifier kinds.");
+  }
+  if (!Number.isSafeInteger(policy.minimumVerifiedArtifactsPerCriterion) || policy.minimumVerifiedArtifactsPerCriterion < 1) {
+    throw new Error("minimumVerifiedArtifactsPerCriterion must be a positive safe integer.");
+  }
+}
+
 function clone<T>(value: T): T { return structuredClone(value); }
 
 /** Development/test adapter. Artifacts and verification decisions are append-only. */
@@ -230,8 +246,17 @@ export class EvidenceVerificationCoordinator {
       throw new Error("Evidence artifact was not found in the verifier tenant and run.");
     }
     const decisions: EvidenceVerification[] = [];
+    const existing = await this.store.listVerifications(runId, artifactId);
     for (const adapter of this.adapters) {
       if (adapter.identity === artifact.source.identity) continue;
+      const prior = existing.find((item) =>
+        item.verifier.identity === adapter.identity && item.verifier.kind === adapter.kind &&
+        item.artifactHash === artifact.contentHash,
+      );
+      if (prior) {
+        decisions.push(prior);
+        continue;
+      }
       const result = await adapter.verify(clone(artifact));
       const decision: EvidenceVerificationInput = {
         id: this.createId(), tenantId: this.tenantId, runId, artifactId,
