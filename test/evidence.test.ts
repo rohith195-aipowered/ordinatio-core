@@ -117,7 +117,7 @@ describe("Evidence contract", () => {
       requiredCriteria: ["Publish", "Publish"],
     })).toThrow(/at least one unique/);
     expect(() => validateEvidenceVerificationPolicy({
-      allowedVerifierKinds: ["provider" as "independent"], minimumVerifiedArtifactsPerCriterion: 1,
+      allowedVerifierKinds: ["provider" as unknown as "independent"], minimumVerifiedArtifactsPerCriterion: 1,
     })).toThrow(/only allow independent or human/);
   });
 
