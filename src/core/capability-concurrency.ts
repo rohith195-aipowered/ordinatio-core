@@ -78,7 +78,7 @@ function validateIdentity(input: CapabilityInvocationIdentity): void {
 
 /** Deterministic in-process adapter for unit tests and local development only. */
 export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencyStore {
-  private readonly policies = new Map<string, CapabilityConcurrencyLimit>();
+  private readonly policies = new Map<string, CapabilityConcurrencyLimit & { enabled: boolean }>();
   private readonly slots = new Map<string, CapabilitySlotReservation>();
   private readonly invocationIndex = new Map<string, string>();
   private readonly receipts = new Map<string, { status: "started" | "completed" | "uncertain" | "failed"; result?: CapabilityResult; error?: string }>();
@@ -109,7 +109,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
   async reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult> {
     validateIdentity(input);
     const policy = this.policies.get(this.policyKey(input));
-    if (!policy || (policy as CapabilityConcurrencyLimit & { enabled?: boolean }).enabled === false) return { status: "unconfigured" };
+    if (!policy || !policy.enabled) return { status: "unconfigured" };
     const key = this.invocationKey(input);
     const priorId = this.invocationIndex.get(key);
     if (priorId) {
