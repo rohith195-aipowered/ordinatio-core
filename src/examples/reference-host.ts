@@ -1,6 +1,7 @@
 import type { CapabilityRegistration } from "../core/capability-registry.js";
 import { BusinessContextResolver } from "../core/business-context.js";
 import type { BusinessContextStore } from "../core/business-context.js";
+import type { ResourceBudgetStore, ResourceBudgetBinding } from "../core/resource-budget.js";
 import type { ExecutionStore } from "../core/execution-store.js";
 import {
   reconcileInterruptedCompensation,
@@ -39,6 +40,10 @@ export interface ReferenceHostOptions {
   businessContextStore?: BusinessContextStore;
   /** Trusted authorization adapter; omitted permissions default to least privilege. */
   businessContextPermissions?(context: TenantContext): Promise<string[]>;
+  /** Optional tenant-bound durable budget ledger. */
+  resourceBudgetStore?: ResourceBudgetStore & { tenantId?: string };
+  /** Trusted per-tenant budget policy; tenantBudgetId identifies its billing window. */
+  resourceBudgetPolicy?(context: TenantContext): Promise<ResourceBudgetBinding>;
   capabilities: CapabilityRegistration[];
   planner: Planner;
   evaluator: Evaluator;
@@ -73,6 +78,12 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   if (options.businessContextStore && options.businessContextStore.tenantId !== context.tenantId) {
     throw new Error("Business Context store tenant does not match the verified host tenant.");
   }
+  if (options.resourceBudgetStore?.tenantId && options.resourceBudgetStore.tenantId !== context.tenantId) {
+    throw new Error("Resource budget store tenant does not match the verified host tenant.");
+  }
+  if (options.resourceBudgetPolicy && !options.resourceBudgetStore) {
+    throw new Error("A tenant-bound ResourceBudgetStore is required when resource budget policies are enabled.");
+  }
   const registry = new CapabilityRegistry(options.capabilities);
   const orchestrator = new Orchestrator({
     planner: options.planner,
@@ -86,6 +97,10 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       businessContextPermissions: async () => options.businessContextPermissions
         ? options.businessContextPermissions(context)
         : [],
+    } : {}),
+    ...(options.resourceBudgetStore && options.resourceBudgetPolicy ? {
+      resourceBudgetStore: options.resourceBudgetStore,
+      resourceBudgetPolicy: async () => options.resourceBudgetPolicy!(context),
     } : {}),
   });
   const worker = new WorkerRuntime({
