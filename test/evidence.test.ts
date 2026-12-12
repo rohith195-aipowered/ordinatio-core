@@ -24,7 +24,9 @@ describe("Evidence contract", () => {
     const saved = await store.appendArtifact(artifact);
     expect(saved.contentHash).toMatch(/^[a-f0-9]{64}$/);
     expect(await store.listArtifacts("run-a", "research")).toEqual([saved]);
-    await expect(store.appendArtifact(artifact)).rejects.toThrow(/immutable/);
+    const replay = await store.appendArtifact({ ...artifact, observedAt: "2026-12-12T10:05:00.000Z" });
+    expect(replay).toEqual(saved);
+    await expect(store.appendArtifact({ ...artifact, payload: { count: 4 } })).rejects.toThrow(/different content/);
     await expect(store.appendArtifact({ ...artifact, id: "foreign", tenantId: "tenant-b" })).rejects.toThrow(/tenant/);
   });
   it("binds verification to the exact artifact content hash", async () => {
