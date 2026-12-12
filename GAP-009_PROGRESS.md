@@ -49,8 +49,10 @@ Last updated: 2026-12-12
 - Do not automatically replay uncertain receipts because a rate-limit window has reset.
 
 ## Validation
-- CI #374 passed on the earlier forward-admission code/test head `6234b2dab08696d084b12f36c787408660e12ade`.
-- Compensation-path admission and resumption tests have now been added; rerun typecheck, the full suite including PostgreSQL 16 integration, and production build on the updated PR head before treating GAP-009 as validated.
+- CI #388 passed on code/test head `9fae83e7501ccb64a28511bf6f890b1b8e8763d7`: typecheck, full unit/integration suite including PostgreSQL 16 integration, and production build.
+- New tests cover disabled/unavailable compensation, quota exhaustion before receipt creation, safe operator resumption after a fixed-window reset, completed-receipt reuse without a second quota consume, automatic orchestrator compensation wiring, and startup saga recovery.
+- Admission-only retries require an authenticated operator identity in the control-plane event journal.
+- Earlier CI attempts caught exact-optional-property and callback-variance type errors; these were corrected before CI #388 passed.
 - No local test execution is claimed.
 
 ## Working protocol
