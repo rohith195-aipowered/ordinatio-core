@@ -67,3 +67,13 @@ DROP POLICY IF EXISTS ordinatio_tenant_isolation ON ordinatio_execution_slots;
 CREATE POLICY ordinatio_tenant_isolation ON ordinatio_execution_slots
   USING (tenant_id = current_setting('ordinatio.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('ordinatio.tenant_id', true));
+
+-- Grant application access when the standard runtime role is provisioned before migrations.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_capability_concurrency_policies TO ordinatio_app';
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_execution_slots TO ordinatio_app';
+  END IF;
+END
+$$;
