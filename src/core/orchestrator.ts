@@ -371,6 +371,12 @@ export class Orchestrator {
     const run = await store.getRun(runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
     validateObjective(run.objective);
+    if (run.objective.businessContext) {
+      validateContextSnapshot(run.objective.businessContext, run.objective.tenantId);
+      if (run.objective.businessContext.runId !== run.id) {
+        throw new Error("Persisted business context snapshot is not bound to the resumed run.");
+      }
+    }
     validatePlan(run.plan, run.objective.id);
     const safeObjective = cloneAndFreezeJson(run.objective);
     const safePlan = cloneAndFreezeJson(run.plan);
