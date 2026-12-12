@@ -133,7 +133,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql` through `008_business_context.sql` in order. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
+Apply migrations `001_execution_store.sql` through `010_evidence_verification.sql` in order. Construct `PostgresEvidenceStore` with a `pg.Pool` and the authenticated tenant ID when storing evidence. Evidence artifacts and verification decisions are immutable, tenant-scoped, and hash-bound. Apply migration `010_evidence_verification.sql` after the earlier migrations. Construct `PostgresExecutionStore` with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
 ## Capability-aware policy intelligence
 
