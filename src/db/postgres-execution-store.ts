@@ -108,6 +108,18 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       await client.query("BEGIN");
+      const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
+        `SELECT capability_id,capability_version FROM ordinatio_execution_slots
+         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'`,
+        [this.tenantId,run.id,receiptUpdate.stepId,receiptUpdate.attempt],
+      );
+      if (slotCandidate.rows[0]) {
+        await client.query(
+          `SELECT 1 FROM ordinatio_capability_concurrency_policies
+           WHERE tenant_id=$1 AND capability_id=$2 AND capability_version=$3 FOR UPDATE`,
+          [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
+        );
+      }
       const lockedRun = await client.query<{ snapshot: unknown; snapshot_version: number }>(
         "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id],
       );
@@ -194,6 +206,18 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       await client.query("BEGIN");
+      const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
+        `SELECT capability_id,capability_version FROM ordinatio_execution_slots
+         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'`,
+        [this.tenantId,event.runId,receiptUpdate.stepId,receiptUpdate.attempt],
+      );
+      if (slotCandidate.rows[0]) {
+        await client.query(
+          `SELECT 1 FROM ordinatio_capability_concurrency_policies
+           WHERE tenant_id=$1 AND capability_id=$2 AND capability_version=$3 FOR UPDATE`,
+          [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
+        );
+      }
       const locked = await client.query<{ updated_at: Date | string; status: RunRecord["status"] }>(
         "SELECT updated_at, status FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [event.runId],
       );
