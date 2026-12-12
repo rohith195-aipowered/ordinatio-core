@@ -195,7 +195,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
   async renew(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation | null> {
     return this.transactions.run(async client => {
       const policy = await this.lockPolicy(client,reservation);
-      if (!policy?.enabled) return null;
+      if (!policy) return null;
       const slot = await this.lockSlot(client,reservation);
       if (slot.state !== "active") return null;
       const updated = await client.query<SlotRow>(
