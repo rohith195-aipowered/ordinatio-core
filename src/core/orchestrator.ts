@@ -29,7 +29,7 @@ function approvalBinding(
     }).sort((a, b) => a.stepId.localeCompare(b.stepId));
   const planHash = hashCapabilityPayload(run.plan as unknown as Record<string, unknown>);
   const bindingHash = hashCapabilityPayload({ tenantId: run.objective.tenantId, principal: run.objective.requestedBy,
-    planHash, approvedSteps } as unknown as Record<string, unknown>);
+    planHash, approvedSteps, resourceBudget: run.resourceBudget ?? null } as unknown as Record<string, unknown>);
   return { planHash, stepIds: approvedSteps.map((step) => step.stepId), bindingHash };
 }
 
@@ -88,6 +88,21 @@ export class Orchestrator {
       const registered = this.dependencies.capabilityRegistry.resolve(capability.id, version);
       this.dependencies.capabilityRegistry.validateResult(registered, result);
     }
+  }
+
+  private requiresBudgetApproval(plan: ExecutionPlan, policy?: ResourceBudgetBinding): boolean {
+    if (policy?.approvalThresholdMicros === undefined) return false;
+    if (!this.dependencies.capabilityRegistry) throw new Error("Budget approval thresholds require a capability registry with trusted cost metadata.");
+    let projectedCostMicros = 0;
+    for (const step of plan.steps) {
+      const capability = this.dependencies.capabilityRegistry.resolve(step.capability, step.capabilityVersion);
+      if (capability.maxCostMicros === undefined) {
+        throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budget approval cannot be evaluated.`);
+      }
+      projectedCostMicros += capability.maxCostMicros;
+      if (!Number.isSafeInteger(projectedCostMicros)) throw new Error("Projected run cost exceeds the safe integer range.");
+    }
+    return projectedCostMicros >= policy.approvalThresholdMicros;
   }
 
   private async executeCapability(
@@ -228,6 +243,7 @@ export class Orchestrator {
     if (run.resourceBudget) {
       await this.dependencies.resourceBudgetStore!.initializeRun(run.objective.tenantId, run.id, run.createdAt, run.plan.steps.length, run.resourceBudget);
     }
+    const budgetApprovalRequired = this.requiresBudgetApproval(plan, run.resourceBudget);
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
     const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean; policyContext: PolicyRequest }>();
     for (const step of plan.steps) {
@@ -235,16 +251,17 @@ export class Orchestrator {
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
       const policyContext = capabilityPolicyRequest(safeObjective.requestedBy, capability);
       const decision = await policyEngine.evaluate(policyContext);
+      const requiresApproval = decision.requiresApproval || budgetApprovalRequired;
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
-        policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval,
-        policyContext,
+        policyId: decision.policyId, reason: decision.reason, requiresApproval,
+        budgetApprovalRequired, policyContext,
       }, step.id);
       if (decision.effect === "deny") {
         run.status = "rejected";
         await this.record(run, "run.rejected", { policyDenied: true, stepId: step.id, policyId: decision.policyId });
         return run;
       }
-      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval, policyContext });
+      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval, policyContext });
     }
     const gatedSteps = plan.steps.filter((step) => policyDecisions.get(step.id)?.requiresApproval);
     if (gatedSteps.length > 0) {
@@ -442,6 +459,7 @@ export class Orchestrator {
       await this.dependencies.resourceBudgetStore.assertWithinDuration(run.objective.tenantId, run.id, run.createdAt, this.now().toISOString());
     }
     const events = await store.listEvents(runId);
+    const budgetApprovalRequired = this.requiresBudgetApproval(safePlan, run.resourceBudget);
     const policyEngine = this.dependencies.policyEngine ?? new DenyByDefaultPolicyEngine();
     const policyDecisions = new Map<string, { policyId: string; capability: string; risk: string; requiredPermissions: string[]; requiresApproval: boolean; policyContext: PolicyRequest }>();
     for (const step of run.plan.steps) {
@@ -449,12 +467,13 @@ export class Orchestrator {
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
       const policyContext = capabilityPolicyRequest(run.objective.requestedBy, capability);
       const decision = await policyEngine.evaluate(policyContext);
+      const requiresApproval = decision.requiresApproval || budgetApprovalRequired;
       await this.record(run, decision.effect === "allow" ? "policy.allowed" : "policy.denied", {
-        policyId: decision.policyId, reason: decision.reason, requiresApproval: decision.requiresApproval,
-        policyContext, resumed: true,
+        policyId: decision.policyId, reason: decision.reason, requiresApproval,
+        budgetApprovalRequired, policyContext, resumed: true,
       }, step.id, lease);
       if (decision.effect === "deny") throw new Error(`Policy denied resumed capability ${step.capability}: ${decision.reason}`);
-      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval: decision.requiresApproval, policyContext });
+      policyDecisions.set(step.id, { policyId: decision.policyId, capability: capability.id, risk: capability.risk ?? "high", requiredPermissions: [...(capability.requiredPermissions ?? [])], requiresApproval, policyContext });
     }
     const gated = [...policyDecisions.values()].some((decision) => decision.requiresApproval);
     const priorApprovalRequired = events.some((event) => event.type === "run.awaiting_approval");
