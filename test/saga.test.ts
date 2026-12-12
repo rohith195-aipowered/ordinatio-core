@@ -477,6 +477,12 @@ describe("Saga compensation", () => {
       occurredAt: run.updatedAt,
       payload: { admissionBlocked: true, providerInvoked: false, retryAfterMs: first.retryAfterMs },
     });
+    await expect(resumeSagaCompensation(store, { runId: run.id, workerId: "admission-retry-worker" }, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+      capabilityAdmissionStore: admissionStore,
+      now: () => new Date("2026-12-12T10:01:00.000Z"),
+    })).rejects.toThrow(/authenticated operator identity/i);
     const resumed = await resumeSagaCompensation(store, { runId: run.id, workerId: "admission-retry-worker", operatorId: "operator-1" }, {
       registry, policyEngine: policy(),
       approvalGate: { async requestApproval() { return true; } },
