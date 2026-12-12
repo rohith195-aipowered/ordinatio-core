@@ -166,10 +166,10 @@ export function validateEvidenceVerificationPolicy(policy: EvidenceVerificationP
   if (!Number.isSafeInteger(policy.minimumVerifiedArtifactsPerCriterion) || policy.minimumVerifiedArtifactsPerCriterion < 1) {
     throw new Error("minimumVerifiedArtifactsPerCriterion must be a positive safe integer.");
   }
-  if (policy.requiredCriteria !== undefined && (!Array.isArray(policy.requiredCriteria) ||
+  if (policy.requiredCriteria !== undefined && (!Array.isArray(policy.requiredCriteria) || policy.requiredCriteria.length === 0 ||
       policy.requiredCriteria.some((criterion) => typeof criterion !== "string" || !criterion.trim()) ||
       new Set(policy.requiredCriteria).size !== policy.requiredCriteria.length)) {
-    throw new Error("Evidence verification requiredCriteria must contain unique, non-empty criterion names.");
+    throw new Error("Evidence verification requiredCriteria must contain at least one unique, non-empty criterion name.");
   }
 }
 
