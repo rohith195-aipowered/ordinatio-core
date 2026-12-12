@@ -186,6 +186,7 @@ export class CapabilityRegistry {
       inputSchema: cloneAndFreezeJson(registration.inputSchema),
       outputSchema: cloneAndFreezeJson(registration.outputSchema),
       requiredPermissions: Object.freeze([...(registration.requiredPermissions ?? [])]),
+      ...(registration.rateLimit ? { rateLimit: Object.freeze({ ...registration.rateLimit }) } : {}),
     }) as CapabilityRegistration;
     this.registrations.set(registration.id, [...existing, safe].sort((a, b) => a.version.localeCompare(b.version)));
   }
