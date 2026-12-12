@@ -328,7 +328,7 @@ The permission callback is application-owned and receives verified tenant/princi
 
 ## Durable resource budgets (GAP-007)
 
-A budgeted reference host receives a tenant-bound `ResourceBudgetStore` and a trusted `resourceBudgetPolicy` callback. The policy includes a stable `tenantBudgetId` (normally the billing period), tenant-wide and per-run cost ceilings, capability-call ceilings, step ceilings, and a maximum run duration. Budget policy is snapshotted into each run so recovery cannot silently adopt a more permissive policy.
+A budgeted reference host receives a tenant-bound `ResourceBudgetStore` and a trusted `resourceBudgetPolicy` callback. The policy includes a stable `tenantBudgetId` (normally the billing period), tenant-wide and per-run cost ceilings, capability-call ceilings, step ceilings, a maximum run duration, and an optional approval threshold. When the sum of trusted per-capability maximum costs reaches that threshold, the normal human approval gate is required and its binding includes the budget policy. Budget policy is snapshotted into each run so recovery cannot silently adopt a more permissive policy.
 
 Every registered capability must declare `maxCostMicros` in trusted registry metadata when budgets are enabled. Values are USD microdollars. The runtime reserves this maximum atomically against both tenant-window and run budgets before invoking the capability. A successful capability may report `usage.costMicros`; otherwise the full reservation is charged conservatively. If actual reported cost exceeds the reservation, the overrun is journaled and the run fails after recording the completed external action. Uncertain effects retain their reservation; the runtime never refunds an unknown outcome automatically.
 
