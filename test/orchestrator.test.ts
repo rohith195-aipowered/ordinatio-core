@@ -313,4 +313,53 @@ describe("Orchestrator", () => {
     expect(artifacts[0]?.payload).toMatchObject({ output: { done: true } });
   });
 
+
+  it("requires trusted verification before satisfying criteria when policy demands it", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const { EvidenceVerificationCoordinator } = await import("../src/core/evidence.js");
+    const coordinator = new EvidenceVerificationCoordinator(evidenceStore, objective.tenantId, [{
+      identity: "independent-auditor", kind: "independent",
+      async verify() {
+        return { verdict: "verified", method: "independent-check", rationale: "Output was independently checked." };
+      },
+    }]);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationCoordinator: coordinator,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+      }),
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Verified.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("succeeded");
+    const artifacts = await evidenceStore.listArtifacts(result.id);
+    expect(await evidenceStore.listVerifications(result.id, artifacts[0]!.id)).toHaveLength(1);
+  });
+
+  it("fails closed when required verification is missing", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+      }),
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Claimed done.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("failed");
+  });
+
 });
