@@ -54,6 +54,26 @@ describe("Capability concurrency lifecycle", () => {
     await expect(store.complete({ ...active, fencingToken: "999" }, result)).rejects.toThrow(/stale/);
   });
 
+  it("releases expired reservations without receipts but quarantines expired active work", async () => {
+    let clock = new Date("2026-12-12T00:00:00.000Z");
+    const store = new MemoryCapabilityConcurrencyStore(() => clock);
+    await store.setPolicy({ tenantId: identity.tenantId, capabilityId: identity.capabilityId, capabilityVersion: identity.capabilityVersion, policy });
+    const reserved = await store.reserve({ ...identity, runId: "reserved-run", receiptKey: "reserved-run:charge" });
+    if (reserved.status !== "reserved") throw new Error("expected reservation");
+    const activeReservation = await store.reserve({ ...identity, runId: "active-run", receiptKey: "active-run:charge" });
+    if (activeReservation.status !== "limited") {
+      // Increase capacity for this independent recovery fixture.
+      await store.setPolicy({ tenantId: identity.tenantId, capabilityId: identity.capabilityId, capabilityVersion: identity.capabilityVersion, policy: { ...policy, maxConcurrent: 2 } });
+    }
+    const activeReserved = activeReservation.status === "reserved" ? activeReservation : await store.reserve({ ...identity, runId: "active-run", receiptKey: "active-run:charge" });
+    if (activeReserved.status !== "reserved") throw new Error("expected active reservation");
+    const active = await store.activate(activeReserved.reservation);
+    clock = new Date(clock.getTime() + 31_000);
+    expect(await store.recoverExpiredSlots()).toEqual({ releasedReservations: 1, quarantined: 1 });
+    expect(await store.getReceipt({ tenantId: identity.tenantId, receiptKey: "active-run:charge", attempt: 1 })).toMatchObject({ status: "uncertain" });
+    expect((await store.reserve({ ...identity, runId: "next-run", receiptKey: "next-run:charge" })).status).toBe("limited");
+  });
+
   it("fails closed when no matching trusted policy is provisioned", async () => {
     const store = new MemoryCapabilityConcurrencyStore();
     expect(await store.reserve(identity)).toEqual({ status: "unconfigured" });
