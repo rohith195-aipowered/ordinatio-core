@@ -276,11 +276,11 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       for (const candidate of candidates.rows) {
         await this.lockPolicy(client,{tenantId:this.tenantId,capabilityId:candidate.capability_id,capabilityVersion:candidate.capability_version});
         const locked = await client.query<SlotRow>(
-          "SELECT * FROM ordinatio_execution_slots WHERE slot_id=$1 AND tenant_id=$2 FOR UPDATE",
+          "SELECT * FROM ordinatio_execution_slots WHERE slot_id=$1 AND tenant_id=$2 AND lease_expires_at<=NOW() FOR UPDATE",
           [candidate.slot_id,this.tenantId],
         );
         const slot=locked.rows[0];
-        if (!slot || !["reserved","active"].includes(slot.state) || slot.lease_expires_at.getTime()>Date.now()) continue;
+        if (!slot || !["reserved","active"].includes(slot.state)) continue;
         const receipt = await client.query<{status:string}>(
           "SELECT status FROM ordinatio_capability_receipts WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3 FOR UPDATE",
           [this.tenantId,slot.receipt_key,slot.attempt],
