@@ -9,7 +9,8 @@ import { CapabilityRegistry } from "./capability-registry.js";
 import { compensateRun } from "./saga.js";
 import { BusinessContextResolver, validateContextSnapshot } from "./business-context.js";
 import type { ResourceBudgetBinding, ResourceBudgetStore } from "./resource-budget.js";
-import type { EvidenceArtifact, EvidenceStore } from "./evidence.js";
+import { validateEvidenceVerificationPolicy } from "./evidence.js";
+import type { EvidenceArtifact, EvidenceStore, EvidenceVerificationCoordinator, EvidenceVerificationPolicy } from "./evidence.js";
 import { validateResourceBudgetPolicy } from "./resource-budget.js";
 import type {
   ApprovalGate, Capability, CapabilityResult, Evaluation, Evaluator, ExecutionContext,
@@ -57,6 +58,10 @@ export interface OrchestratorDependencies {
   resourceBudgetPolicy?: (objective: Objective) => Promise<ResourceBudgetBinding>;
   /** Durable tenant-scoped evidence ledger; capability outputs are captured when configured. */
   evidenceStore?: EvidenceStore;
+  /** Trusted verifier adapters; invoked before outcome evaluation. */
+  evidenceVerificationCoordinator?: EvidenceVerificationCoordinator;
+  /** Optional trusted policy requiring verified evidence for satisfied criteria. */
+  evidenceVerificationPolicy?: (objective: Objective) => Promise<EvidenceVerificationPolicy>;
   now?: () => Date;
   createId?: () => string;
 }
@@ -143,20 +148,44 @@ export class Orchestrator {
     lease?: WorkerLease,
   ): Promise<Evaluation> {
     const evidenceStore = this.dependencies.evidenceStore;
-    if (!evidenceStore) return this.dependencies.evaluator.evaluate(run.objective, run.plan, completed);
+    if (!evidenceStore) {
+      if (this.dependencies.evidenceVerificationCoordinator || this.dependencies.evidenceVerificationPolicy) {
+        throw new Error("Evidence verification requires a configured EvidenceStore.");
+      }
+      return this.dependencies.evaluator.evaluate(run.objective, run.plan, completed);
+    }
     const artifacts = await evidenceStore.listArtifacts(run.id);
+    const coordinator = this.dependencies.evidenceVerificationCoordinator;
+    const verificationPolicy = await this.dependencies.evidenceVerificationPolicy?.(run.objective);
+    if (verificationPolicy) {
+      validateEvidenceVerificationPolicy(verificationPolicy);
+      if (!coordinator) throw new Error("An EvidenceVerificationCoordinator is required by the configured verification policy.");
+    }
+    if (coordinator) {
+      for (const artifact of artifacts) await coordinator.verifyArtifact(run.id, artifact.id);
+    }
     const evaluation = await this.dependencies.evaluator.evaluate(run.objective, run.plan, completed, artifacts);
     const byId = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
     const satisfied = new Set(evaluation.satisfiedCriteria);
     for (const criterion of evaluation.satisfiedCriteria) {
       const references = evaluation.evidenceByCriterion?.[criterion];
-      if (!references?.length) {
-        throw new Error(`Evidence-aware evaluation must reference at least one artifact for satisfied criterion: ${criterion}`);
-      }
+      if (!references?.length) throw new Error(`Evidence-aware evaluation must reference at least one artifact for satisfied criterion: ${criterion}`);
       for (const evidenceId of references) {
         const artifact = byId.get(evidenceId);
         if (!artifact || artifact.tenantId !== run.objective.tenantId || artifact.runId !== run.id) {
           throw new Error(`Evaluation references evidence outside this run: ${evidenceId}`);
+        }
+      }
+      if (verificationPolicy) {
+        const qualifying = new Set<string>();
+        for (const evidenceId of references) {
+          const decisions = await evidenceStore.listVerifications(run.id, evidenceId);
+          if (decisions.some((decision) => decision.verdict === "verified" &&
+            (decision.verifier.kind === "independent" || decision.verifier.kind === "human") &&
+            verificationPolicy.allowedVerifierKinds.includes(decision.verifier.kind))) qualifying.add(evidenceId);
+        }
+        if (qualifying.size < verificationPolicy.minimumVerifiedArtifactsPerCriterion) {
+          throw new Error(`Satisfied criterion lacks the required independently verified evidence: ${criterion}`);
         }
       }
     }
@@ -164,61 +193,6 @@ export class Orchestrator {
       if (!satisfied.has(criterion)) throw new Error(`Evaluation attached evidence to a criterion it did not mark satisfied: ${criterion}`);
     }
     return evaluation;
-  }
-
-  private requiresBudgetApproval(plan: ExecutionPlan, policy?: ResourceBudgetBinding): boolean {
-    if (policy?.approvalThresholdMicros === undefined) return false;
-    if (!this.dependencies.capabilityRegistry) throw new Error("Budget approval thresholds require a capability registry with trusted cost metadata.");
-    let projectedCostMicros = 0;
-    for (const step of plan.steps) {
-      const capability = this.dependencies.capabilityRegistry.resolve(step.capability, step.capabilityVersion);
-      if (capability.maxCostMicros === undefined) {
-        throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budget approval cannot be evaluated.`);
-      }
-      projectedCostMicros += capability.maxCostMicros;
-      if (!Number.isSafeInteger(projectedCostMicros)) throw new Error("Projected run cost exceeds the safe integer range.");
-    }
-    return projectedCostMicros >= policy.approvalThresholdMicros;
-  }
-
-  private async executeCapability(
-    capability: Capability,
-    input: Record<string, unknown>,
-    context: ExecutionContext,
-    version?: string,
-  ): Promise<CapabilityResult> {
-    const timeoutMs = this.dependencies.capabilityRegistry
-      ? this.dependencies.capabilityRegistry.resolve(capability.id, version).timeoutMs
-      : undefined;
-    if (timeoutMs === undefined) return capability.execute(input, context);
-    if (context.signal?.aborted) throw context.signal.reason ?? new Error("Execution was cancelled.");
-
-    const controller = new AbortController();
-    let rejectCancellation: (reason?: unknown) => void = () => undefined;
-    const cancellation = new Promise<never>((_, reject) => { rejectCancellation = reject; });
-    const abortFromParent = () => {
-      const reason = context.signal?.reason ?? new Error("Execution was cancelled.");
-      controller.abort(reason);
-      rejectCancellation(reason);
-    };
-    context.signal?.addEventListener("abort", abortFromParent, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      if (context.signal?.aborted) abortFromParent();
-      if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Execution was cancelled.");
-      const execution = capability.execute(input, { ...context, signal: controller.signal });
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          const error = new Error(`Capability ${capability.id}@${version ?? "unversioned"} exceeded its ${timeoutMs}ms execution budget.`);
-          controller.abort(error);
-          reject(error);
-        }, timeoutMs);
-      });
-      return await Promise.race([execution, timeout, cancellation]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      context.signal?.removeEventListener("abort", abortFromParent);
-    }
   }
 
   /**
