@@ -44,7 +44,7 @@ Last updated: 2026-12-12
 
 ## Validation
 
-- CI run **#397** passed on PR head `c1b53d827748c2780c22c114bb29443471348cbb).
+- CI run **#397** passed on PR head `c1b53d827748c2780c22c114bb29443471348cbb`.
 - Checks: TypeScript typecheck, full unit/integration suite including PostgreSQL 16 integration tests, and production build.
 - The PR was squash-merged into `main` at `10b92e312cc42adad324e093faa9972922fcea42`.
 - No local test execution is claimed by this handoff.
