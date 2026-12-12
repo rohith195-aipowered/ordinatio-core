@@ -1,6 +1,6 @@
 # GAP-010 — Distributed Capability Concurrency Governance
 
-**Status:** Design review — implementation not started  
+**Status:** Design decisions approved; implementation in progress in [PR #17](https://github.com/rohith195-aipowered/ordinatio-core/pull/17)  
 **Date:** 2026-12-12  
 **Base commit:** `10b92e312cc42adad324e093faa9972922fcea42` (GAP-009 merged)
 
@@ -346,3 +346,6 @@ In addition to section 13:
 - Forward, compensation, startup recovery, and operator resume share the same invocation coordinator.
 - PostgreSQL tests inject failures at every boundary between reservation, rate admission, budget reservation, activation, provider invocation, and finalization.
 
+## 16. Implementation tracking
+
+Implementation is proceeding on `feat/gap-010-concurrency-governance` in [PR #17](https://github.com/rohith195-aipowered/ordinatio-core/pull/17). The implementation handoff and validation state are tracked in `GAP-010_PROGRESS.md`. This design document remains the normative protocol; implementation must preserve its four-state lifecycle and atomic receipt/slot transitions.
