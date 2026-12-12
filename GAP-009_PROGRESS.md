@@ -79,3 +79,16 @@ Key safety decisions:
 - Do not automatically replay uncertain external effects.
 - Do not claim CI or local test results without exact evidence.
 - Do not merge a future PR without explicit user approval.
+
+## GAP-010 independent review update (2026-12-12)
+
+- Independent review confirmed that the existing PostgreSQL execution store checks out a separate connection per operation; sequential calls cannot provide atomic receipt/slot transitions.
+- The design now distinguishes `reserved` from `active`, so crash recovery can safely release a reservation only when the exact receipt is absent. Active/uncertain provider work remains capacity-consuming.
+- Receipt start + slot activation, receipt completion + slot release, and receipt uncertainty + slot quarantine must each be atomic PostgreSQL transactions.
+- A tenant-scoped transaction runner is the infrastructure seam; invocation-level atomic operations are the core contract.
+- Capability cancellation/status is an optional trusted recovery interface. Abort, timeout, cancellation-request acceptance, and grace expiry alone do not prove termination.
+- A declared concurrency policy with no matching durable tenant/version policy row fails closed.
+- Contention does not receive a guaranteed retry-after and is never automatically retried.
+- The reviewed decisions and updated acceptance gates are in section 15 of `GAP-010_DESIGN.md`.
+- This remains documentation-only. PR #16 is still unmerged; GAP-010 runtime implementation and migration 012 have not started.
+
