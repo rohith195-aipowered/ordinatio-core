@@ -44,7 +44,7 @@ export interface CapabilityConcurrencyStore {
   setPolicy(input: CapabilityInvocationIdentity & { policy: CapabilityConcurrencyLimit }): Promise<void>;
   reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult>;
   /** Atomically inserts the started receipt and changes reserved -> active. */
-  activate(reservation: CapabilitySlotReservation): Promise<void>;
+  activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation>;
   /** Only reserved slots with no matching receipt may be released. */
   releaseReservation(reservation: CapabilitySlotReservation): Promise<boolean>;
   renew(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation | null>;
@@ -53,7 +53,7 @@ export interface CapabilityConcurrencyStore {
   /** Atomically marks the receipt uncertain and changes active -> quarantined. */
   quarantine(reservation: CapabilitySlotReservation, error: string): Promise<void>;
   /** Only an authenticated, authoritative reconciliation may release quarantined capacity. */
-  reconcile(reservation: CapabilitySlotReservation, outcome: CapabilityTerminalOutcome): Promise<void>;
+  reconcile(input: { reservation: CapabilitySlotReservation; operatorId: string; reason: string; outcome: CapabilityTerminalOutcome }): Promise<void>;
 }
 
 export function validateCapabilityConcurrencyLimit(policy: CapabilityConcurrencyLimit): void {
@@ -109,7 +109,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
   async reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult> {
     validateIdentity(input);
     const policy = this.policies.get(this.policyKey(input));
-    if (!policy) return { status: "unconfigured" };
+    if (!policy || (policy as CapabilityConcurrencyLimit & { enabled?: boolean }).enabled === false) return { status: "unconfigured" };
     const key = this.invocationKey(input);
     const priorId = this.invocationIndex.get(key);
     if (priorId) {
@@ -132,7 +132,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     return { status: "reserved", reservation: { ...reservation } };
   }
 
-  async activate(reservation: CapabilitySlotReservation): Promise<void> {
+  async activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation> {
     const current = this.assertReservation(reservation, ["reserved"]);
     if (this.receipts.has(current.receiptKey)) throw new Error("A capability receipt already exists for this reservation.");
     this.receipts.set(current.receiptKey, { status: "started" });
