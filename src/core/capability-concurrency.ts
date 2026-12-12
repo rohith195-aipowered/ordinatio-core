@@ -155,7 +155,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
       const receipt = this.receipts.get(this.receiptIdentity({tenantId:input.tenantId,receiptKey:input.receiptKey,attempt:input.attempt}));
       return receipt ? { ...structuredClone(receipt), attempt: input.attempt } : null;
     }
-    let latest: { attempt: number; receipt: CapabilityConcurrencyReceipt } | undefined;
+    let latest: { attempt: number; receipt: Omit<CapabilityConcurrencyReceipt, "attempt"> } | undefined;
     for (const [key, receipt] of this.receipts) {
       const parsed = JSON.parse(key) as [string,string,number];
       if (parsed[0] === input.tenantId && parsed[1] === input.receiptKey && (!latest || parsed[2] > latest.attempt)) latest = { attempt: parsed[2], receipt };
