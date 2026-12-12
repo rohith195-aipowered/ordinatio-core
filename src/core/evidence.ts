@@ -293,7 +293,8 @@ export type EvidenceVerificationSummaryStatus =
 
 /**
  * A descriptive run-level view. "Attested" means each criterion has at least one
- * provenance-bearing artifact not originating solely as an agent assertion.
+ * provider receipt, external observation, human confirmation, or runtime event;
+ * a capability output alone is not an attestation.
  * "Independently verified" means each criterion has a current, hash-matched
  * verified decision from a trusted independent or human verifier. These labels
  * do not change execution state or substitute for the configured policy gate.
@@ -349,7 +350,10 @@ export function summarizeEvidenceVerification(input: {
     }
     traceableCriteria.push(criterion);
 
-    const hasAttestation = criterionArtifacts.some((artifact) => artifact.source.type !== "agent_assertion");
+    const hasAttestation = criterionArtifacts.some((artifact) =>
+      artifact.source.type === "provider_receipt" || artifact.source.type === "external_observation" ||
+      artifact.source.type === "human_confirmation" || artifact.source.type === "runtime_event",
+    );
     if (hasAttestation) attestedCriteria.push(criterion);
 
     const verified = criterionArtifacts.filter((artifact) => input.verifications.some((decision) =>
