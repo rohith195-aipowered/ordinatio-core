@@ -68,7 +68,9 @@ CREATE POLICY ordinatio_tenant_isolation ON ordinatio_execution_slots
   USING (tenant_id = current_setting('ordinatio.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('ordinatio.tenant_id', true));
 
--- Grant application access when the standard runtime role is provisioned before migrations.
+-- Deployment contract: provision ordinatio_app before applying this migration for automatic grants.
+-- If the role is created later, an operator must apply these two GRANT statements manually.
+-- The migration deliberately does not create database roles or credentials.
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app') THEN
