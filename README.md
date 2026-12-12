@@ -22,9 +22,14 @@ See [ORDINATIO Product & Technical Specification](./PRODUCT_SPEC.md) for the pro
 
 
 
+## GAP-008 — Evidence & Verification Contract (in progress)
+
+Evidence is modeled as immutable, tenant- and run-scoped artifacts with provenance and a canonical SHA-256 content hash. Verification decisions are separate append-only records bound to the exact artifact hash. Agent assertions may be retained as evidence, but an agent cannot mark its own assertion verified. The initial core contract, in-memory adapter, and PostgreSQL schema are being implemented; runtime evidence capture and independent verification adapters remain part of this milestone.
+
 ## Current engineering slice
 
 - Structured objective and success-criteria contract
+- Evidence artifact and verification contracts with provenance, canonical content hashes, append-only verification history, and an in-memory adapter (GAP-008 foundation)
 - Provider-independent planner and evaluator interfaces
 - Execution-plan validation and dependency-cycle detection
 - Versioned capability registry with input/output contracts, side-effect and idempotency metadata
