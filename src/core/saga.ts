@@ -304,6 +304,27 @@ export async function compensateRun(
     };
     dependencies.signal?.addEventListener("abort", abort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let renewalInFlight = false;
+    const heartbeat = activeSlot && item.capability.concurrencyLimit && dependencies.capabilityConcurrencyStore
+      ? setInterval(async () => {
+          if (renewalInFlight || controller.signal.aborted || !activeSlot) return;
+          renewalInFlight = true;
+          try {
+            const renewed = await dependencies.capabilityConcurrencyStore!.renew(activeSlot);
+            if (!renewed) {
+              const reason = new Error("Compensation concurrency lease was lost; provider result is no longer authoritative.");
+              controller.abort(reason);
+              rejectCancellation(reason);
+            } else activeSlot = renewed;
+          } catch (error) {
+            const reason = error instanceof Error ? error : new Error(String(error));
+            controller.abort(reason);
+            rejectCancellation(reason);
+          } finally {
+            renewalInFlight = false;
+          }
+        }, Math.max(1_000, Math.floor(item.capability.concurrencyLimit.leaseDurationMs / 3)))
+      : undefined;
     try {
       if (dependencies.signal?.aborted) abort();
       if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Saga compensation cancelled.");
@@ -346,6 +367,7 @@ export async function compensateRun(
         failedStepId: item.original.step.id, reason };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (heartbeat !== undefined) clearInterval(heartbeat);
       dependencies.signal?.removeEventListener("abort", abort);
     }
   }
