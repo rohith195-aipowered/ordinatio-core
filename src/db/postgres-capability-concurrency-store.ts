@@ -245,7 +245,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       const completed = outcome.status === "completed" || (outcome.status === "reconciled" && outcome.outcome === "completed");
       const result = completed ? outcome.result : undefined;
       const error = completed ? null : outcome.error;
-      const receiptStatus = reconciled ? "reconciled" : completed ? "completed" : "failed";
+      const receiptStatus = outcome.status === "reconciled" ? "reconciled" : completed ? "completed" : "failed";
       const update = await client.query(
         `UPDATE ordinatio_capability_receipts SET status=$4,result=$5::jsonb,error=$6,updated_at=NOW()
          WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3 AND status IN ('started','uncertain')
