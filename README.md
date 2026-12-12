@@ -30,6 +30,18 @@ Evidence is modeled as immutable, tenant- and run-scoped artifacts with provenan
 
 Registered capabilities may declare a trusted fixed-window rate limit (`maxCalls`, `windowMs`). The runtime checks a trusted operational availability resolver before admission: `enabled` and `degraded` capabilities may execute; `disabled` and `unavailable` capabilities fail closed. Rate-limited capabilities require a tenant-bound `CapabilityAdmissionStore`; the reference host rejects a missing or mismatched store. `MemoryCapabilityAdmissionStore` is for deterministic tests/local development only. `PostgresCapabilityAdmissionStore` uses an atomic upsert and a tenant-RLS-protected bucket so independent workers share the same quota. Admission is performed before the capability receipt is started and before the provider is invoked; throttling is reported as a rate-limited failure with a retry delay, never as authorization to replay an uncertain external effect. The same guard is applied to saga compensation in automatic failure handling, startup recovery, and operator resumption. An admission-only block is durably marked with `providerInvoked: false`, creates no compensation receipt, and can be explicitly resumed after availability or quota recovers; completed compensation receipts are reused without consuming quota.
 
+## GAP-010 — Distributed capability concurrency governance
+
+<sub>Implementation in progress · [PR #17](https://github.com/rohith195-aipowered/ordinatio-core/pull/17)</sub>
+
+Capabilities may declare an immutable, trusted, per-tenant and exact-version `concurrencyLimit`. This is independent of GAP-009 fixed-window rate admission and the existing per-run worker lease. The durable slot lifecycle is `reserved → active → quarantined → released`: the first three states consume capacity; only `released` frees it. A reservation is idempotent for the exact tenant/capability/version/run/step/attempt/invocation-kind identity.
+
+Migration `012_capability_concurrency.sql` adds tenant-RLS-protected policy and slot tables. `PostgresCapabilityConcurrencyStore` serializes acquisition and policy changes on the policy row, allocates monotonic BIGINT fencing tokens (decimal strings in TypeScript), and atomically pairs slot transitions with receipt transitions. `PostgresTenantTransactionRunner` provides transaction-local tenant context. Expired unactivated reservations are released only after exact receipt-absence verification; expired active invocations become quarantined and remain capacity-consuming. Lease renewal is fenced and is performed during forward and compensation provider execution.
+
+The forward/compensation order is availability → slot reservation → rate admission → budget reservation → atomic receipt/slot activation → provider invocation. Admission failures release only an unactivated reservation. Provider timeouts, aborts, lost responses, and lease expiry do not prove provider termination. Quarantined slots require authoritative reconciliation; automatic replay is forbidden. PostgreSQL operator reconciliation releases the quarantined slot and transitions its receipt in the same transaction.
+
+The first implementation slice includes the core contract, registry metadata, PostgreSQL adapter/migration, memory adapter, forward and saga integration, worker/recovery/reference-host wiring, and unit/PostgreSQL integration coverage. It does not enforce provider-global quotas across tenants. CI validation is in progress; do not treat the slice as complete until the full PostgreSQL 16 integration suite and production build pass.
+
 ## Current engineering slice
 
 - Structured objective and success-criteria contract
