@@ -133,6 +133,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
     store,
     workerId: options.workerId,
     ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+    ...(options.capabilityConcurrencyStore ? { capabilityConcurrencyStore: options.capabilityConcurrencyStore } : {}),
     ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
       if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
       return options.capabilityAvailability!(context, capability);
