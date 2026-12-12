@@ -185,6 +185,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
 
   async complete(reservation: CapabilitySlotReservation, result: CapabilityResult): Promise<void> {
     const current = this.assertReservation(reservation, ["active"]);
+    if (Date.parse(current.leaseExpiresAt) <= this.now().getTime()) throw new Error("Capability slot lease expired; completion is fenced off.");
     const receipt = this.receipts.get(this.receiptIdentity(current));
     if (!receipt || receipt.status !== "started") throw new Error("Only a started capability receipt can be completed.");
     this.receipts.set(this.receiptIdentity(current), { status: "completed", result: structuredClone(result) });
