@@ -331,6 +331,11 @@ export async function compensateRun(
       if (dependencies.signal?.aborted) abort();
       if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Saga compensation cancelled.");
       await assertLease();
+      if (activeSlot && dependencies.capabilityConcurrencyStore) {
+        const renewed = await dependencies.capabilityConcurrencyStore.renew(activeSlot);
+        if (!renewed) throw new Error("Compensation concurrency lease expired before provider invocation.");
+        activeSlot = renewed;
+      }
       const execution = item.capability.execute(item.input, { ...context, signal: controller.signal });
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
