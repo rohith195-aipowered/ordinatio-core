@@ -209,7 +209,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       await assertOperator();
       return resumeSagaCompensation(
         store,
-        { runId, workerId: options.workerId },
+        { runId, workerId: options.workerId, operatorId: context.principalId },
         {
           registry,
           policyEngine: options.policyEngine,
