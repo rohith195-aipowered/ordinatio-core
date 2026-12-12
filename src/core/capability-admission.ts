@@ -25,7 +25,7 @@ export interface CapabilityAdmissionStore {
 }
 
 export function validateCapabilityRateLimit(policy: CapabilityRateLimit): void {
-  if (!policy || !Number.isSafeInteger(policy.maxCalls) || policy.maxCalls < 1 ||
+  if (!policy || !Number.isSafeInteger(policy.maxCalls) || policy.maxCalls < 1 || policy.maxCalls > 2_147_483_647 ||
       !Number.isSafeInteger(policy.windowMs) || policy.windowMs < 1 || policy.windowMs > 86_400_000) {
     throw new Error("Capability rate limits require maxCalls >= 1 and windowMs between 1 and 86400000.");
   }
