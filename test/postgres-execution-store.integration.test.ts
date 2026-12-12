@@ -56,12 +56,21 @@ integration("PostgresExecutionStore integration", () => {
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await pool.query(migration12);
-    const migration12Grants = await pool.query<{ policies: boolean; slots: boolean }>(
+    const migration12Grants = await pool.query<{
+      policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
+      slots_select: boolean; slots_insert: boolean; slots_update: boolean; slots_delete: boolean;
+    }>(
       `SELECT
-        has_table_privilege('ordinatio_app', 'ordinatio_capability_concurrency_policies', 'SELECT,INSERT,UPDATE,DELETE') AS policies,
-        has_table_privilege('ordinatio_app', 'ordinatio_execution_slots', 'SELECT,INSERT,UPDATE,DELETE') AS slots`,
+        has_table_privilege('ordinatio_app', 'ordinatio_capability_concurrency_policies', 'SELECT') AS policies_select,
+        has_table_privilege('ordinatio_app', 'ordinatio_capability_concurrency_policies', 'INSERT') AS policies_insert,
+        has_table_privilege('ordinatio_app', 'ordinatio_capability_concurrency_policies', 'UPDATE') AS policies_update,
+        has_table_privilege('ordinatio_app', 'ordinatio_capability_concurrency_policies', 'DELETE') AS policies_delete,
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_slots', 'SELECT') AS slots_select,
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_slots', 'INSERT') AS slots_insert,
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_slots', 'UPDATE') AS slots_update,
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_slots', 'DELETE') AS slots_delete`,
     );
-    if (!migration12Grants.rows[0]?.policies || !migration12Grants.rows[0]?.slots) {
+    if (!migration12Grants.rows[0] || Object.values(migration12Grants.rows[0]).some(granted => !granted)) {
       throw new Error("Migration 012 did not grant runtime-role privileges; provision ordinatio_app before applying the migration.");
     }
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ordinatio_app");
