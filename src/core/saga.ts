@@ -181,7 +181,9 @@ export async function compensateRun(
         failedStepId: item.original.step.id, reason: String(dependencies.signal.reason ?? "Saga compensation cancelled.") };
     }
     const key = `${run.id}:${item.original.step.id}:compensation`;
-    const previousReceipt = await dependencies.store.getCapabilityReceipt(key);
+    const previousReceipt = item.capability.concurrencyLimit && dependencies.capabilityConcurrencyStore
+      ? await dependencies.capabilityConcurrencyStore.getReceipt({ tenantId: run.objective.tenantId, receiptKey: key, attempt: 1 })
+      : await dependencies.store.getCapabilityReceipt(key);
     if (previousReceipt?.status === "completed" && previousReceipt.result) {
       dependencies.registry.validateResult(item.capability, previousReceipt.result);
       compensatedStepIds.push(item.original.step.id);
