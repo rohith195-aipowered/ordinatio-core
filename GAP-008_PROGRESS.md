@@ -30,7 +30,8 @@ Last updated: 2026-12-12
 - Verification policy can require a minimum number of verified artifacts for all satisfied criteria or a configured subset via trusted `requiredCriteria`; unknown criterion names fail closed.
 - Verifier replay checks existing decisions to avoid duplicate verification writes after recovery. Adapter identity + version distinguish new verification revisions; coordinator asserts it is bound to the exact same tenant and EvidenceStore as the orchestrator.
 - PostgreSQL connection cleanup now awaits clearing the session-scoped tenant setting before returning a client to the pool; a failed reset destroys the connection. Unit tests cover setup/reset failure paths.
-- PostgreSQL integration coverage now checks tenant isolation for verification history, adapter reconstruction reads persisted decisions, and both evidence tables reject direct mutation.
+- PostgreSQL integration coverage checks tenant isolation for verification history, adapter reconstruction reads persisted decisions, and both evidence tables reject direct mutation.
+- PostgreSQL execution-store integration now exercises the receipt-completed/evidence-not-appended crash window: worker recovery restores the completed step from the durable receipt, resume reconstructs one deterministic evidence artifact in the PostgreSQL EvidenceStore, evaluation references it, and the capability is not re-executed.
 - Added criterion-scoped verification policy selection and validation; the default remains fail-closed for every satisfied criterion.
 
 ## Implemented in PR #14
@@ -81,7 +82,7 @@ Last updated: 2026-12-12
 5. Refresh PR #14 description and this handoff after CI results are available.
 
 ## Latest engineering slice
-Criterion-scoped verification policy and PostgreSQL tenant-session lifecycle hardening are implemented in the branch. The global default remains strict: when `requiredCriteria` is omitted, every satisfied criterion needs the configured number of verified artifacts. A trusted policy may narrow verification to named objective criteria; unknown names, empty/duplicate lists, malformed policies, missing coordinators, and insufficient verified evidence fail closed. PostgreSQL session cleanup is awaited; failed tenant setup or reset discards the connection. Orchestrator tests reject cross-run evidence references.
+Criterion-scoped verification policy and PostgreSQL tenant-session lifecycle hardening are implemented in the branch. The global default remains strict: when `requiredCriteria` is omitted, every satisfied criterion needs the configured number of verified artifacts. A trusted policy may narrow verification to named objective criteria; unknown names, empty/duplicate lists, malformed policies, missing coordinators, and insufficient verified evidence fail closed. PostgreSQL session cleanup is awaited; failed tenant setup or reset discards the connection. Orchestrator tests reject cross-run evidence references. A PostgreSQL-backed crash-window test now verifies completed receipt recovery, deterministic evidence reconstruction, exactly one evidence artifact, and zero capability re-executions.
 
 Do not claim a run is independently verified merely because a capability returned a success-shaped payload or an evaluator referenced it.
 
