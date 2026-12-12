@@ -1,0 +1,64 @@
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
+import type { EvidenceArtifactInput } from "../src/core/evidence.js";
+
+const connectionString = process.env.TEST_DATABASE_URL;
+const integration = describe.skipIf(!connectionString);
+
+integration("PostgresEvidenceStore integration", () => {
+  const adminPool = new Pool({ connectionString });
+  let appPool: Pool;
+  let store: PostgresEvidenceStore;
+  const tenantId = "evidence-integration-tenant";
+  beforeAll(async () => {
+    await adminPool.query(await readFile("src/db/migrations/010_evidence_verification.sql", "utf8"));
+    const role = await adminPool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
+    if (role.rows.length === 0) await adminPool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
+    else await adminPool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
+    await adminPool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
+    await adminPool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_evidence_artifacts, ordinatio_evidence_verifications TO ordinatio_app");
+    const appUrl = new URL(connectionString!);
+    appUrl.username = "ordinatio_app"; appUrl.password = "ordinatio_app";
+    appPool = new Pool({ connectionString: appUrl.toString() });
+    store = new PostgresEvidenceStore(appPool, tenantId);
+  });
+  afterAll(async () => { if (appPool) await appPool.end(); await adminPool.end(); });
+
+  it("persists provenance and hash-bound verification under tenant RLS", async () => {
+    const input: EvidenceArtifactInput = {
+      id: crypto.randomUUID(), tenantId, runId: crypto.randomUUID(), stepId: "research", attempt: 1,
+      source: { type: "external_observation", identity: "http-checker" },
+      claim: "The referenced page is publicly reachable.", mediaType: "application/json",
+      payload: { status: 200 }, observedAt: new Date().toISOString(),
+    };
+    const saved = await store.appendArtifact(input);
+    const checked = await store.appendVerification({
+      id: crypto.randomUUID(), tenantId, runId: input.runId, artifactId: input.id,
+      artifactHash: saved.contentHash, verdict: "verified",
+      verifier: { kind: "independent", identity: "http-checker-v2" },
+      method: "http-get", rationale: "A fresh request returned the expected page.", checkedAt: new Date().toISOString(),
+    });
+    expect((await store.listArtifacts(input.runId))[0]).toEqual(saved);
+    expect((await store.listVerifications(input.runId, input.id))[0]).toEqual(checked);
+    const otherTenant = new PostgresEvidenceStore(appPool, "evidence-other-tenant");
+    expect(await otherTenant.listArtifacts(input.runId)).toEqual([]);
+    await expect(otherTenant.appendVerification({
+      ...checked, id: crypto.randomUUID(), tenantId: "evidence-other-tenant",
+    })).rejects.toThrow(/requires an evidence artifact/);
+  });
+
+  it("rejects direct mutation at the database boundary", async () => {
+    const input: EvidenceArtifactInput = {
+      id: crypto.randomUUID(), tenantId, runId: crypto.randomUUID(),
+      source: { type: "provider_receipt", identity: "provider" }, claim: "Provider accepted request.",
+      mediaType: "application/json", payload: { receipt: "r-1" }, observedAt: new Date().toISOString(),
+    };
+    await store.appendArtifact(input);
+    await expect(appPool.query(
+      "UPDATE ordinatio_evidence_artifacts SET claim = 'rewritten' WHERE tenant_id = $1 AND run_id = $2 AND evidence_id = $3",
+      [tenantId, input.runId, input.id],
+    )).rejects.toThrow(/immutable/);
+  });
+});
