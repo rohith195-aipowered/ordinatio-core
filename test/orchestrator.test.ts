@@ -3,8 +3,10 @@ import { Orchestrator } from "../src/core/orchestrator.js";
 import { validatePlan } from "../src/core/plan-validator.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { MemoryEvidenceStore } from "../src/core/evidence.js";
+import { hashCapabilityPayload } from "../src/core/idempotency.js";
+import { recoverInterruptedRuns } from "../src/core/recovery.js";
 import { DenyByDefaultPolicyEngine, StaticPolicyEngine } from "../src/core/policy.js";
-import type { ExecutionPlan, Objective, Planner } from "../src/core/types.js";
+import type { ExecutionPlan, Objective, Planner, RunRecord } from "../src/core/types.js";
 
 const objective: Objective = {
   id: "objective-1",
@@ -278,22 +280,30 @@ describe("Orchestrator", () => {
     expect(result.evaluation).toBeUndefined();
   });
 
-  it("reconstructs missing evidence from a completed receipt during recovery without rerunning the capability", async () => {
+  it("reconstructs missing evidence from a completed receipt during worker recovery without rerunning the capability", async () => {
     const executionStore = new MemoryExecutionStore();
     const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
-    const execute = vi.fn()
-      .mockRejectedValueOnce(new Error("provider response lost"))
-      .mockResolvedValue({ output: { done: true }, summary: "Completed by provider" });
-    const first = await makeOrchestrator({
-      store: executionStore, evidenceStore,
-      capabilities: [{ id: "task.run", description: "Runs task", execute }],
-    }).run(objective);
-    expect(first.status).toBe("interrupted");
-    const { reconcileInterruptedStep } = await import("../src/core/control-plane.js");
-    await reconcileInterruptedStep(executionStore, {
-      runId: first.id, stepId: "step-1", operatorId: "operator-1", reason: "Provider receipt confirmed completion",
-      resolution: { outcome: "completed", result: { output: { done: true }, summary: "Completed by provider" } },
+    const timestamp = "2026-12-12T10:00:00.000Z";
+    const running: RunRecord = {
+      schemaVersion: 1, id: "run-1", objective, plan: basePlan, status: "running",
+      steps: [{ step: basePlan.steps[0]!, status: "running", attempt: 1 }],
+      createdAt: timestamp, updatedAt: timestamp,
+    };
+    await executionStore.saveRun(running, {
+      id: "run-created", runId: running.id, sequence: 1, type: "run.created", occurredAt: timestamp,
     });
+    const receiptKey = "run-1:step-1";
+    await executionStore.beginCapability(receiptKey, running.id, "step-1", hashCapabilityPayload({}), 1);
+    await executionStore.completeCapability(receiptKey, 1, {
+      output: { done: true }, summary: "Completed by provider",
+    });
+    const recovered = await recoverInterruptedRuns(executionStore, {
+      workerId: "recovery-worker", now: () => new Date("2026-12-12T10:00:05.000Z"),
+    });
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]?.steps[0]?.status).toBe("succeeded");
+
+    const execute = vi.fn(async () => ({ output: { done: true }, summary: "must not execute again" }));
     const resumed = await makeOrchestrator({
       store: executionStore, evidenceStore,
       capabilities: [{ id: "task.run", description: "Runs task", execute }],
@@ -305,14 +315,13 @@ describe("Orchestrator", () => {
           };
         },
       },
-    }).resume(first.id);
+    }).resume(running.id);
     expect(resumed.status).toBe("succeeded");
-    expect(execute).toHaveBeenCalledOnce();
-    const artifacts = await evidenceStore.listArtifacts(first.id, "step-1");
+    expect(execute).not.toHaveBeenCalled();
+    const artifacts = await evidenceStore.listArtifacts(running.id, "step-1");
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0]?.payload).toMatchObject({ output: { done: true } });
   });
-
 
   it("requires trusted verification before satisfying criteria when policy demands it", async () => {
     const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
