@@ -7,7 +7,7 @@ import {
 interface QueryResult<Row> { rows: Row[]; }
 interface SqlClient {
   query<Row = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<QueryResult<Row>>;
-  release(error?: Error): Promise<void>;
+  release(error?: Error): void | Promise<void>;
 }
 interface SqlPool { connect(): Promise<SqlClient>; }
 
