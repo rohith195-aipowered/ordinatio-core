@@ -195,6 +195,61 @@ export class Orchestrator {
     return evaluation;
   }
 
+  private requiresBudgetApproval(plan: ExecutionPlan, policy?: ResourceBudgetBinding): boolean {
+    if (policy?.approvalThresholdMicros === undefined) return false;
+    if (!this.dependencies.capabilityRegistry) throw new Error("Budget approval thresholds require a capability registry with trusted cost metadata.");
+    let projectedCostMicros = 0;
+    for (const step of plan.steps) {
+      const capability = this.dependencies.capabilityRegistry.resolve(step.capability, step.capabilityVersion);
+      if (capability.maxCostMicros === undefined) {
+        throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budget approval cannot be evaluated.`);
+      }
+      projectedCostMicros += capability.maxCostMicros;
+      if (!Number.isSafeInteger(projectedCostMicros)) throw new Error("Projected run cost exceeds the safe integer range.");
+    }
+    return projectedCostMicros >= policy.approvalThresholdMicros;
+  }
+
+  private async executeCapability(
+    capability: Capability,
+    input: Record<string, unknown>,
+    context: ExecutionContext,
+    version?: string,
+  ): Promise<CapabilityResult> {
+    const timeoutMs = this.dependencies.capabilityRegistry
+      ? this.dependencies.capabilityRegistry.resolve(capability.id, version).timeoutMs
+      : undefined;
+    if (timeoutMs === undefined) return capability.execute(input, context);
+    if (context.signal?.aborted) throw context.signal.reason ?? new Error("Execution was cancelled.");
+
+    const controller = new AbortController();
+    let rejectCancellation: (reason?: unknown) => void = () => undefined;
+    const cancellation = new Promise<never>((_, reject) => { rejectCancellation = reject; });
+    const abortFromParent = () => {
+      const reason = context.signal?.reason ?? new Error("Execution was cancelled.");
+      controller.abort(reason);
+      rejectCancellation(reason);
+    };
+    context.signal?.addEventListener("abort", abortFromParent, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (context.signal?.aborted) abortFromParent();
+      if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Execution was cancelled.");
+      const execution = capability.execute(input, { ...context, signal: controller.signal });
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`Capability ${capability.id}@${version ?? "unversioned"} exceeded its ${timeoutMs}ms execution budget.`);
+          controller.abort(error);
+          reject(error);
+        }, timeoutMs);
+      });
+      return await Promise.race([execution, timeout, cancellation]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      context.signal?.removeEventListener("abort", abortFromParent);
+    }
+  }
+
   /**
    * Finalize a definite forward failure through the same durable saga lifecycle,
    * regardless of whether the failure occurred during the initial run or a resume.
