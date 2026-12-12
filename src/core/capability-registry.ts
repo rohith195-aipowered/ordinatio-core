@@ -1,5 +1,6 @@
 import type { Capability, CapabilityResult, RiskLevel } from "./types.js";
-import { validateCapabilityRateLimit, type CapabilityRateLimit } from "./capability-admission.js";\nimport { validateCapabilityConcurrencyLimit, type CapabilityConcurrencyLimit } from "./capability-concurrency.js";
+import { validateCapabilityRateLimit, type CapabilityRateLimit } from "./capability-admission.js";
+import { validateCapabilityConcurrencyLimit, type CapabilityConcurrencyLimit } from "./capability-concurrency.js";
 import { canonicalJson, cloneAndFreezeJson } from "./plan-validator.js";
 
 export type CapabilityValueType = "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
