@@ -62,7 +62,7 @@ describe("Capability concurrency lifecycle", () => {
     if (reserved.status !== "reserved") throw new Error("expected reservation");
     const activeReserved = await store.reserve({ ...identity, runId: "active-run", receiptKey: "active-run:charge" });
     if (activeReserved.status !== "reserved") throw new Error("expected active reservation");
-    const active = await store.activate(activeReserved.reservation);
+    await store.activate(activeReserved.reservation);
     await store.setPolicy({ tenantId: identity.tenantId, capabilityId: identity.capabilityId, capabilityVersion: identity.capabilityVersion, policy });
     clock = new Date(clock.getTime() + 31_000);
     expect(await store.recoverExpiredSlots()).toEqual({ releasedReservations: 1, quarantined: 1 });
