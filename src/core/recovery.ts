@@ -2,6 +2,7 @@ import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { CapabilityRegistry, type CapabilityRegistration } from "./capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "./capability-admission.js";
+import type { CapabilityConcurrencyStore } from "./capability-concurrency.js";
 import { compensateRun, type SagaCompensationResult } from "./saga.js";
 import type { PolicyEngine } from "./policy.js";
 import type { ApprovalGate, ExecutionEvent, ExecutionEventType, RunRecord } from "./types.js";
@@ -15,6 +16,7 @@ export interface SagaRecoveryDependencies {
   now?: () => Date;
   createId?: () => string;
   capabilityAdmissionStore?: CapabilityAdmissionStore;
+  capabilityConcurrencyStore?: CapabilityConcurrencyStore;
   capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
 }
 
@@ -146,6 +148,7 @@ export async function recoverInterruptedSagas(
         lease,
         signal: controller.signal,
         ...(dependencies.capabilityAdmissionStore ? { capabilityAdmissionStore: dependencies.capabilityAdmissionStore } : {}),
+        ...(dependencies.capabilityConcurrencyStore ? { capabilityConcurrencyStore: dependencies.capabilityConcurrencyStore } : {}),
         ...(dependencies.capabilityAvailability ? { capabilityAvailability: dependencies.capabilityAvailability } : {}),
       });
       const terminalType: ExecutionEventType = result.status === "compensated"
