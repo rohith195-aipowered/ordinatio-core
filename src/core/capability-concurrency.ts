@@ -24,7 +24,7 @@ export interface CapabilityInvocationIdentity {
 export interface CapabilitySlotReservation extends CapabilityInvocationIdentity {
   slotId: string;
   fencingToken: string;
-  state: Exclude<CapabilitySlotState, "released">;
+  state: CapabilitySlotState;
   leaseExpiresAt: string;
 }
 
