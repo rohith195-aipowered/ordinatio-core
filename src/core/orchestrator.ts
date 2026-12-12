@@ -156,6 +156,7 @@ export class Orchestrator {
     }
     const artifacts = await evidenceStore.listArtifacts(run.id);
     const coordinator = this.dependencies.evidenceVerificationCoordinator;
+    coordinator?.assertCompatible(evidenceStore, run.objective.tenantId);
     const verificationPolicy = await this.dependencies.evidenceVerificationPolicy?.(run.objective);
     if (verificationPolicy) {
       validateEvidenceVerificationPolicy(verificationPolicy);
