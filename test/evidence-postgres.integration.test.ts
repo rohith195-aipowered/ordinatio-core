@@ -52,6 +52,15 @@ integration("PostgresEvidenceStore integration", () => {
        VALUES ($1,$2,$3,$4,$5,'verified','independent','direct-sql','manual','bad hash',NOW(),NOW())`,
       [tenantId, input.runId, crypto.randomUUID(), input.id, "0".repeat(64)],
     )).rejects.toThrow(/foreign key/);
+    const insertVerification = (verifierKind: string, verifierIdentity: string) => adminPool.query(
+      `INSERT INTO ordinatio_evidence_verifications
+        (tenant_id, run_id, verification_id, evidence_id, artifact_hash, verdict, verifier_kind,
+         verifier_identity, method, rationale, checked_at, recorded_at)
+       VALUES ($1,$2,$3,$4,$5,'verified',$6,$7,'manual','direct SQL test',NOW(),NOW())`,
+      [tenantId, input.runId, crypto.randomUUID(), input.id, saved.contentHash, verifierKind, verifierIdentity],
+    );
+    await expect(insertVerification("provider", "provider-checker")).rejects.toThrow(/Only independent or human/);
+    await expect(insertVerification("independent", "http-checker")).rejects.toThrow(/cannot verify its own/);
     const otherTenant = new PostgresEvidenceStore(appPool, "evidence-other-tenant");
     expect(await otherTenant.listArtifacts(input.runId)).toEqual([]);
     await expect(otherTenant.appendVerification({
