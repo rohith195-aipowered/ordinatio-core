@@ -1,12 +1,13 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import type { CapabilityRegistry, CapabilityRegistration } from "./capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "./capability-admission.js";
+import type { CapabilityConcurrencyStore } from "./capability-concurrency.js";
 import type { PolicyEngine } from "./policy.js";
 import { recoverInterruptedRuns, recoverInterruptedSagas, type SagaRecoveryOutcome } from "./recovery.js";
 import type { ApprovalGate, RunRecord } from "./types.js";
 
 export interface ClaimedRun { run: RunRecord; lease: WorkerLease; }
-export interface WorkerRuntimeOptions { store: ExecutionStore; workerId: string; leaseDurationMs?: number; capabilityAdmissionStore?: CapabilityAdmissionStore; capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>; }
+export interface WorkerRuntimeOptions { store: ExecutionStore; workerId: string; leaseDurationMs?: number; capabilityAdmissionStore?: CapabilityAdmissionStore; capabilityConcurrencyStore?: CapabilityConcurrencyStore; capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>; }
 
 /** Coordinates workers using expiring, token-fenced leases. */
 export class WorkerRuntime {
@@ -45,6 +46,7 @@ export class WorkerRuntime {
     now?: () => Date;
     createId?: () => string;
     capabilityAdmissionStore?: CapabilityAdmissionStore;
+    capabilityConcurrencyStore?: CapabilityConcurrencyStore;
     capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
   }): Promise<SagaRecoveryOutcome[]> {
     return recoverInterruptedSagas(this.options.store, {
@@ -52,6 +54,7 @@ export class WorkerRuntime {
       workerId: this.options.workerId,
       leaseMs: this.leaseDurationMs,
       ...(this.options.capabilityAdmissionStore ? { capabilityAdmissionStore: this.options.capabilityAdmissionStore } : {}),
+      ...(this.options.capabilityConcurrencyStore ? { capabilityConcurrencyStore: this.options.capabilityConcurrencyStore } : {}),
       ...(this.options.capabilityAvailability ? { capabilityAvailability: this.options.capabilityAvailability } : {}),
     });
   }
