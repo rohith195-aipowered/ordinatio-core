@@ -477,7 +477,7 @@ describe("Saga compensation", () => {
       occurredAt: run.updatedAt,
       payload: { admissionBlocked: true, providerInvoked: false, retryAfterMs: first.retryAfterMs },
     });
-    const resumed = await resumeSagaCompensation(store, { runId: run.id, workerId: "admission-retry-worker" }, {
+    const resumed = await resumeSagaCompensation(store, { runId: run.id, workerId: "admission-retry-worker", operatorId: "operator-1" }, {
       registry, policyEngine: policy(),
       approvalGate: { async requestApproval() { return true; } },
       capabilityAdmissionStore: admissionStore,
