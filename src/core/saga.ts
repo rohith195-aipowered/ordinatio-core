@@ -220,7 +220,7 @@ export async function compensateRun(
         const reason = `Compensation capability ${item.capability.id}@${item.capability.version} concurrency capacity is exhausted.`;
         await appendEvent({
           id: createId(), runId: run.id, type: "saga.compensation.interrupted", occurredAt: now().toISOString(),
-          stepId: item.original.step.id, payload: { compensationCapability: item.capability.id, error: reason, concurrencyBlocked: true, providerInvoked: false, automaticRetry: false },
+          stepId: item.original.step.id, payload: { compensationCapability: item.capability.id, error: reason, concurrencyBlocked: true, admissionBlocked: true, providerInvoked: false, automaticRetry: false },
         });
         return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds, failedStepId: item.original.step.id, reason, admissionBlocked: true };
       }
