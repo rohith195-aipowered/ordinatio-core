@@ -733,6 +733,8 @@ export class Orchestrator {
     run.status = "running";
     await this.record(run, "run.started", { resumed: true, completedStepIds: [...completed.keys()] }, undefined, lease);
     const byId = new Map(run.steps.map((step) => [step.step.id, step]));
+    let activeResumeSlot: CapabilitySlotReservation | undefined;
+    let reservedResumeSlot: CapabilitySlotReservation | undefined;
     try {
       let remaining = run.steps.filter((step) => step.status === "pending");
       while (remaining.length > 0) {
@@ -757,7 +759,57 @@ export class Orchestrator {
         await assertLease();
         const capability = this.resolveCapability(record.step.capability, record.step.capabilityVersion);
         this.validateCapabilityInput(capability, record.step.input, record.step.capabilityVersion);
-        await this.assertCapabilityAdmitted(capability, run.objective.tenantId, record.step.capabilityVersion);
+        const key = `${run.id}:${record.step.id}`;
+        const attempt = record.attempt ?? 1;
+        const registration = this.dependencies.capabilityRegistry?.resolve(capability.id, record.step.capabilityVersion);
+        const concurrencyPolicy = registration?.concurrencyLimit;
+        if (concurrencyPolicy) {
+          const priorReceipt = await store.getCapabilityReceipt(key, attempt);
+          if (priorReceipt?.status === "completed" && priorReceipt.result) {
+            record.result = priorReceipt.result;
+            record.status = "succeeded";
+            if (run.resourceBudget) {
+              const maxCost = registration?.maxCostMicros;
+              if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted recovery fails closed.`);
+              const priorBudget = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost);
+              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, priorReceipt.result.usage?.costMicros ?? priorBudget.reservedCostMicros);
+            }
+            await this.captureCapabilityEvidence(run, record, capability, priorReceipt.result, lease);
+            completed.set(record.step.id, priorReceipt.result);
+            await this.record(run, "step.succeeded", { summary: priorReceipt.result.summary, resumed: true, receiptReused: true }, record.step.id, lease);
+            remaining = remaining.filter((item) => item !== record);
+            continue;
+          }
+          if (priorReceipt) {
+            record.status = "interrupted";
+            record.error = `Capability receipt is ${priorReceipt.status}; automatic provider replay is forbidden.`;
+            run.status = "interrupted";
+            await this.record(run, "step.interrupted", { receiptStatus: priorReceipt.status, automaticRetry: false }, record.step.id, lease);
+            await this.record(run, "run.interrupted", { automaticRetry: false }, undefined, lease);
+            return run;
+          }
+        }
+        await this.assertCapabilityAvailable(capability, run.objective.tenantId);
+        if (concurrencyPolicy) {
+          const reservation = await this.dependencies.capabilityConcurrencyStore?.reserve({
+            tenantId: run.objective.tenantId, capabilityId: capability.id, capabilityVersion: registration!.version,
+            runId: run.id, stepId: record.step.id, attempt, kind: "forward", receiptKey: key,
+            payloadHash: hashCapabilityPayload(record.step.input),
+          });
+          if (!reservation) throw new CapabilityExecutionError("A durable CapabilityConcurrencyStore is required.", { category: "configuration" });
+          if (reservation.status === "unconfigured") throw new CapabilityExecutionError(`Capability ${capability.id}@${registration!.version} has no matching durable concurrency policy.`, { category: "configuration" });
+          if (reservation.status === "limited") throw new CapabilityExecutionError(`Capability ${capability.id}@${registration!.version} concurrency capacity is exhausted.`, { category: "concurrency_limited" });
+          if (reservation.reservation.state !== "reserved") {
+            record.status = "interrupted";
+            record.error = `Capability slot is ${reservation.reservation.state}; automatic provider replay is forbidden.`;
+            run.status = "interrupted";
+            await this.record(run, "step.interrupted", { slotState: reservation.reservation.state, automaticRetry: false }, record.step.id, lease);
+            await this.record(run, "run.interrupted", { automaticRetry: false }, undefined, lease);
+            return run;
+          }
+          reservedResumeSlot = reservation.reservation;
+        }
+        await this.assertCapabilityRateAdmitted(capability, run.objective.tenantId, record.step.capabilityVersion);
         let budgetReservation: Awaited<ReturnType<ResourceBudgetStore["reserveCapability"]>> | undefined;
         if (run.resourceBudget) {
           const maxCost = this.dependencies.capabilityRegistry?.resolve(capability.id, record.step.capabilityVersion).maxCostMicros;
@@ -769,10 +821,14 @@ export class Orchestrator {
         await this.record(run, "step.started", {
           capability: record.step.capability, resumed: true,
         }, record.step.id, lease);
-        const key = `${run.id}:${record.step.id}`;
-        const attempt = record.attempt ?? 1;
-        const begun = await store.beginCapability(key, run.id, record.step.id, hashCapabilityPayload(record.step.input), attempt);
-        if (!begun.created) {
+        let begun: Awaited<ReturnType<typeof store.beginCapability>> | undefined;
+        if (reservedResumeSlot) {
+          activeResumeSlot = await this.dependencies.capabilityConcurrencyStore!.activate(reservedResumeSlot);
+          reservedResumeSlot = undefined;
+        } else {
+          begun = await store.beginCapability(key, run.id, record.step.id, hashCapabilityPayload(record.step.input), attempt);
+        }
+        if (begun && !begun.created) {
           if (begun.receipt.status === "completed" && begun.receipt.result) {
             record.result = begun.receipt.result;
             if (budgetReservation) {
@@ -801,7 +857,10 @@ export class Orchestrator {
         const result = await this.executeCapability(capability, record.step.input, context, record.step.capabilityVersion);
         this.validateCapabilityResult(capability, result, record.step.capabilityVersion);
         await assertLease();
-        await store.completeCapability(key, attempt, result, lease);
+        if (activeResumeSlot) {
+          await this.dependencies.capabilityConcurrencyStore!.complete(activeResumeSlot, result);
+          activeResumeSlot = undefined;
+        } else await store.completeCapability(key, attempt, result, lease);
         await this.captureCapabilityEvidence(run, record, capability, result, lease);
         if (budgetReservation) {
           const actualCost = result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
@@ -833,6 +892,13 @@ export class Orchestrator {
       }, undefined, lease);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (activeResumeSlot && this.dependencies.capabilityConcurrencyStore) {
+        await this.dependencies.capabilityConcurrencyStore.quarantine(activeResumeSlot, message);
+        activeResumeSlot = undefined;
+      } else if (reservedResumeSlot && this.dependencies.capabilityConcurrencyStore) {
+        await this.dependencies.capabilityConcurrencyStore.releaseReservation(reservedResumeSlot);
+        reservedResumeSlot = undefined;
+      }
       const failure = classifyCapabilityError(error);
       const failureContext = {
         error: message,
