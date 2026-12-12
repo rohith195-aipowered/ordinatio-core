@@ -10,6 +10,8 @@ interface SqlPool { connect(): Promise<SqlClient>; }
 interface BudgetRow {
   scope_type: "tenant" | "run";
   scope_id: string;
+  run_id: string | null;
+  tenant_budget_id: string | null;
   cost_limit_micros: string | number;
   reserved_cost_micros: string | number;
   spent_cost_micros: string | number;
