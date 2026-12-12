@@ -372,4 +372,51 @@ describe("Orchestrator", () => {
     expect(result.status).toBe("failed");
   });
 
+
+  it("applies trusted verification requirements only to configured success criteria", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const { EvidenceVerificationCoordinator } = await import("../src/core/evidence.js");
+    const coordinator = new EvidenceVerificationCoordinator(evidenceStore, objective.tenantId, [{
+      identity: "independent-auditor", kind: "independent",
+      async verify() {
+        return { verdict: "inconclusive", method: "partial-check", rationale: "The check could not establish the claim." };
+      },
+    }]);
+    const scopedObjective = { ...objective, successCriteria: [...objective.successCriteria, "Optional criterion"] };
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationCoordinator: coordinator,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+        requiredCriteria: ["Optional criterion"],
+      }),
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: ["Optional criterion"],
+            explanation: "The completed task is traceable; the optional criterion is not claimed.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).run(scopedObjective);
+    expect(result.status).toBe("succeeded");
+    expect((await evidenceStore.listVerifications(result.id))[0]?.verdict).toBe("inconclusive");
+  });
+
+  it("fails closed when verification policy names a criterion outside the objective", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const { EvidenceVerificationCoordinator } = await import("../src/core/evidence.js");
+    const coordinator = new EvidenceVerificationCoordinator(evidenceStore, objective.tenantId, []);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evidenceVerificationCoordinator: coordinator,
+      evidenceVerificationPolicy: async () => ({
+        allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+        requiredCriteria: ["Not an objective criterion"],
+      }),
+    }).run(objective);
+    expect(result.status).toBe("failed");
+  });
+
 });
