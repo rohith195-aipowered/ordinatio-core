@@ -5,6 +5,7 @@ import { StaticPolicyEngine } from "../src/core/policy.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import type { Evaluator, Planner } from "../src/core/types.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
+import { MemoryBusinessContextStore } from "../src/core/memory-business-context-store.js";
 
 function fixture(overrides: Partial<Parameters<typeof createReferenceHost>[0]> = {}) {
   const store = new MemoryExecutionStore();
@@ -135,6 +136,56 @@ describe("GAP-003 reference host", () => {
     expect(inspected?.events.map((event) => event.type)).toContain("run.approved");
     expect(inspected?.events.at(-1)?.type).toBe("run.succeeded");
     await expect(host.executeNext()).resolves.toBeNull();
+  });
+
+  it("resolves one immutable tenant context before planning and carries it through execution", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const fact = await contextStore.createFact({
+      entityType: "business", entityId: "acme", key: "service_area", value: "Kokapet",
+      source: { type: "user", reference: "onboarding:service-area" }, status: "verified", recordedBy: "user-1",
+      requiredPermissions: ["business.profile.read"],
+    });
+    let plannerSnapshotId: string | undefined;
+    let capabilitySnapshotId: string | undefined;
+    const { host, store } = fixture({
+      businessContextStore: contextStore,
+      businessContextPermissions: async () => ["business.profile.read"],
+      planner: {
+        async createPlan(objective) {
+          plannerSnapshotId = objective.businessContext?.id;
+          expect(objective.businessContext?.facts).toHaveLength(1);
+          expect(objective.businessContext?.facts[0]).toMatchObject({ id: fact.id, value: "Kokapet", version: 1 });
+          return {
+            objectiveId: objective.id, rationale: "Use verified service area.",
+            steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low", requiresApproval: false }],
+          };
+        },
+      },
+      capabilities: [{
+        id: "report.create", version: "1.0.0", description: "Create a report", risk: "high", requiredPermissions: ["reports:write"],
+        sideEffect: "reversible", idempotencySupport: "native", timeoutMs: 2_000,
+        inputSchema: { type: "object", properties: { title: { type: "string", minLength: 1 } }, required: ["title"], additionalProperties: false },
+        outputSchema: { type: "object", properties: { created: { type: "boolean" }, title: { type: "string" } }, required: ["created", "title"], additionalProperties: false },
+        async execute(_input, execution) {
+          capabilitySnapshotId = execution.objective.businessContext?.id;
+          return { summary: "Report created", output: { created: true, title: "Tenant report" } };
+        },
+      }],
+    });
+    await host.start();
+    const run = await host.submit({ id: "objective-context", description: "Create a report", successCriteria: ["Report exists"] });
+    expect(run.status).toBe("succeeded");
+    expect(plannerSnapshotId).toBeDefined();
+    expect(capabilitySnapshotId).toBe(plannerSnapshotId);
+    expect(run.objective.businessContext).toMatchObject({ id: plannerSnapshotId, runId: run.id, tenantId: "tenant-a" });
+    expect((await contextStore.getSnapshot(plannerSnapshotId!))?.contentHash).toBe(run.objective.businessContext?.contentHash);
+    const createdEvent = (await store.listEvents(run.id)).find((event) => event.type === "run.created");
+    expect(createdEvent?.payload).toMatchObject({ businessContextSnapshotId: plannerSnapshotId, businessContextContentHash: run.objective.businessContext?.contentHash });
+  });
+
+  it("fails closed when the configured Business Context store belongs to another tenant", () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-b");
+    expect(() => fixture({ businessContextStore: contextStore })).toThrow(/does not match/);
   });
 
   it("rejects identities that are not members of the requested tenant", () => {
