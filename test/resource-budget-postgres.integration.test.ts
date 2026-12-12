@@ -57,7 +57,8 @@ integration("PostgresResourceBudgetStore integration", () => {
 
   it("settles once and prevents cross-tenant access", async () => {
     const runId = `budget-run-settle-${crypto.randomUUID()}`;
-    await store.initializeRun(tenantId, runId, new Date().toISOString(), 1, policy);
+    const settlePolicy = { ...policy, tenantBudgetId: "integration-window-settlement" };
+    await store.initializeRun(tenantId, runId, new Date().toISOString(), 1, settlePolicy);
     const reservation = await store.reserveCapability(tenantId, runId, "step", 1, 40);
     const settled = await store.settleCapability(tenantId, runId, "step", 1, 35);
     expect(settled).toMatchObject({ status: "settled", actualCostMicros: 35 });
