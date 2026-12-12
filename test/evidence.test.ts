@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MemoryEvidenceStore, hashEvidenceContent, type EvidenceArtifactInput, type EvidenceVerificationInput } from "../src/core/evidence.js";
+import { MemoryEvidenceStore, hashEvidenceContent, validateEvidenceVerificationPolicy, type EvidenceArtifactInput, type EvidenceVerificationInput } from "../src/core/evidence.js";
 
 const artifact: EvidenceArtifactInput = {
   id: "evidence-1", tenantId: "tenant-a", runId: "run-a", stepId: "research", attempt: 1,
@@ -105,6 +105,20 @@ describe("Evidence contract", () => {
     await expect(store.appendVerification({
       ...base, verifier: { kind: "independent", identity: artifact.source.identity },
     })).rejects.toThrow(/cannot verify its own/);
+  });
+
+
+  it("rejects empty, duplicate, or untrusted criterion verification policies", () => {
+    expect(() => validateEvidenceVerificationPolicy({
+      allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1, requiredCriteria: [],
+    })).toThrow(/at least one unique/);
+    expect(() => validateEvidenceVerificationPolicy({
+      allowedVerifierKinds: ["independent"], minimumVerifiedArtifactsPerCriterion: 1,
+      requiredCriteria: ["Publish", "Publish"],
+    })).toThrow(/at least one unique/);
+    expect(() => validateEvidenceVerificationPolicy({
+      allowedVerifierKinds: ["provider" as "independent"], minimumVerifiedArtifactsPerCriterion: 1,
+    })).toThrow(/only allow independent or human/);
   });
 
 });
