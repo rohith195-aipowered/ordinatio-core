@@ -56,6 +56,14 @@ integration("PostgresExecutionStore integration", () => {
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await pool.query(migration12);
+    const migration12Grants = await pool.query<{ policies: boolean; slots: boolean }>(
+      `SELECT
+        has_table_privilege('ordinatio_app', 'ordinatio_capability_concurrency_policies', 'SELECT,INSERT,UPDATE,DELETE') AS policies,
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_slots', 'SELECT,INSERT,UPDATE,DELETE') AS slots`,
+    );
+    if (!migration12Grants.rows[0]?.policies || !migration12Grants.rows[0]?.slots) {
+      throw new Error("Migration 012 did not grant runtime-role privileges; provision ordinatio_app before applying the migration.");
+    }
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ordinatio_app");
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
