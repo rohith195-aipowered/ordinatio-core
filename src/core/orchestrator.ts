@@ -12,7 +12,7 @@ import type { ResourceBudgetBinding, ResourceBudgetStore } from "./resource-budg
 import type { EvidenceArtifact, EvidenceStore } from "./evidence.js";
 import { validateResourceBudgetPolicy } from "./resource-budget.js";
 import type {
-  ApprovalGate, Capability, CapabilityResult, Evaluator, ExecutionContext,
+  ApprovalGate, Capability, CapabilityResult, Evaluation, Evaluator, ExecutionContext,
   ExecutionEvent, ExecutionEventType, ExecutionPlan, Objective, Planner, RunRecord, StepRecord,
 } from "./types.js";
 
