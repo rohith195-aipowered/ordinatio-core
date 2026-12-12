@@ -47,8 +47,9 @@ Last updated: 2026-12-12
 - Do not automatically replay uncertain receipts because a rate-limit window has reset.
 
 ## Validation
-- CI #370 passed on exact code/test head `130f0846d51aa82cde4ab06b2d58181bc352c37f`: typecheck, full unit/integration suite including PostgreSQL 16 concurrency/RLS tests, and production build.
-- Earlier CI attempts failed on the admission orchestration test expectation; the policy grant fixture was corrected and #370 passed.
+- CI #374 passed on exact final code/test head `6234b2dab08696d084b12f36c787408660e12ade`: typecheck, full unit/integration suite including PostgreSQL 16 concurrency/RLS tests, and production build.
+- Earlier CI attempts exposed an incorrect policy fixture in the new orchestrator test; the fixture was corrected and the final run passed.
+- A later handoff-only documentation commit does not change source or tests.
 - No local test execution is claimed.
 
 ## Working protocol
