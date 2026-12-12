@@ -1,6 +1,7 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { hashCapabilityPayload } from "./idempotency.js";
-import { CapabilityRegistry } from "./capability-registry.js";
+import { CapabilityRegistry, type CapabilityRegistration } from "./capability-registry.js";
+import type { CapabilityAdmissionStore, CapabilityAvailability } from "./capability-admission.js";
 import { compensateRun, type SagaCompensationResult } from "./saga.js";
 import type { PolicyEngine } from "./policy.js";
 import type { ApprovalGate, ExecutionEvent, ExecutionEventType, RunRecord } from "./types.js";
@@ -13,6 +14,8 @@ export interface SagaRecoveryDependencies {
   leaseMs?: number;
   now?: () => Date;
   createId?: () => string;
+  capabilityAdmissionStore?: CapabilityAdmissionStore;
+  capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
 }
 
 export interface SagaRecoveryOutcome {
@@ -142,6 +145,8 @@ export async function recoverInterruptedSagas(
         createId,
         lease,
         signal: controller.signal,
+        ...(dependencies.capabilityAdmissionStore ? { capabilityAdmissionStore: dependencies.capabilityAdmissionStore } : {}),
+        ...(dependencies.capabilityAvailability ? { capabilityAvailability: dependencies.capabilityAvailability } : {}),
       });
       const terminalType: ExecutionEventType = result.status === "compensated"
         ? "saga.completed" : `saga.${result.status}`;
@@ -152,6 +157,8 @@ export async function recoverInterruptedSagas(
         skippedReadOnlyStepIds: result.skippedReadOnlyStepIds,
         ...(result.failedStepId ? { failedStepId: result.failedStepId } : {}),
         ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.admissionBlocked ? { admissionBlocked: true, providerInvoked: false } : {}),
+        ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
       });
       outcomes.push({
         runId: run.id,
