@@ -12,6 +12,7 @@ interface BudgetRow {
   scope_id: string;
   run_id: string | null;
   tenant_budget_id: string | null;
+  approval_threshold_micros: string | number | null;
   cost_limit_micros: string | number;
   reserved_cost_micros: string | number;
   spent_cost_micros: string | number;
@@ -96,7 +97,8 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
             Number(row.cost_limit_micros) !== policy.runMaxCostMicros ||
             row.max_capability_calls !== policy.runMaxCapabilityCalls || row.max_steps !== policy.runMaxSteps ||
             Number(row.max_run_duration_ms) !== policy.maxRunDurationMs || row.planned_steps !== plannedSteps ||
-            row.tenant_budget_id !== policy.tenantBudgetId) {
+            row.tenant_budget_id !== policy.tenantBudgetId ||
+            (row.approval_threshold_micros === null ? undefined : Number(row.approval_threshold_micros)) !== policy.approvalThresholdMicros) {
           throw new Error("Persisted resource budget binding does not match the resumed run.");
         }
         await client.query("COMMIT");
@@ -109,9 +111,9 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
       );
       await client.query(
         `INSERT INTO ordinatio_resource_budgets
-         (tenant_id, scope_type, scope_id, run_id, tenant_budget_id, cost_limit_micros, max_capability_calls, max_steps, max_run_duration_ms, planned_steps, created_at, updated_at)
-         VALUES ($1, 'run', $2, $2, $9, $3, $4, $5, $6, $7, $8, now())`,
-        [tenantId, runId, policy.runMaxCostMicros, policy.runMaxCapabilityCalls, policy.runMaxSteps, policy.maxRunDurationMs, plannedSteps, createdAt, policy.tenantBudgetId],
+         (tenant_id, scope_type, scope_id, run_id, tenant_budget_id, approval_threshold_micros, cost_limit_micros, max_capability_calls, max_steps, max_run_duration_ms, planned_steps, created_at, updated_at)
+         VALUES ($1, 'run', $2, $2, $9, $10, $3, $4, $5, $6, $7, $8, now())`,
+        [tenantId, runId, policy.runMaxCostMicros, policy.runMaxCapabilityCalls, policy.runMaxSteps, policy.maxRunDurationMs, plannedSteps, createdAt, policy.tenantBudgetId, policy.approvalThresholdMicros ?? null],
       );
       await client.query("COMMIT");
     } catch (error) {
