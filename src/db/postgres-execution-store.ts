@@ -119,6 +119,15 @@ export class PostgresExecutionStore implements ExecutionStore {
           !currentStep || currentStep.status !== "interrupted" || (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
         throw new Error("Persisted step is no longer interrupted at the requested attempt.");
       }
+      const slotResult = await client.query<{ slot_id: string; state: string }>(
+        `SELECT slot_id,state FROM ordinatio_execution_slots
+         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'
+         FOR UPDATE`,
+        [this.tenantId,run.id,receiptUpdate.stepId,receiptUpdate.attempt],
+      );
+      if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
+        throw new Error("A concurrency-governed invocation must be quarantined before operator reconciliation.");
+      }
       const receiptResult = await client.query<{
         logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
         status: CapabilityReceipt["status"];
@@ -137,15 +146,6 @@ export class PostgresExecutionStore implements ExecutionStore {
         [run.id,this.tenantId],
       );
       if (activeLease.rows[0]) throw new Error("Cannot reconcile a forward invocation while a worker lease is active.");
-      const slotResult = await client.query<{ slot_id: string; state: string }>(
-        `SELECT slot_id,state FROM ordinatio_execution_slots
-         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'
-         FOR UPDATE`,
-        [this.tenantId,run.id,receiptUpdate.stepId,receiptUpdate.attempt],
-      );
-      if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
-        throw new Error("A concurrency-governed invocation must be quarantined before operator reconciliation.");
-      }
       const status = receiptUpdate.outcome === "completed" ? "completed"
         : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
       const result = receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null;
@@ -156,10 +156,10 @@ export class PostgresExecutionStore implements ExecutionStore {
       );
       if (slotResult.rows[0]) {
         await client.query(
-          `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$4,
-             reconciled_by=$5,reconciled_at=NOW()
+          `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$3,
+             reconciled_by=$4,reconciled_at=NOW()
            WHERE slot_id=$1 AND tenant_id=$2 AND state='quarantined'`,
-          [slotResult.rows[0].slot_id,this.tenantId,run.id,requestOperatorId(event)],
+          [slotResult.rows[0].slot_id,this.tenantId,receiptUpdate.error ?? 'operator reconciliation',requestOperatorId(event)],
         );
       }
       const sequenceResult = await client.query<{ last_sequence: string }>(
@@ -202,6 +202,15 @@ export class PostgresExecutionStore implements ExecutionStore {
           new Date(run.updated_at).toISOString() !== receiptUpdate.expectedRunUpdatedAt) {
         throw new Error("Run changed or is not eligible for compensation reconciliation.");
       }
+      const slotResult = await client.query<{ slot_id: string; state: string }>(
+        `SELECT slot_id,state FROM ordinatio_execution_slots
+         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'
+         FOR UPDATE`,
+        [this.tenantId,event.runId,receiptUpdate.stepId,receiptUpdate.attempt],
+      );
+      if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
+        throw new Error("A concurrency-governed compensation must be quarantined before operator reconciliation.");
+      }
       const receiptResult = await client.query<{
         run_id: string; step_id: string; status: CapabilityReceipt["status"];
       }>(
@@ -221,15 +230,6 @@ export class PostgresExecutionStore implements ExecutionStore {
       if (activeLease.rows[0]) throw new Error("Cannot reconcile compensation while a worker lease is active.");
       const status = receiptUpdate.outcome === "completed" ? "completed"
         : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
-      const slotResult = await client.query<{ slot_id: string; state: string }>(
-        `SELECT slot_id,state FROM ordinatio_execution_slots
-         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'
-         FOR UPDATE`,
-        [this.tenantId,event.runId,receiptUpdate.stepId,receiptUpdate.attempt],
-      );
-      if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
-        throw new Error("A concurrency-governed compensation must be quarantined before operator reconciliation.");
-      }
       await client.query(
         "UPDATE ordinatio_capability_receipts SET status = $3, result = $4::jsonb, error = $5, updated_at = NOW() WHERE logical_key = $1 AND attempt = $2",
         [receiptUpdate.key, receiptUpdate.attempt, status,
