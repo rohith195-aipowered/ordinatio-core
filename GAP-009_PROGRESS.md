@@ -49,10 +49,11 @@ Last updated: 2026-12-12
 - Do not automatically replay uncertain receipts because a rate-limit window has reset.
 
 ## Validation
-- CI #388 passed on code/test head `9fae83e7501ccb64a28511bf6f890b1b8e8763d7`: typecheck, full unit/integration suite including PostgreSQL 16 integration, and production build.
-- New tests cover disabled/unavailable compensation, quota exhaustion before receipt creation, safe operator resumption after a fixed-window reset, completed-receipt reuse without a second quota consume, automatic orchestrator compensation wiring, and startup saga recovery.
-- Admission-only retries require an authenticated operator identity in the control-plane event journal.
-- Earlier CI attempts caught exact-optional-property and callback-variance type errors; these were corrected before CI #388 passed.
+- CI #390 passed on code/test head `2b35823e1d7ae20a454dcbc4a078e882e1edc50e`: typecheck, full unit/integration suite including PostgreSQL 16 integration, and production build.
+- New tests cover disabled/unavailable compensation, quota exhaustion before receipt creation, safe operator resumption after a fixed-window reset, completed-receipt reuse without a second quota consume, automatic orchestrator compensation wiring, startup saga recovery, and rejection of admission retries without an authenticated operator identity.
+- Admission-only retries record the authenticated operator identity in the control-plane event journal.
+- Earlier CI attempts caught exact-optional-property and callback-variance type errors; these were corrected before CI #390 passed.
+- A subsequent JSDoc-only update clarifies the safe-resumption contract.
 - No local test execution is claimed.
 
 ## Working protocol
