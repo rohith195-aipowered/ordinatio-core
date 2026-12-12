@@ -256,7 +256,7 @@ interface CapabilityDefinition {
 }
 ```
 
-The registry must support immutable/versioned contracts, compatibility, availability, permission metadata, timeout budgets, rate limits, idempotency declarations, and error classification. Planner output is untrusted; trusted metadata comes from registered capability definitions.
+The registry must support immutable/versioned contracts, compatibility, availability, permission metadata, timeout budgets, rate limits, idempotency declarations, and error classification. Availability and rate-limit policy are trusted host configuration, never planner-provided input. Shared limits must be enforced atomically across workers and isolated by tenant and capability version. Planner output is untrusted; trusted metadata comes from registered capability definitions.
 
 ## 7. Objective-to-outcome lifecycle
 
