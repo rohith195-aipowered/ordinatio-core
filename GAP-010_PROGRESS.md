@@ -4,7 +4,7 @@
 **Implementation PR:** https://github.com/rohith195-aipowered/ordinatio-core/pull/17  
 **Branch:** `feat/gap-010-concurrency-governance`  
 **Base:** `main` at `10b92e312cc42adad324e093faa9972922fcea42` (GAP-009 merge).  
-**Hardening head:** `40e31b91b303b934840b5a56081cb197b383fd5d` (subject to CI).
+**Latest CI-validated head:** `8c68672c523115e50aeeb0b9af6e966b986e47c7`.
 
 ## Approved design contract
 
