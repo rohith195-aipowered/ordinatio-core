@@ -303,32 +303,36 @@ export class Orchestrator {
     if (!initialRenewal) throw new Error("Capability concurrency lease expired before provider invocation.");
     current = initialRenewal;
     onRenew(initialRenewal);
-    let renewalInFlight = false;
+    let renewalInFlight: Promise<void> | undefined;
     const controller = new AbortController();
     const abortFromParent = () => controller.abort(context.signal?.reason ?? new Error("Capability execution was cancelled."));
     if (context.signal?.aborted) abortFromParent();
     else context.signal?.addEventListener("abort", abortFromParent, { once: true });
-    const heartbeat = setInterval(async () => {
+    const heartbeat = setInterval(() => {
       if (renewalInFlight || controller.signal.aborted) return;
-      renewalInFlight = true;
-      try {
-        const renewed = await store.renew(current);
-        if (!renewed) {
-          controller.abort(new Error("Capability concurrency lease was lost; provider result is no longer authoritative."));
-          return;
+      renewalInFlight = (async () => {
+        try {
+          const renewed = await store.renew(current);
+          if (!renewed) {
+            controller.abort(new Error("Capability concurrency lease was lost; provider result is no longer authoritative."));
+            return;
+          }
+          current = renewed;
+          onRenew(renewed);
+        } catch (error) {
+          controller.abort(error instanceof Error ? error : new Error(String(error)));
         }
-        current = renewed;
-        onRenew(renewed);
-      } catch (error) {
-        controller.abort(error instanceof Error ? error : new Error(String(error)));
-      } finally {
-        renewalInFlight = false;
-      }
+      })().finally(() => { renewalInFlight = undefined; });
     }, Math.max(1_000, Math.floor(policy.leaseDurationMs / 3)));
     try {
-      return await this.executeCapability(capability, input, { ...context, signal: controller.signal }, version);
+      const result = await this.executeCapability(capability, input, { ...context, signal: controller.signal }, version);
+      clearInterval(heartbeat);
+      if (renewalInFlight) await renewalInFlight;
+      if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Capability concurrency lease was lost.");
+      return result;
     } finally {
       clearInterval(heartbeat);
+      if (renewalInFlight) await renewalInFlight;
       context.signal?.removeEventListener("abort", abortFromParent);
     }
   }
