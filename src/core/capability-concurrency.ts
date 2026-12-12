@@ -67,6 +67,7 @@ export interface CapabilityConcurrencyStore {
   quarantine(reservation: CapabilitySlotReservation, error: string): Promise<void>;
   /** Only an authenticated, authoritative reconciliation may release quarantined capacity. */
   reconcile(input: { reservation: CapabilitySlotReservation; operatorId: string; reason: string; outcome: CapabilityTerminalOutcome }): Promise<void>;
+  recoverExpiredSlots(batchSize?: number): Promise<{ releasedReservations: number; quarantined: number }>;
 }
 
 export function validateCapabilityConcurrencyLimit(policy: CapabilityConcurrencyLimit): void {
@@ -145,6 +146,31 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     this.slots.set(reservation.slotId, reservation);
     this.invocationIndex.set(key, reservation.slotId);
     return { status: "reserved", reservation: { ...reservation } };
+  }
+
+  async recoverExpiredSlots(batchSize=100): Promise<{ releasedReservations: number; quarantined: number }> {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1_000) throw new Error("batchSize must be between 1 and 1000.");
+    let releasedReservations=0, quarantined=0;
+    const expired=[...this.slots.values()]
+      .filter(slot => (slot.state === "reserved" || slot.state === "active") && Date.parse(slot.leaseExpiresAt) <= this.now().getTime())
+      .sort((a,b)=>Date.parse(a.leaseExpiresAt)-Date.parse(b.leaseExpiresAt))
+      .slice(0,batchSize);
+    for (const slot of expired) {
+      const receipt=this.receipts.get(this.receiptIdentity(slot));
+      if (slot.state === "reserved" && !receipt) {
+        slot.state="released";
+        this.slots.set(slot.slotId,slot);
+        releasedReservations++;
+        continue;
+      }
+      if (slot.state === "active" || receipt) {
+        if (receipt?.status === "started") this.receipts.set(this.receiptIdentity(slot),{status:"uncertain",error:"slot lease expired; provider termination unproven"});
+        slot.state="quarantined";
+        this.slots.set(slot.slotId,slot);
+        quarantined++;
+      }
+    }
+    return {releasedReservations,quarantined};
   }
 
   async getReceipt(input: { tenantId: string; receiptKey: string; attempt?: number }): Promise<CapabilityConcurrencyReceipt | null> {
