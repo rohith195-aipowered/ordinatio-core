@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MemoryEvidenceStore, hashEvidenceContent, validateEvidenceVerificationPolicy, type EvidenceArtifactInput, type EvidenceVerificationInput } from "../src/core/evidence.js";
+import { MemoryEvidenceStore, hashEvidenceContent, summarizeEvidenceVerification, validateEvidenceVerificationPolicy, type EvidenceArtifactInput, type EvidenceVerificationInput } from "../src/core/evidence.js";
 
 const artifact: EvidenceArtifactInput = {
   id: "evidence-1", tenantId: "tenant-a", runId: "run-a", stepId: "research", attempt: 1,
@@ -119,6 +119,44 @@ describe("Evidence contract", () => {
     expect(() => validateEvidenceVerificationPolicy({
       allowedVerifierKinds: ["provider" as unknown as "independent"], minimumVerifiedArtifactsPerCriterion: 1,
     })).toThrow(/only allow independent or human/);
+  });
+
+
+  it("summarizes run evidence as traceable, attested, and independently verified without conflating the states", async () => {
+    const store = new MemoryEvidenceStore("tenant-a");
+    const saved = await store.appendArtifact(artifact);
+    const traceable = summarizeEvidenceVerification({
+      runId: "run-a", satisfiedCriteria: ["Research is complete"],
+      evidenceByCriterion: { "Research is complete": [saved.id] },
+      artifacts: [saved], verifications: [],
+    });
+    expect(traceable.status).toBe("attested");
+    expect(traceable.traceableCriteria).toEqual(["Research is complete"]);
+    expect(traceable.independentlyVerifiedCriteria).toEqual([]);
+
+    const checked = await store.appendVerification(verification());
+    const verified = summarizeEvidenceVerification({
+      runId: "run-a", satisfiedCriteria: ["Research is complete"],
+      evidenceByCriterion: { "Research is complete": [saved.id] },
+      artifacts: [saved], verifications: [checked],
+    });
+    expect(verified.status).toBe("independently_verified");
+    expect(verified.verifiedArtifactCount).toBe(1);
+
+    const missing = summarizeEvidenceVerification({
+      runId: "run-a", satisfiedCriteria: ["Research is complete", "Launch is ready"],
+      evidenceByCriterion: { "Research is complete": [saved.id] },
+      artifacts: [saved], verifications: [checked],
+    });
+    expect(missing.status).toBe("untraceable");
+    expect(missing.untraceableCriteria).toEqual(["Launch is ready"]);
+
+    const wrongRun = summarizeEvidenceVerification({
+      runId: "another-run", satisfiedCriteria: ["Research is complete"],
+      evidenceByCriterion: { "Research is complete": [saved.id] },
+      artifacts: [saved], verifications: [checked],
+    });
+    expect(wrongRun.status).toBe("untraceable");
   });
 
 });
