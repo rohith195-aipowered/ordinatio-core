@@ -55,3 +55,61 @@ export class MemoryCapabilityAdmissionStore implements CapabilityAdmissionStore 
     return { admitted: true, remaining: current.maxCalls - current.calls };
   }
 }
+
+
+import { CapabilityExecutionError } from "./capability-errors.js";
+
+export interface GovernedCapability {
+  id: string;
+  version?: string;
+  rateLimit?: CapabilityRateLimit;
+}
+
+export interface CapabilityAdmissionDependencies {
+  store?: CapabilityAdmissionStore;
+  availability?: (tenantId: string, capability: GovernedCapability) => Promise<CapabilityAvailability>;
+  now?: () => Date;
+}
+
+/**
+ * Apply trusted operational availability and durable rate admission immediately
+ * before a provider invocation. This function never invokes or retries a provider.
+ */
+export async function assertCapabilityInvocationAdmitted(
+  tenantId: string,
+  capability: GovernedCapability,
+  dependencies: CapabilityAdmissionDependencies,
+): Promise<void> {
+  if (!tenantId.trim() || !capability.id.trim()) {
+    throw new Error("A tenant and capability identity are required for admission.");
+  }
+  const availability = await (dependencies.availability?.(tenantId, capability) ?? Promise.resolve("enabled" as const));
+  if (!["enabled", "degraded", "disabled", "unavailable"].includes(availability)) {
+    throw new CapabilityExecutionError("Capability " + capability.id + " returned an invalid availability state.", { category: "configuration" });
+  }
+  if (availability === "disabled" || availability === "unavailable") {
+    throw new CapabilityExecutionError("Capability " + capability.id + " is " + availability + ".", { category: "configuration" });
+  }
+  if (!capability.rateLimit) return;
+  if (!capability.version?.trim()) throw new Error("Rate-limited capabilities require an immutable registered version.");
+  validateCapabilityRateLimit(capability.rateLimit);
+  if (!dependencies.store) {
+    throw new Error("Capability " + capability.id + " declares a rate limit but no durable CapabilityAdmissionStore is configured.");
+  }
+  const nowMs = (dependencies.now ?? (() => new Date()))().getTime();
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new Error("Capability admission clock must return a valid non-negative timestamp.");
+  const windowStartMs = Math.floor(nowMs / capability.rateLimit.windowMs) * capability.rateLimit.windowMs;
+  const result = await dependencies.store.consume({
+    tenantId,
+    capabilityId: capability.id,
+    capabilityVersion: capability.version,
+    windowStartMs,
+    policy: capability.rateLimit,
+  });
+  if (!result.admitted) {
+    throw new CapabilityExecutionError("Capability " + capability.id + " rate limit exceeded.", {
+      category: "rate_limited",
+      retryAfterMs: windowStartMs + capability.rateLimit.windowMs - nowMs,
+    });
+  }
+}
