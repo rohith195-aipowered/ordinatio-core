@@ -8,7 +8,7 @@ Last updated: 2026-12-12
 - GAP-008 branch: `feat/gap-008-evidence-verification-contract`.
 - GAP-008 PR: https://github.com/rohith195-aipowered/ordinatio-core/pull/14
 - PR #14 is open and unmerged. Do not merge without explicit user approval.
-- Latest implementation commit at handoff: `e9ec88df427f0609707a0047b522e50f9c06e926` (README update; inspect PR head for the exact current SHA).
+- Final code/test additions are on the current PR branch; inspect PR #14 for the exact branch head SHA. The latest README summary semantics are documented on the branch.
 - Previous full CI run #353 passed on the earlier handoff commit `7a520ce5b18534c6af83e6b75858acf0421e1abb`. The new separate-process and summary additions still require CI on the exact latest PR head; do not represent the earlier run as validating these additions.
 
 ## GAP-008 implementation status
@@ -44,7 +44,8 @@ The requested evidence and verification contract is implemented in PR #14:
 5. **Run-level verification summary**
    - `summarizeEvidenceVerification` is a tenant/run-scoped derived read model.
    - States are `not_applicable`, `untraceable`, `traceable`, `attested`, `partially_verified`, and `independently_verified`.
-   - The independently verified state requires a current hash-matched verified decision from an independent or human verifier for every satisfied criterion.
+   - Attested requires at least one provider receipt, external observation, human confirmation, or runtime event per criterion; capability output alone remains traceable but not attested.
+   - Independently verified requires a current hash-matched verified decision from an independent or human verifier for every satisfied criterion.
    - This summary is descriptive; it does not replace the configured execution policy gate or mutate durable run state.
 
 6. **True process-restart persistence coverage**
