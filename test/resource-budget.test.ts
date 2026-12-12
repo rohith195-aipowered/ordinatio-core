@@ -72,6 +72,32 @@ describe("Resource budget governance", () => {
     expect(run.steps[0]?.status).toBe("failed");
   });
 
+  it("requires approval when projected maximum cost reaches the configured threshold", async () => {
+    const execute = vi.fn(async () => ({ output: { ok: true }, summary: "done" }));
+    const requestApproval = vi.fn(async () => false);
+    const registry = new CapabilityRegistry([{
+      id: "task.run", version: "1.0.0", description: "Task", execute,
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false },
+      sideEffect: "read_only", idempotencySupport: "native", timeoutMs: 2_000, maxCostMicros: 100,
+    }]);
+    const objective: Objective = { id: "objective-approval", tenantId: "tenant-a", requestedBy: "founder", description: "Run task", successCriteria: ["Task done"] };
+    const plan: ExecutionPlan = { objectiveId: objective.id, rationale: "Threshold approval", steps: [{ id: "step-a", description: "Run task", capability: "task.run", capabilityVersion: "1.0.0", input: {}, dependsOn: [], risk: "low", requiresApproval: false }] };
+    const orchestrator = new Orchestrator({
+      planner: { async createPlan() { return plan; } },
+      evaluator: { async evaluate() { return { passed: true, satisfiedCriteria: ["Task done"], unmetCriteria: [], explanation: "done" }; } },
+      capabilityRegistry: registry, approvalGate: { requestApproval },
+      policyEngine: new StaticPolicyEngine([{ id: "grant", principal: "founder", capability: "task.run", permissions: [], maxRisk: "high", allowedSideEffects: ["read_only"] }]),
+      store: new MemoryExecutionStore(), resourceBudgetStore: new MemoryResourceBudgetStore(),
+      resourceBudgetPolicy: async () => ({ ...policy, approvalThresholdMicros: 100 }),
+      createId: () => "run-approval-threshold",
+    });
+    const run = await orchestrator.run(objective);
+    expect(run.status).toBe("rejected");
+    expect(requestApproval).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("charges reported usage and fails closed on unmetered capabilities", async () => {
     const execute = vi.fn(async () => ({ output: { ok: true }, summary: "done", usage: { costMicros: 30 } }));
     const registry = new CapabilityRegistry([{
