@@ -28,7 +28,12 @@ export interface PlannedStep {
   requiresApproval: boolean;
 }
 export interface ExecutionPlan { objectiveId: string; rationale: string; steps: PlannedStep[]; }
-export interface CapabilityResult { output: Record<string, unknown>; summary: string; }
+export interface CapabilityResult {
+  output: Record<string, unknown>;
+  summary: string;
+  /** Provider-reported actual cost in USD microdollars; omitted means charge the reserved maximum. */
+  usage?: { costMicros: number };
+}
 export interface Capability {
   id: string;
   description: string;
@@ -55,6 +60,8 @@ export interface StepRecord {
   result?: CapabilityResult;
   error?: string;
 }
+import type { ResourceBudgetBinding } from "./resource-budget.js";
+
 export interface RunRecord {
   /** Persisted snapshot schema version; increment only with an explicit upgrader. */
   schemaVersion: 1;
@@ -66,6 +73,8 @@ export interface RunRecord {
   createdAt: string;
   updatedAt: string;
   evaluation?: Evaluation;
+  /** Immutable budget policy binding used for this run and every resumed attempt. */
+  resourceBudget?: ResourceBudgetBinding;
 }
 export interface Evaluation {
   passed: boolean;
@@ -79,6 +88,7 @@ export type ExecutionEventType =
   | "step.started" | "step.succeeded" | "step.failed" | "step.skipped"
   | "step.interrupted" | "run.recovered" | "step.reconciled" | "step.retry_authorized"
   | "policy.allowed" | "policy.denied"
+  | "budget.reserved" | "budget.settled" | "budget.exceeded"
   | "saga.compensation.started" | "saga.compensation.succeeded"
   | "saga.compensation.failed" | "saga.compensation.interrupted"
   | "saga.compensation.approved" | "saga.compensation.rejected"
