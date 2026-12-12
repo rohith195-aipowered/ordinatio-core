@@ -10,7 +10,7 @@ Last updated: 2026-12-12
 - GAP-008 PR: https://github.com/rohith195-aipowered/ordinatio-core/pull/14
 - PR #14 is intended to remain open until implementation and CI are complete; do not merge without explicit user approval.
 - Current implementation includes core evidence contracts, PostgreSQL persistence, automatic capability output capture, and evaluation references.
-- CI run #302 passed for the initial evidence-contract foundation (typecheck, unit tests, PostgreSQL integration, production build). CI run #315 failed typecheck because the evidence-aware method replacement accidentally removed budget/timeout methods; restored. CI run #317 passed typecheck but failed one unit test because the validator still only rejected `agent` verifiers; latest branch commit now rejects provider/runtime/agent and source self-verification. A fresh full CI run is required.
+- CI run #302 passed for the initial evidence-contract foundation (typecheck, unit tests, PostgreSQL integration, production build). CI run #315 failed typecheck because the evidence-aware method replacement accidentally removed budget/timeout methods; restored. CI run #317 passed typecheck but failed one unit test because the validator still only rejected `agent` verifiers; the validator was tightened. CI run #323 passed typecheck but exposed a stale assertion message in the agent-verifier unit test; the assertion was updated. A fresh full CI run is required.
 
 ## Product/architecture invariants
 - ExecutionStore remains the sole source of truth for run execution state and capability receipts.
@@ -61,7 +61,7 @@ Last updated: 2026-12-12
 6. Tests:
    - `test/evidence.test.ts`
    - `test/evidence-postgres.integration.test.ts`
-   - `test/orchestrator.test.ts` includes capture, criterion traceability, and crash/recovery test cases.
+   - `test/orchestrator.test.ts` includes capture, criterion traceability, and worker-crash recovery using a completed capability receipt; resume reconstructs evidence without invoking the capability again.
 7. README updated. Duplicate barrel exports removed.
 
 ## Important implementation semantics
