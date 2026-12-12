@@ -1,4 +1,5 @@
 import type { CapabilityRegistration } from "../core/capability-registry.js";
+import type { CapabilityAdmissionStore, CapabilityAvailability } from "../core/capability-admission.js";
 import { BusinessContextResolver } from "../core/business-context.js";
 import type { BusinessContextStore } from "../core/business-context.js";
 import type { ResourceBudgetStore, ResourceBudgetBinding } from "../core/resource-budget.js";
@@ -44,6 +45,10 @@ export interface ReferenceHostOptions {
   resourceBudgetStore?: ResourceBudgetStore & { tenantId?: string };
   /** Trusted per-tenant budget policy; tenantBudgetId identifies its billing window. */
   resourceBudgetPolicy?(context: TenantContext): Promise<ResourceBudgetBinding>;
+  /** Durable tenant-bound rate admission ledger, required by rate-limited capabilities. */
+  capabilityAdmissionStore?: CapabilityAdmissionStore & { readonly tenantId: string };
+  /** Trusted operational availability resolver; degraded remains executable, disabled/unavailable fail closed. */
+  capabilityAvailability?(context: TenantContext, capability: import("../core/types.js").Capability): Promise<CapabilityAvailability>;
   capabilities: CapabilityRegistration[];
   planner: Planner;
   evaluator: Evaluator;
@@ -84,6 +89,12 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   if (options.resourceBudgetPolicy && !options.resourceBudgetStore) {
     throw new Error("A tenant-bound ResourceBudgetStore is required when resource budget policies are enabled.");
   }
+  if (options.capabilityAdmissionStore && options.capabilityAdmissionStore.tenantId !== context.tenantId) {
+    throw new Error("Capability admission store tenant does not match the verified host tenant.");
+  }
+  if (options.capabilities.some((capability) => capability.rateLimit) && !options.capabilityAdmissionStore) {
+    throw new Error("A tenant-bound durable CapabilityAdmissionStore is required when capability rate limits are enabled.");
+  }
   const registry = new CapabilityRegistry(options.capabilities);
   const orchestrator = new Orchestrator({
     planner: options.planner,
@@ -92,6 +103,11 @@ export function createReferenceHost(options: ReferenceHostOptions) {
     policyEngine: options.policyEngine,
     approvalGate: options.approvalGate,
     store,
+    ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+    ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/types.js").Capability) => {
+      if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
+      return options.capabilityAvailability!(context, capability);
+    } } : {}),
     ...(options.businessContextStore ? {
       businessContextResolver: new BusinessContextResolver(options.businessContextStore),
       businessContextPermissions: async () => options.businessContextPermissions
@@ -106,6 +122,11 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   const worker = new WorkerRuntime({
     store,
     workerId: options.workerId,
+    ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+    ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
+      if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
+      return options.capabilityAvailability!(context, capability);
+    } } : {}),
     ...(options.leaseDurationMs !== undefined ? { leaseDurationMs: options.leaseDurationMs } : {}),
   });
 
@@ -182,18 +203,23 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       });
     },
 
-    /** Resume a saga only after its durable operator reconciliation is recorded. */
+    /** Resume a saga after operator reconciliation or a durable admission-only block. */
     async resumeCompensation(runId: string): Promise<SagaCompensationResult> {
       assertStarted();
       await assertOperator();
       return resumeSagaCompensation(
         store,
-        { runId, workerId: options.workerId },
+        { runId, workerId: options.workerId, operatorId: context.principalId },
         {
           registry,
           policyEngine: options.policyEngine,
           approvalGate: options.approvalGate,
           ...(options.leaseDurationMs !== undefined ? { leaseMs: options.leaseDurationMs } : {}),
+          ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+          ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
+            if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
+            return options.capabilityAvailability!(context, capability);
+          } } : {}),
         },
       );
     },

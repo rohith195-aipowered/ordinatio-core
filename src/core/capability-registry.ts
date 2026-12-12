@@ -1,4 +1,5 @@
 import type { Capability, CapabilityResult, RiskLevel } from "./types.js";
+import { validateCapabilityRateLimit, type CapabilityRateLimit } from "./capability-admission.js";
 import { canonicalJson, cloneAndFreezeJson } from "./plan-validator.js";
 
 export type CapabilityValueType = "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
@@ -36,6 +37,8 @@ export interface CapabilityRegistration extends Capability {
   timeoutMs: number;
   /** A separately registered capability that compensates this operation, when available. */
   compensationCapability?: string;
+  /** Optional trusted per-tenant fixed-window admission limit. */
+  rateLimit?: CapabilityRateLimit;
 }
 
 function fail(path: string, message: string): never {
@@ -173,6 +176,7 @@ export class CapabilityRegistry {
     if (registration.sideEffect === "irreversible" && registration.idempotencySupport === "unsupported") {
       // Allowed, but explicitly visible in metadata; the policy engine must account for the risk.
     }
+    if (registration.rateLimit) validateCapabilityRateLimit(registration.rateLimit);
     validateSchemaDefinition(registration.inputSchema, `${registration.id}.inputSchema`);
     validateSchemaDefinition(registration.outputSchema, `${registration.id}.outputSchema`);
     const existing = this.registrations.get(registration.id) ?? [];
@@ -182,6 +186,7 @@ export class CapabilityRegistry {
       inputSchema: cloneAndFreezeJson(registration.inputSchema),
       outputSchema: cloneAndFreezeJson(registration.outputSchema),
       requiredPermissions: Object.freeze([...(registration.requiredPermissions ?? [])]),
+      ...(registration.rateLimit ? { rateLimit: Object.freeze({ ...registration.rateLimit }) } : {}),
     }) as CapabilityRegistration;
     this.registrations.set(registration.id, [...existing, safe].sort((a, b) => a.version.localeCompare(b.version)));
   }

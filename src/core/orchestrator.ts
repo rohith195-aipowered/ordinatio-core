@@ -1,4 +1,6 @@
 import { MissingCapabilityError } from "./errors.js";
+import type { CapabilityAdmissionStore, CapabilityAvailability } from "./capability-admission.js";
+import { CapabilityExecutionError } from "./capability-errors.js";
 import { classifyCapabilityError } from "./capability-errors.js";
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { cloneAndFreezeJson, validateObjective, validatePlan } from "./plan-validator.js";
@@ -62,6 +64,10 @@ export interface OrchestratorDependencies {
   evidenceVerificationCoordinator?: EvidenceVerificationCoordinator;
   /** Optional trusted policy requiring verified evidence for satisfied criteria. */
   evidenceVerificationPolicy?: (objective: Objective) => Promise<EvidenceVerificationPolicy>;
+  /** Durable tenant-scoped admission ledger for registered capability rate limits. */
+  capabilityAdmissionStore?: CapabilityAdmissionStore;
+  /** Trusted operational availability; never sourced from planner or objective input. */
+  capabilityAvailability?: (tenantId: string, capability: Capability) => Promise<CapabilityAvailability>;
   now?: () => Date;
   createId?: () => string;
 }
@@ -215,6 +221,26 @@ export class Orchestrator {
     return projectedCostMicros >= policy.approvalThresholdMicros;
   }
 
+  private async assertCapabilityAdmitted(capability: Capability, tenantId: string, version?: string): Promise<void> {
+    const availability = await (this.dependencies.capabilityAvailability?.(tenantId, capability) ?? Promise.resolve("enabled" as const));
+    if (!["enabled", "degraded", "disabled", "unavailable"].includes(availability)) throw new Error("Capability " + capability.id + " returned an invalid availability state.");
+    if (availability === "disabled" || availability === "unavailable") {
+      throw new CapabilityExecutionError("Capability " + capability.id + " is " + availability + ".", { category: "configuration" });
+    }
+    if (!this.dependencies.capabilityRegistry) return;
+    const registration = this.dependencies.capabilityRegistry.resolve(capability.id, version);
+    if (!registration.rateLimit) return;
+    const store = this.dependencies.capabilityAdmissionStore;
+    if (!store) throw new Error("Capability " + capability.id + " declares a rate limit but no durable CapabilityAdmissionStore is configured.");
+    const now = this.now().getTime();
+    const windowStartMs = Math.floor(now / registration.rateLimit.windowMs) * registration.rateLimit.windowMs;
+    const result = await store.consume({ tenantId, capabilityId: registration.id, capabilityVersion: registration.version, windowStartMs, policy: registration.rateLimit });
+    if (!result.admitted) {
+      throw new CapabilityExecutionError("Capability " + capability.id + " rate limit exceeded.", {
+        category: "rate_limited", retryAfterMs: windowStartMs + registration.rateLimit.windowMs - now,
+      });
+    }
+  }
   private async executeCapability(
     capability: Capability,
     input: Record<string, unknown>,
@@ -288,6 +314,8 @@ export class Orchestrator {
         createId: this.createId,
         ...(signal ? { signal } : {}),
         ...(lease ? { lease } : {}),
+        ...(this.dependencies.capabilityAdmissionStore ? { capabilityAdmissionStore: this.dependencies.capabilityAdmissionStore } : {}),
+        ...(this.dependencies.capabilityAvailability ? { capabilityAvailability: this.dependencies.capabilityAvailability } : {}),
       });
       const terminalType: ExecutionEventType = result.status === "compensated" ? "saga.completed" : `saga.${result.status}`;
       await appendLifecycle(terminalType, {
@@ -297,6 +325,8 @@ export class Orchestrator {
         skippedReadOnlyStepIds: result.skippedReadOnlyStepIds,
         ...(result.failedStepId ? { failedStepId: result.failedStepId } : {}),
         ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.admissionBlocked ? { admissionBlocked: true, providerInvoked: false } : {}),
+        ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -421,6 +451,7 @@ export class Orchestrator {
 
         const key = `${run.id}:${record.step.id}`;
         const attempt = record.attempt ?? 1;
+        await this.assertCapabilityAdmitted(capability, run.objective.tenantId, record.step.capabilityVersion);
         let budgetReservation: Awaited<ReturnType<ResourceBudgetStore["reserveCapability"]>> | undefined;
         if (run.resourceBudget) {
           const maxCost = this.dependencies.capabilityRegistry?.resolve(capability.id, record.step.capabilityVersion).maxCostMicros;
@@ -649,6 +680,7 @@ export class Orchestrator {
         await assertLease();
         const capability = this.resolveCapability(record.step.capability, record.step.capabilityVersion);
         this.validateCapabilityInput(capability, record.step.input, record.step.capabilityVersion);
+        await this.assertCapabilityAdmitted(capability, run.objective.tenantId, record.step.capabilityVersion);
         let budgetReservation: Awaited<ReturnType<ResourceBudgetStore["reserveCapability"]>> | undefined;
         if (run.resourceBudget) {
           const maxCost = this.dependencies.capabilityRegistry?.resolve(capability.id, record.step.capabilityVersion).maxCostMicros;

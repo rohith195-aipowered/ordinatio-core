@@ -1,6 +1,8 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
 import { hashCapabilityPayload } from "./idempotency.js";
-import type { CapabilityRegistry } from "./capability-registry.js";
+import { assertCapabilityInvocationAdmitted, type CapabilityAdmissionStore, type CapabilityAvailability } from "./capability-admission.js";
+import { CapabilityExecutionError } from "./capability-errors.js";
+import type { CapabilityRegistry, CapabilityRegistration } from "./capability-registry.js";
 import { capabilityPolicyRequest } from "./policy.js";
 import type { PolicyEngine } from "./policy.js";
 import type {
@@ -11,6 +13,9 @@ import type {
 export type SagaCompensationStatus = "compensated" | "rejected" | "failed" | "interrupted";
 export interface SagaCompensationResult {
   status: SagaCompensationStatus;
+  /** True only when no compensation receipt/provider invocation was started. */
+  admissionBlocked?: boolean;
+  retryAfterMs?: number;
   compensatedStepIds: string[];
   skippedReadOnlyStepIds: string[];
   failedStepId?: string;
@@ -42,6 +47,8 @@ export async function compensateRun(
     createId?: () => string;
     signal?: AbortSignal;
     lease?: WorkerLease;
+    capabilityAdmissionStore?: CapabilityAdmissionStore;
+    capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
   },
 ): Promise<SagaCompensationResult> {
   if (!run.id || !run.objective?.tenantId) throw new Error("A persisted tenant-scoped run is required for saga compensation.");
@@ -173,9 +180,41 @@ export async function compensateRun(
     }
     const key = `${run.id}:${item.original.step.id}:compensation`;
     const previousReceipt = await dependencies.store.getCapabilityReceipt(key);
+    if (previousReceipt?.status === "completed" && previousReceipt.result) {
+      dependencies.registry.validateResult(item.capability, previousReceipt.result);
+      compensatedStepIds.push(item.original.step.id);
+      continue;
+    }
     const attempt = previousReceipt?.status === "reconciled" ? previousReceipt.attempt + 1 : previousReceipt?.attempt ?? 1;
     const payloadHash = hashCapabilityPayload(item.input);
     await assertLease();
+    try {
+      await assertCapabilityInvocationAdmitted(run.objective.tenantId, item.capability, {
+        ...(dependencies.capabilityAdmissionStore ? { store: dependencies.capabilityAdmissionStore } : {}),
+        ...(dependencies.capabilityAvailability ? { availability: dependencies.capabilityAvailability } : {}),
+        now,
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const retryAfterMs = error instanceof CapabilityExecutionError ? error.retryAfterMs : undefined;
+      await appendEvent({
+        id: createId(), runId: run.id, type: "saga.compensation.interrupted", occurredAt: now().toISOString(),
+        stepId: item.original.step.id,
+        payload: {
+          compensationCapability: item.capability.id,
+          error: reason,
+          admissionBlocked: true,
+          providerInvoked: false,
+          automaticRetry: false,
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        },
+      });
+      return {
+        status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
+        failedStepId: item.original.step.id, reason, admissionBlocked: true,
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+      };
+    }
     const begun = await dependencies.store.beginCapability(
       key, run.id, `${item.original.step.id}::compensation`, payloadHash, attempt,
     );

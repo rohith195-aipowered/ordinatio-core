@@ -450,4 +450,58 @@ describe("Orchestrator", () => {
     expect(result.evaluation).toBeUndefined();
   });
 
+
+  it("fails closed for disabled or unavailable capabilities before provider invocation", async () => {
+    const execute = vi.fn(async () => ({ output: { done: true }, summary: "Done" }));
+    const result = await makeOrchestrator({
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+      capabilityAvailability: async () => "unavailable",
+    }).run(objective);
+    expect(result.status).toBe("failed");
+    expect(result.steps[0]?.status).toBe("failed");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("enforces registered capability rate limits before invoking providers", async () => {
+    const { CapabilityRegistry } = await import("../src/core/capability-registry.js");
+    const { MemoryCapabilityAdmissionStore } = await import("../src/core/capability-admission.js");
+    const calls = vi.fn(async () => ({ output: { done: true }, summary: "Done" }));
+    const registry = new CapabilityRegistry([{
+      id: "task.run", description: "Runs task", version: "1.0.0", risk: "low", execute: calls,
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: { type: "object", properties: { done: { type: "boolean" } }, required: ["done"], additionalProperties: false },
+      sideEffect: "read_only", idempotencySupport: "native", timeoutMs: 5_000,
+      rateLimit: { maxCalls: 1, windowMs: 60_000 },
+    }]);
+    const twoStepPlan: ExecutionPlan = {
+      ...basePlan,
+      steps: [
+        { ...basePlan.steps[0]!, id: "first" },
+        { ...basePlan.steps[0]!, id: "second", dependsOn: ["first"] },
+      ],
+    };
+    const result = await makeOrchestrator({
+      planner: { async createPlan() { return twoStepPlan; } },
+      capabilities: [],
+      capabilityRegistry: registry,
+      policyEngine: new StaticPolicyEngine([{ id: "admission-test", principal: "test", capability: "task.run", permissions: [], maxRisk: "low", allowedSideEffects: ["read_only"] }]),
+      capabilityAdmissionStore: new MemoryCapabilityAdmissionStore(),
+      now: () => new Date("2026-12-12T10:00:00.000Z"),
+    }).run(objective);
+    expect(result.status).toBe("failed");
+    expect(result.steps[0]?.status).toBe("succeeded");
+    expect(result.steps[1]?.status).toBe("failed");
+    expect(calls).toHaveBeenCalledOnce();
+  });
+
+  it("allows degraded capabilities while preserving trusted availability control", async () => {
+    const execute = vi.fn(async () => ({ output: { done: true }, summary: "Done" }));
+    const result = await makeOrchestrator({
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+      capabilityAvailability: async () => "degraded",
+    }).run(objective);
+    expect(result.status).toBe("succeeded");
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
 });

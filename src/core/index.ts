@@ -19,3 +19,5 @@ export * from "./business-context.js";
 export * from "./memory-business-context-store.js";
 export * from "./resource-budget.js";
 export * from "./evidence.js";
+
+export * from "./capability-admission.js";
