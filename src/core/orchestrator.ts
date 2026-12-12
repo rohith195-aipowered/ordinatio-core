@@ -28,8 +28,13 @@ function approvalBinding(
         requiredPermissions: [...decision.requiredPermissions].sort(), policyId: decision.policyId, policyContext: decision.policyContext };
     }).sort((a, b) => a.stepId.localeCompare(b.stepId));
   const planHash = hashCapabilityPayload(run.plan as unknown as Record<string, unknown>);
-  const bindingHash = hashCapabilityPayload({ tenantId: run.objective.tenantId, principal: run.objective.requestedBy,
-    planHash, approvedSteps, resourceBudget: run.resourceBudget ?? null } as unknown as Record<string, unknown>);
+  const bindingHash = hashCapabilityPayload({
+    tenantId: run.objective.tenantId,
+    principal: run.objective.requestedBy,
+    planHash,
+    approvedSteps,
+    ...(run.resourceBudget ? { resourceBudget: run.resourceBudget } : {}),
+  } as unknown as Record<string, unknown>);
   return { planHash, stepIds: approvedSteps.map((step) => step.stepId), bindingHash };
 }
 
