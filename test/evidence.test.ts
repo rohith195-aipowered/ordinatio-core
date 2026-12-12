@@ -56,4 +56,42 @@ describe("Evidence contract", () => {
     expect((await store.listVerifications("run-a", saved.id)).map((item) => item.verdict))
       .toEqual(["verified", "inconclusive"]);
   });
+
+  it("runs trusted verification adapters once and reuses their durable decision on replay", async () => {
+    const store = new MemoryEvidenceStore("tenant-a");
+    const saved = await store.appendArtifact(artifact);
+    const coordinator = new (await import("../src/core/evidence.js")).EvidenceVerificationCoordinator(
+      store, "tenant-a",
+      [{
+        identity: "independent-checker", kind: "independent",
+        async verify() {
+          return { verdict: "verified", method: "source-retrieval", rationale: "Source independently retrieved and matched." };
+        },
+      }],
+      () => new Date("2026-12-12T10:02:00.000Z"),
+      () => "verification-1",
+    );
+    const first = await coordinator.verifyArtifact("run-a", saved.id);
+    const replay = await coordinator.verifyArtifact("run-a", saved.id);
+    expect(first).toHaveLength(1);
+    expect(replay).toEqual(first);
+    expect(await store.listVerifications("run-a", saved.id)).toHaveLength(1);
+  });
+
+  it("rejects provider/runtime/agent classes and source self-verification for verified verdicts", async () => {
+    const store = new MemoryEvidenceStore("tenant-a");
+    const saved = await store.appendArtifact(artifact);
+    const base = {
+      id: "verification-1", tenantId: "tenant-a", runId: "run-a", artifactId: saved.id,
+      artifactHash: saved.contentHash, verdict: "verified" as const,
+      method: "check", rationale: "Checked.", checkedAt: "2026-12-12T10:02:00.000Z",
+    };
+    await expect(store.appendVerification({
+      ...base, verifier: { kind: "provider", identity: "other-provider" },
+    })).rejects.toThrow(/Only independent or human/);
+    await expect(store.appendVerification({
+      ...base, verifier: { kind: "independent", identity: artifact.source.identity },
+    })).rejects.toThrow(/cannot verify its own/);
+  });
+
 });
