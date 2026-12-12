@@ -769,8 +769,19 @@ integration("PostgresExecutionStore integration", () => {
       id: `created-${isolatedRunId}`, runId: isolatedRunId, type: "run.created", occurredAt: sagaRun.createdAt,
     });
     const key = `${isolatedRunId}:create:compensation`;
-    await store.beginCapability(key, isolatedRunId, "create::compensation", "compensation-hash", 1);
-    await store.markCapabilityUncertain(key, 1, "provider timeout");
+    const concurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
+    await concurrency.setPolicy({
+      tenantId: "tenant-a", capabilityId: "provider.cancel", capabilityVersion: "1.0.0",
+      policy: { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 },
+    });
+    const reservation = await concurrency.reserve({
+      tenantId: "tenant-a", capabilityId: "provider.cancel", capabilityVersion: "1.0.0",
+      runId: isolatedRunId, stepId: "create::compensation", attempt: 1, kind: "compensation",
+      receiptKey: key, payloadHash: "compensation-hash",
+    });
+    if (reservation.status !== "reserved") throw new Error("Expected compensation reservation.");
+    const activeSlot = await concurrency.activate(reservation.reservation);
+    await concurrency.quarantine(activeSlot, "provider timeout");
 
     const activeLease = await store.acquireLease(isolatedRunId, "saga-worker", 30_000);
     expect(activeLease).not.toBeNull();
@@ -793,6 +804,11 @@ integration("PostgresExecutionStore integration", () => {
       stepId: "create", payload: { outcome: "completed", operatorId: "operator-1", reason: "Verified" },
     }, update);
     expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
+    const releasedSlot = await pool.query<{state:string;reconciled_by:string}>(
+      "SELECT state,reconciled_by FROM ordinatio_execution_slots WHERE slot_id=$1",
+      [activeSlot.slotId],
+    );
+    expect(releasedSlot.rows[0]).toEqual({ state: "released", reconciled_by: "operator-1" });
     expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({
       type: "saga.compensation.reconciled", stepId: "create",
     });
