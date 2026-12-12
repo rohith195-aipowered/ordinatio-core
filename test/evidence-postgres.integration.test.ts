@@ -56,7 +56,7 @@ integration("PostgresEvidenceStore integration", () => {
       mediaType: "application/json", payload: { receipt: "r-1" }, observedAt: new Date().toISOString(),
     };
     await store.appendArtifact(input);
-    await expect(appPool.query(
+    await expect(adminPool.query(
       "UPDATE ordinatio_evidence_artifacts SET claim = 'rewritten' WHERE tenant_id = $1 AND run_id = $2 AND evidence_id = $3",
       [tenantId, input.runId, input.id],
     )).rejects.toThrow(/immutable/);
