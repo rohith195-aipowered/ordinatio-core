@@ -321,6 +321,7 @@ export class Orchestrator {
         ...(signal ? { signal } : {}),
         ...(lease ? { lease } : {}),
         ...(this.dependencies.capabilityAdmissionStore ? { capabilityAdmissionStore: this.dependencies.capabilityAdmissionStore } : {}),
+        ...(this.dependencies.capabilityConcurrencyStore ? { capabilityConcurrencyStore: this.dependencies.capabilityConcurrencyStore } : {}),
         ...(this.dependencies.capabilityAvailability ? { capabilityAvailability: this.dependencies.capabilityAvailability } : {}),
       });
       const terminalType: ExecutionEventType = result.status === "compensated" ? "saga.completed" : `saga.${result.status}`;
