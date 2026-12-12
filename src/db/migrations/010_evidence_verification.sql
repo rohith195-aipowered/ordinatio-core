@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS ordinatio_evidence_artifacts (
   claim TEXT NOT NULL, media_type TEXT NOT NULL, payload JSONB NOT NULL,
   observed_at TIMESTAMPTZ NOT NULL, recorded_at TIMESTAMPTZ NOT NULL,
   content_hash TEXT NOT NULL CHECK (content_hash ~ '^[a-f0-9]{64}$'),
-  PRIMARY KEY (tenant_id, run_id, evidence_id)
+  PRIMARY KEY (tenant_id, run_id, evidence_id),
+  UNIQUE (tenant_id, run_id, evidence_id, content_hash)
 );
 CREATE TABLE IF NOT EXISTS ordinatio_evidence_verifications (
   tenant_id TEXT NOT NULL, run_id TEXT NOT NULL, verification_id TEXT NOT NULL,
@@ -17,8 +18,8 @@ CREATE TABLE IF NOT EXISTS ordinatio_evidence_verifications (
   verifier_identity TEXT NOT NULL, verifier_version TEXT, method TEXT NOT NULL, rationale TEXT NOT NULL,
   checked_at TIMESTAMPTZ NOT NULL, recorded_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (tenant_id, run_id, verification_id),
-  FOREIGN KEY (tenant_id, run_id, evidence_id)
-    REFERENCES ordinatio_evidence_artifacts(tenant_id, run_id, evidence_id) ON DELETE RESTRICT
+  FOREIGN KEY (tenant_id, run_id, evidence_id, artifact_hash)
+    REFERENCES ordinatio_evidence_artifacts(tenant_id, run_id, evidence_id, content_hash) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS ordinatio_evidence_run_idx
   ON ordinatio_evidence_artifacts (tenant_id, run_id, step_id, recorded_at);
