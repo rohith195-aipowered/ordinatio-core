@@ -10,7 +10,7 @@ Last updated: 2026-12-12
 - GAP-008 PR: https://github.com/rohith195-aipowered/ordinatio-core/pull/14
 - PR #14 is intended to remain open until implementation and CI are complete; do not merge without explicit user approval.
 - Current implementation includes core evidence contracts, PostgreSQL persistence, automatic capability output capture, and evaluation references.
-- CI run #302 passed for the initial evidence-contract foundation (typecheck, unit tests, PostgreSQL integration, production build). CI run #315 failed typecheck on a regression that has since been restored; verify the fresh run on the latest branch head before relying on the runtime integration.
+- CI run #302 passed for the initial evidence-contract foundation (typecheck, unit tests, PostgreSQL integration, production build). CI run #315 failed typecheck because the evidence-aware method replacement accidentally removed budget/timeout methods; restored. CI run #317 passed typecheck but failed one unit test because the validator still only rejected `agent` verifiers; latest branch commit now rejects provider/runtime/agent and source self-verification. A fresh full CI run is required.
 
 ## Product/architecture invariants
 - ExecutionStore remains the sole source of truth for run execution state and capability receipts.
@@ -28,7 +28,7 @@ Last updated: 2026-12-12
 - Evidence-aware evaluators receive all run artifacts and must attach evidence IDs to each satisfied criterion.
 - Added trusted `independent` and `human` verifier adapter coordinator; `agent`, `provider`, and `runtime` classes cannot produce a `verified` verdict.
 - Verification policy can require a minimum number of verified artifacts per satisfied criterion from explicitly allowed trusted verifier kinds.
-- Verifier replay checks existing decisions to avoid duplicate verification writes after recovery.
+- Verifier replay checks existing decisions to avoid duplicate verification writes after recovery. Adapter identity + version distinguish new verification revisions; coordinator asserts it is bound to the exact same tenant and EvidenceStore as the orchestrator.
 - CI run #315 failed at typecheck because an edit removed the existing budget-approval and capability-timeout methods. Those methods have been restored in the current branch commit `fb9c0e8e0fff3043aa663e5568dc2cbcad504c18`; a fresh CI run is still required.
 
 ## Implemented in PR #14
