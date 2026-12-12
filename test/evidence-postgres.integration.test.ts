@@ -42,6 +42,16 @@ integration("PostgresEvidenceStore integration", () => {
     });
     expect((await store.listArtifacts(input.runId))[0]).toEqual(saved);
     expect((await store.listVerifications(input.runId, input.id))[0]).toEqual(checked);
+    const replay = await store.appendArtifact({ ...input, observedAt: new Date(Date.now() + 1000).toISOString() });
+    expect(replay).toEqual(saved);
+    await expect(store.appendArtifact({ ...input, payload: { status: 201 } })).rejects.toThrow(/different content/);
+    await expect(adminPool.query(
+      `INSERT INTO ordinatio_evidence_verifications
+        (tenant_id, run_id, verification_id, evidence_id, artifact_hash, verdict, verifier_kind,
+         verifier_identity, method, rationale, checked_at, recorded_at)
+       VALUES ($1,$2,$3,$4,$5,'verified','independent','direct-sql','manual','bad hash',NOW(),NOW())`,
+      [tenantId, input.runId, crypto.randomUUID(), input.id, "0".repeat(64)],
+    )).rejects.toThrow(/foreign key/);
     const otherTenant = new PostgresEvidenceStore(appPool, "evidence-other-tenant");
     expect(await otherTenant.listArtifacts(input.runId)).toEqual([]);
     await expect(otherTenant.appendVerification({
