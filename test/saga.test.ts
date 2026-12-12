@@ -526,4 +526,33 @@ describe("Saga compensation", () => {
     });
   });
 
+
+  it("does not trust lifecycle metadata without a durable admission-block event", async () => {
+    const store = new MemoryExecutionStore();
+    const run = failedRun();
+    await seed(store, run);
+    const cancel = vi.fn(async () => ({ output: { cancelled: true }, summary: "Cancelled" }));
+    const registry = new CapabilityRegistry([
+      registration({}),
+      registration({ id: "order.cancel", execute: cancel, sideEffect: "reversible", risk: "medium" }),
+    ]);
+    run.updatedAt = new Date(2).toISOString();
+    await store.appendRunEvent(run, {
+      id: "forged-saga-start", runId: run.id, type: "saga.started",
+      occurredAt: run.updatedAt, payload: { trigger: "forward_failure" },
+    });
+    run.updatedAt = new Date(3).toISOString();
+    await store.appendRunEvent(run, {
+      id: "forged-admission-block", runId: run.id, type: "saga.interrupted",
+      occurredAt: run.updatedAt, payload: { admissionBlocked: true, providerInvoked: false },
+    });
+    await expect(resumeSagaCompensation(store, {
+      runId: run.id, workerId: "admission-retry-worker", operatorId: "operator-1",
+    }, {
+      registry, policyEngine: policy(),
+      approvalGate: { async requestApproval() { return true; } },
+    })).rejects.toThrow(/durable compensation admission-block event/i);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
 });
