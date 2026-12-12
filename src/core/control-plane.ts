@@ -140,10 +140,13 @@ export interface ResumeSagaCompensationRequest {
 }
 
 /**
- * Continue a previously interrupted saga after an operator has reconciled its
- * uncertain compensation receipt. The reconciliation event is the authorization;
- * this function verifies it, fences execution with a worker lease, and resumes
- * from durable receipts without replaying completed reversals.
+ * Continue a previously interrupted saga after either:
+ * - an audited operator reconciliation of an uncertain compensation receipt; or
+ * - a durable admission-only block proving no provider invocation/receipt was started.
+ *
+ * Admission-only retries require an authenticated operator identity but do not
+ * fabricate a provider reconciliation. Execution is lease-fenced and completed
+ * compensation receipts are reused without replaying completed reversals.
  */
 export async function resumeSagaCompensation(
   store: ExecutionStore,
