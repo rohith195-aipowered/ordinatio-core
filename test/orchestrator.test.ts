@@ -240,4 +240,77 @@ describe("Orchestrator", () => {
     expect(await store.getRun("run-1")).toBeNull();
   });
 
+
+  it("captures capability output as provenance-bound evidence and requires criterion references", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    let evaluatorEvidence: readonly import("../src/core/evidence.js").EvidenceArtifact[] = [];
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          evaluatorEvidence = evidence ?? [];
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [],
+            explanation: "Capability output supports completion.",
+            evidenceByCriterion: { "Task completed": [evaluatorEvidence[0]!.id] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("succeeded");
+    expect(evaluatorEvidence).toHaveLength(1);
+    expect(evaluatorEvidence[0]?.source.type).toBe("capability_output");
+    expect(evaluatorEvidence[0]?.source.identity).toBe("task.run");
+    expect(result.evaluation?.evidenceByCriterion?.["Task completed"]).toEqual([evaluatorEvidence[0]!.id]);
+  });
+
+  it("does not accept a passed evaluation without evidence for each satisfied criterion", async () => {
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evaluator: {
+        async evaluate() {
+          return { passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Trust me." };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("failed");
+    expect(result.evaluation).toBeUndefined();
+  });
+
+  it("reconstructs missing evidence from a completed receipt during recovery without rerunning the capability", async () => {
+    const executionStore = new MemoryExecutionStore();
+    const evidenceStore = new MemoryEvidenceStore(objective.tenantId);
+    const execute = vi.fn()
+      .mockRejectedValueOnce(new Error("provider response lost"))
+      .mockResolvedValue({ output: { done: true }, summary: "Completed by provider" });
+    const first = await makeOrchestrator({
+      store: executionStore, evidenceStore,
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+    }).run(objective);
+    expect(first.status).toBe("interrupted");
+    const { reconcileInterruptedStep } = await import("../src/core/control-plane.js");
+    await reconcileInterruptedStep(executionStore, {
+      runId: first.id, stepId: "step-1", operatorId: "operator-1", reason: "Provider receipt confirmed completion",
+      resolution: { outcome: "completed", result: { output: { done: true }, summary: "Completed by provider" } },
+    });
+    const resumed = await makeOrchestrator({
+      store: executionStore, evidenceStore,
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence) {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [], explanation: "Recovered result checked.",
+            evidenceByCriterion: { "Task completed": [evidence?.[0]!.id ?? "missing"] },
+          };
+        },
+      },
+    }).resume(first.id);
+    expect(resumed.status).toBe("succeeded");
+    expect(execute).toHaveBeenCalledOnce();
+    const artifacts = await evidenceStore.listArtifacts(first.id, "step-1");
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]?.payload).toMatchObject({ output: { done: true } });
+  });
+
 });
