@@ -704,7 +704,7 @@ integration("PostgresExecutionStore integration", () => {
   it("atomically reconciles the run snapshot, event journal, and capability receipt", async () => {
     const isolatedRunId = "reconcile-" + crypto.randomUUID();
     const step = {
-      id: "send", description: "Send external action", capability: "provider.send",
+      id: "send", description: "Send external action", capability: "provider.send", capabilityVersion: "1.0.0",
       input: { destination: "customer" }, dependsOn: [], risk: "low" as const, requiresApproval: false,
     };
     const interrupted: RunRecord = {
@@ -717,8 +717,19 @@ integration("PostgresExecutionStore integration", () => {
       id: "created-" + isolatedRunId, runId: isolatedRunId, type: "run.created", occurredAt: interrupted.createdAt,
     });
     const key = isolatedRunId + ":send";
-    await store.beginCapability(key, isolatedRunId, "send", "payload-hash", 1);
-    await store.markCapabilityUncertain(key, 1, "provider timeout");
+    const concurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
+    await concurrency.setPolicy({
+      tenantId: "tenant-a", capabilityId: "provider.send", capabilityVersion: "1.0.0",
+      policy: { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 },
+    });
+    const reservation = await concurrency.reserve({
+      tenantId: "tenant-a", capabilityId: "provider.send", capabilityVersion: "1.0.0",
+      runId: isolatedRunId, stepId: "send", attempt: 1, kind: "forward",
+      receiptKey: key, payloadHash: "payload-hash",
+    });
+    if (reservation.status !== "reserved") throw new Error("Expected concurrency reservation.");
+    const activeSlot = await concurrency.activate(reservation.reservation);
+    await concurrency.quarantine(activeSlot, "provider timeout");
     const result = { output: { providerId: "pg-123" }, summary: "Confirmed by operator" };
     const expectedRunUpdatedAt = interrupted.updatedAt;
     interrupted.steps[0] = { step, status: "succeeded", attempt: 1, result };
@@ -732,6 +743,11 @@ integration("PostgresExecutionStore integration", () => {
     });
     expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({ status: "succeeded", result });
     expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
+    const releasedSlot = await pool.query<{state:string;reconciled_by:string}>(
+      "SELECT state,reconciled_by FROM ordinatio_execution_slots WHERE slot_id=$1",
+      [activeSlot.slotId],
+    );
+    expect(releasedSlot.rows[0]).toEqual({ state: "released", reconciled_by: "operator-1" });
     expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({ type: "step.reconciled", sequence: 2 });
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
