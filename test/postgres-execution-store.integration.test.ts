@@ -217,6 +217,7 @@ integration("PostgresExecutionStore integration", () => {
       objectiveId: objective.id, rationale: "Send one notification and verify its receipt.",
       steps: [step],
     };
+    let capabilityExecutions = 0;
     const timestamp = new Date().toISOString();
     const crashedSnapshot: RunRecord = {
       schemaVersion: 1, id: isolatedRunId, objective, plan, status: "running",
@@ -226,6 +227,31 @@ integration("PostgresExecutionStore integration", () => {
     await store.appendRunEvent(crashedSnapshot, {
       id: `created-${isolatedRunId}`, runId: isolatedRunId,
       type: "run.created", occurredAt: timestamp,
+    });
+    const capability = {
+      id: "message.send", description: "Send customer notification", risk: "low" as const,
+      async execute() {
+        capabilityExecutions += 1;
+        return { output: { providerMessageId: "unexpected-replay" }, summary: "Must not execute again." };
+      },
+    };
+    const policyContext = capabilityPolicyRequest(objective.requestedBy, capability);
+    const planHash = hashCapabilityPayload(plan as unknown as Record<string, unknown>);
+    const approvedSteps = [{
+      stepId: step.id, capability: capability.id, effectiveRisk: "low",
+      requiredPermissions: [], policyId: "message-send-grant", policyContext,
+    }];
+    const bindingHash = hashCapabilityPayload({
+      tenantId: objective.tenantId, principal: objective.requestedBy, planHash, approvedSteps,
+    } as unknown as Record<string, unknown>);
+    await store.appendRunEvent(crashedSnapshot, {
+      id: `awaiting-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.awaiting_approval", occurredAt: timestamp, payload: { stepIds: [step.id] },
+    });
+    await store.appendRunEvent(crashedSnapshot, {
+      id: `approved-${isolatedRunId}`, runId: isolatedRunId,
+      type: "run.approved", occurredAt: timestamp,
+      payload: { planHash, stepIds: [step.id], bindingHash, approverId: "integration-operator", policyBound: true },
     });
     await store.appendRunEvent(crashedSnapshot, {
       id: `started-${isolatedRunId}`, runId: isolatedRunId,
@@ -259,7 +285,6 @@ integration("PostgresExecutionStore integration", () => {
       status: "succeeded", attempt: 1, result: capabilityResult,
     });
 
-    let capabilityExecutions = 0;
     const resumed = await new Orchestrator({
       planner: { async createPlan() { return plan; } },
       evaluator: {
@@ -276,13 +301,7 @@ integration("PostgresExecutionStore integration", () => {
           };
         },
       },
-      capabilities: [{
-        id: "message.send", description: "Send customer notification", risk: "low",
-        async execute() {
-          capabilityExecutions += 1;
-          return { output: { providerMessageId: "unexpected-replay" }, summary: "Must not execute again." };
-        },
-      }],
+      capabilities: [capability],
       approvalGate: { async requestApproval() { return true; } },
       policyEngine: new StaticPolicyEngine([{
         id: "message-send-grant", principal: objective.requestedBy, capability: "message.send",
