@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
@@ -69,6 +70,51 @@ integration("PostgresEvidenceStore integration", () => {
     await expect(otherTenant.appendVerification({
       ...checked, id: crypto.randomUUID(), tenantId: "evidence-other-tenant",
     })).rejects.toThrow(/requires an evidence artifact/);
+  });
+
+
+  it("persists verification decisions across a separate Node.js process restart", async () => {
+    const input: EvidenceArtifactInput = {
+      id: crypto.randomUUID(), tenantId, runId: crypto.randomUUID(), stepId: "restart-check", attempt: 1,
+      source: { type: "external_observation", identity: "restart-fixture" },
+      claim: "The external resource returned the expected response.", mediaType: "application/json",
+      payload: { status: 200, body: { ready: true } }, observedAt: new Date().toISOString(),
+    };
+    const saved = await store.appendArtifact(input);
+    const checked = await store.appendVerification({
+      id: crypto.randomUUID(), tenantId, runId: input.runId, artifactId: input.id,
+      artifactHash: saved.contentHash, verdict: "verified",
+      verifier: { kind: "independent", identity: "separate-process-checker", version: "1" },
+      method: "fresh-process-read", rationale: "Persisted decision must be visible after process restart.",
+      checkedAt: new Date().toISOString(),
+    });
+
+    const script = [
+      'import { Pool } from "pg";',
+      'import { PostgresEvidenceStore } from "./src/db/postgres-evidence-store.ts";',
+      'const url = new URL(process.env.TEST_DATABASE_URL); url.username = "ordinatio_app"; url.password = "ordinatio_app";',
+      'const pool = new Pool({ connectionString: url.toString() });',
+      'try {',
+      '  const store = new PostgresEvidenceStore(pool, process.env.EVIDENCE_TENANT);',
+      '  const rows = await store.listVerifications(process.env.EVIDENCE_RUN, process.env.EVIDENCE_ID);',
+      '  if (rows.length !== 1 || rows[0].artifactHash !== process.env.EVIDENCE_HASH || rows[0].verdict !== "verified") throw new Error("Persisted verification decision was not recovered in the new process.");',
+      '  process.stdout.write(JSON.stringify(rows[0]));',
+      '} finally { await pool.end(); }',
+    ].join("\\n");
+    const child = spawnSync(process.execPath, ["--import", "tsx/esm", "--input-type=module", "-e", script], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVIDENCE_TENANT: tenantId,
+        EVIDENCE_RUN: input.runId,
+        EVIDENCE_ID: input.id,
+        EVIDENCE_HASH: saved.contentHash,
+      },
+    });
+    expect(child.error).toBeUndefined();
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual(checked);
   });
 
   it("rejects direct mutation at the database boundary", async () => {
