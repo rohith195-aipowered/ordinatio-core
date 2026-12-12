@@ -255,7 +255,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       const slot = await this.lockSlot(client,reservation);
       const expectedState = reconciled ? "quarantined" : "active";
       if (slot.state !== expectedState) throw new Error(`Cannot finalize capability slot in ${slot.state} state.`);
-      const completed = outcome.status === "completed" || (outcome.status === "reconciled" && outcome.outcome === "completed");
+      const completed = outcome.status === "completed";
       const result = completed ? outcome.result : undefined;
       const error = completed ? null : ("error" in outcome ? outcome.error : "Operator authorized retry after confirming no external effect.");
       const receiptStatus = outcome.status === "reconciled" ? "reconciled" : completed ? "completed" : "failed";
