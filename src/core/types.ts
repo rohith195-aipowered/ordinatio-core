@@ -1,4 +1,5 @@
 import type { ContextSnapshot } from "./business-context.js";
+import type { EvidenceArtifact } from "./evidence.js";
 
 export type RiskLevel = "low" | "medium" | "high";
 export type RunStatus = "planned" | "awaiting_approval" | "running" | "succeeded" | "failed" | "rejected" | "interrupted";
@@ -81,13 +82,15 @@ export interface Evaluation {
   satisfiedCriteria: string[];
   unmetCriteria: string[];
   explanation: string;
+  /** Evidence artifacts the evaluator used to support each satisfied criterion. These are references, not proof of independent verification. */
+  evidenceByCriterion?: Record<string, string[]>;
 }
 export type ExecutionEventType =
   | "run.created" | "run.awaiting_approval" | "run.approved" | "run.rejected"
   | "run.started" | "run.succeeded" | "run.failed" | "run.interrupted"
   | "step.started" | "step.succeeded" | "step.failed" | "step.skipped"
   | "step.interrupted" | "run.recovered" | "step.reconciled" | "step.retry_authorized"
-  | "policy.allowed" | "policy.denied"
+  | "policy.allowed" | "policy.denied" | "evidence.recorded"
   | "budget.reserved" | "budget.settled" | "budget.exceeded"
   | "saga.compensation.started" | "saga.compensation.succeeded"
   | "saga.compensation.failed" | "saga.compensation.interrupted"
@@ -105,7 +108,7 @@ export interface ExecutionEvent {
 }
 export interface Planner { createPlan(objective: Objective): Promise<ExecutionPlan>; }
 export interface Evaluator {
-  evaluate(objective: Objective, plan: ExecutionPlan, results: ReadonlyMap<string, CapabilityResult>): Promise<Evaluation>;
+  evaluate(objective: Objective, plan: ExecutionPlan, results: ReadonlyMap<string, CapabilityResult>, evidence?: readonly EvidenceArtifact[]): Promise<Evaluation>;
 }
 export type ApprovalGateResult = boolean | { approved: boolean; approverId: string };
 export interface ApprovalGate { requestApproval(run: RunRecord, steps: PlannedStep[]): Promise<ApprovalGateResult>; }
