@@ -182,7 +182,7 @@ export async function compensateRun(
     }
     const key = `${run.id}:${item.original.step.id}:compensation`;
     const previousReceipt = item.capability.concurrencyLimit && dependencies.capabilityConcurrencyStore
-      ? await dependencies.capabilityConcurrencyStore.getReceipt({ tenantId: run.objective.tenantId, receiptKey: key, attempt: 1 })
+      ? await dependencies.capabilityConcurrencyStore.getReceipt({ tenantId: run.objective.tenantId, receiptKey: key })
       : await dependencies.store.getCapabilityReceipt(key);
     if (previousReceipt?.status === "completed" && previousReceipt.result) {
       dependencies.registry.validateResult(item.capability, previousReceipt.result);
