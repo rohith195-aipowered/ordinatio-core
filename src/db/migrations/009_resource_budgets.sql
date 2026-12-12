@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_resource_budgets (
   scope_type TEXT NOT NULL CHECK (scope_type IN ('tenant', 'run')),
   scope_id TEXT NOT NULL,
   run_id TEXT,
+  tenant_budget_id TEXT,
   cost_limit_micros BIGINT NOT NULL CHECK (cost_limit_micros >= 0),
   reserved_cost_micros BIGINT NOT NULL DEFAULT 0 CHECK (reserved_cost_micros >= 0),
   spent_cost_micros BIGINT NOT NULL DEFAULT 0 CHECK (spent_cost_micros >= 0),
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_resource_budgets (
 CREATE TABLE IF NOT EXISTS ordinatio_resource_budget_reservations (
   tenant_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
+  scope_type TEXT NOT NULL DEFAULT 'run' CHECK (scope_type = 'run'),
   step_id TEXT NOT NULL,
   attempt INTEGER NOT NULL CHECK (attempt > 0),
   reserved_cost_micros BIGINT NOT NULL CHECK (reserved_cost_micros >= 0),
@@ -29,7 +31,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_resource_budget_reservations (
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (tenant_id, run_id, step_id, attempt),
-  FOREIGN KEY (tenant_id, 'run', run_id)
+  FOREIGN KEY (tenant_id, scope_type, run_id)
     REFERENCES ordinatio_resource_budgets(tenant_id, scope_type, scope_id)
 );
 
