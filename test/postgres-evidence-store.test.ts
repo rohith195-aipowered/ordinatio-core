@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
 
 function fakePool(options: { failTenantReset?: boolean; failTenantSetup?: boolean } = {}) {
@@ -15,7 +15,7 @@ function fakePool(options: { failTenantReset?: boolean; failTenantSetup?: boolea
       }
       return { rows: [] as Row[] };
     },
-    release(error?: Error) { released.push(error); },
+    async release(error?: Error) { released.push(error); },
   };
   return { pool: { async connect() { return client; } }, statements, released };
 }
