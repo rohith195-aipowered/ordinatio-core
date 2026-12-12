@@ -33,7 +33,7 @@ export type CapabilityReservationResult =
   | { status: "limited"; active: number; maxConcurrent: number }
   | { status: "unconfigured" };
 
-export type CapabilityTerminalOutcome =
+export type CapabilityRecoveryResult =\n  | { status: "terminal"; outcome: "completed"; result: CapabilityResult }\n  | { status: "terminal"; outcome: "failed"; error: string }\n  | { status: "running" | "unknown"; detail?: string };\n\n/** Optional provider-specific proof interface. A cancel request alone is not proof of termination. */\nexport interface CapabilityRecoveryAdapter {\n  getInvocationStatus?(input: CapabilityInvocationIdentity): Promise<CapabilityRecoveryResult>;\n  cancelInvocation?(input: CapabilityInvocationIdentity): Promise<{ acknowledged: boolean; executionStopped: boolean; detail?: string }>;\n}\n\nexport type CapabilityTerminalOutcome =
   | { status: "completed"; result: CapabilityResult }
   | { status: "failed"; error: string }
   | { status: "reconciled"; outcome: "completed"; result: CapabilityResult }
@@ -135,7 +135,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
 
   async activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation> {
     const current = this.assertReservation(reservation, ["reserved"]);
-    if (this.receipts.has(current.receiptKey)) throw new Error("A capability receipt already exists for this reservation.");
+    if (Date.parse(current.leaseExpiresAt) <= this.now().getTime()) throw new Error("Capability reservation lease expired before activation.");\n    if (this.receipts.has(current.receiptKey)) throw new Error("A capability receipt already exists for this reservation.");
     this.receipts.set(current.receiptKey, { status: "started" });
     current.state = "active";
     this.slots.set(current.slotId, current);
