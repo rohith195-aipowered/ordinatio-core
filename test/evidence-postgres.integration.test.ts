@@ -77,7 +77,13 @@ integration("PostgresEvidenceStore integration", () => {
       source: { type: "provider_receipt", identity: "provider" }, claim: "Provider accepted request.",
       mediaType: "application/json", payload: { receipt: "r-1" }, observedAt: new Date().toISOString(),
     };
-    await store.appendArtifact(input);
+    const saved = await store.appendArtifact(input);
+    await store.appendVerification({
+      id: crypto.randomUUID(), tenantId, runId: input.runId, artifactId: input.id,
+      artifactHash: saved.contentHash, verdict: "verified",
+      verifier: { kind: "independent", identity: "independent-reviewer" },
+      method: "fixture-check", rationale: "Persisted row for immutability test.", checkedAt: new Date().toISOString(),
+    });
     await expect(adminPool.query(
       "UPDATE ordinatio_evidence_artifacts SET claim = 'rewritten' WHERE tenant_id = $1 AND run_id = $2 AND evidence_id = $3",
       [tenantId, input.runId, input.id],
