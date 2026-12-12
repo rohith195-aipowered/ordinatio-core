@@ -164,7 +164,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       if (receipt.rows.length !== 1) throw new Error("A capability receipt already exists for this invocation; refusing provider execution.");
       const updated = await client.query<SlotRow>(
         `UPDATE ordinatio_execution_slots SET state='active',activated_at=NOW()
-         WHERE slot_id=$1 AND tenant_id=$2 AND fencing_token=$3::bigint AND state='reserved' RETURNING *`,
+         WHERE slot_id=$1 AND tenant_id=$2 AND fencing_token=$3::bigint AND state='reserved' AND lease_expires_at>NOW() RETURNING *`,
         [slot.slot_id,this.tenantId,slot.fencing_token],
       );
       if (!updated.rows[0]) throw new Error("Capability slot activation lost its reservation.");
@@ -246,18 +246,26 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       const result = completed ? outcome.result : undefined;
       const error = completed ? null : outcome.error;
       const receiptStatus = reconciled ? "reconciled" : completed ? "completed" : "failed";
+      if (!reconciled && slot.lease_expires_at.getTime() <= Date.now()) {
+        throw new Error("Capability slot lease expired; completion is fenced off and the invocation must be quarantined.");
+      }
       const update = await client.query(
         `UPDATE ordinatio_capability_receipts SET status=$4,result=$5::jsonb,error=$6,updated_at=NOW()
-         WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3 AND status IN ('started','uncertain') RETURNING logical_key`,
-        [this.tenantId,slot.receipt_key,slot.attempt,receiptStatus,result ? JSON.stringify(result) : null,error],
+         WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3 AND status IN ('started','uncertain')
+         AND ($7::boolean OR EXISTS (
+           SELECT 1 FROM ordinatio_execution_slots s WHERE s.slot_id=$8 AND s.state='active' AND s.lease_expires_at>NOW()
+         )) RETURNING logical_key`,
+        [this.tenantId,slot.receipt_key,slot.attempt,receiptStatus,result ? JSON.stringify(result) : null,error,reconciled,slot.slot_id],
       );
-      if (!update.rows.length) throw new Error("Capability receipt is not in a finalizable state.");
-      await client.query(
+      if (!update.rows.length) throw new Error("Capability receipt is not in a finalizable state or its active slot lease expired.");
+      const released = await client.query(
         `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$4,
            reconciled_by=$5,reconciled_at=CASE WHEN $5::text IS NULL THEN NULL ELSE NOW() END
-         WHERE slot_id=$1 AND tenant_id=$2 AND fencing_token=$3::bigint AND state=$6`,
-        [slot.slot_id,this.tenantId,slot.fencing_token,reason ?? (error ?? "terminal outcome confirmed"),operatorId ?? null,expectedState],
+         WHERE slot_id=$1 AND tenant_id=$2 AND fencing_token=$3::bigint AND state=$6
+           AND ($7::boolean OR lease_expires_at>NOW()) RETURNING slot_id`,
+        [slot.slot_id,this.tenantId,slot.fencing_token,reason ?? (error ?? "terminal outcome confirmed"),operatorId ?? null,expectedState,reconciled],
       );
+      if (!released.rows.length) throw new Error("Capability slot release was fenced off.");
     });
   }
 
