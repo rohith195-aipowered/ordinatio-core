@@ -1139,8 +1139,11 @@ integration("PostgresExecutionStore integration", () => {
   it("serializes completion against the expiry reaper without producing a released uncertain receipt", async () => {
     const concurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
     const isolatedRunId = `completion-reaper-${crypto.randomUUID()}`;
+    const nextRunId = `${isolatedRunId}-next`;
     const isolatedRun = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    const nextRun = { ...run, id: nextRunId, objective: { ...run.objective, id: `obj-${nextRunId}` } };
     await store.appendRunEvent(isolatedRun, { id: `created-${isolatedRunId}`, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    await store.appendRunEvent(nextRun, { id: `created-${nextRunId}`, runId: nextRunId, type: "run.created", occurredAt: new Date().toISOString() });
     await concurrency.setPolicy({
       tenantId: "tenant-a", capabilityId: "provider.reaper-race", capabilityVersion: "1.0.0",
       policy: { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 },
@@ -1164,10 +1167,10 @@ integration("PostgresExecutionStore integration", () => {
     expect(receipt).toMatchObject({ status: "uncertain" });
     expect((await concurrency.reserve({
       tenantId: "tenant-a", capabilityId: "provider.reaper-race", capabilityVersion: "1.0.0",
-      runId: `${isolatedRunId}-next`, stepId: "invoke", attempt: 1, kind: "forward",
-      receiptKey: `${isolatedRunId}-next:invoke`, payloadHash: "next-payload",
+      runId: nextRunId, stepId: "invoke", attempt: 1, kind: "forward",
+      receiptKey: `${nextRunId}:invoke`, payloadHash: "next-payload",
     })).status).toBe("limited");
-    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [[isolatedRunId, nextRunId]]);
   });
 
 });
