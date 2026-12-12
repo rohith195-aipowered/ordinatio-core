@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { validatePlan } from "../src/core/plan-validator.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { MemoryEvidenceStore } from "../src/core/evidence.js";
 import { DenyByDefaultPolicyEngine, StaticPolicyEngine } from "../src/core/policy.js";
 import type { ExecutionPlan, Objective, Planner } from "../src/core/types.js";
 
