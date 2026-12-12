@@ -49,8 +49,6 @@ export interface CapabilityRecoveryAdapter {
 export type CapabilityTerminalOutcome =
   | { status: "completed"; result: CapabilityResult }
   | { status: "failed"; error: string }
-  | { status: "reconciled"; outcome: "completed"; result: CapabilityResult }
-  | { status: "reconciled"; outcome: "failed"; error: string }
   | { status: "reconciled"; outcome: "retry"; error: string };
 
 export interface CapabilityConcurrencyStore {
@@ -216,7 +214,7 @@ export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencySt
     const current = this.assertReservation(reservation, ["quarantined"]);
     const receipt = this.receipts.get(this.receiptIdentity(current));
     if (!receipt || receipt.status !== "uncertain") throw new Error("Only an uncertain receipt can be authoritatively reconciled.");
-    this.receipts.set(this.receiptIdentity(current), outcome.status === "completed" || (outcome.status === "reconciled" && outcome.outcome === "completed")
+    this.receipts.set(this.receiptIdentity(current), outcome.status === "completed"
       ? { status: "completed", result: structuredClone(outcome.result) }
       : outcome.status === "reconciled" && outcome.outcome === "retry"
         ? { status: "reconciled", error: outcome.error }
