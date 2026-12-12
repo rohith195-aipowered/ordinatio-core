@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
-import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
+import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";\nimport { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capability-concurrency-store.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -39,7 +39,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration5 = await readFile("src/db/migrations/005_tenant_row_level_security.sql", "utf8");
     const migration6 = await readFile("src/db/migrations/006_run_snapshot_versioning.sql", "utf8");
     const migration7 = await readFile("src/db/migrations/007_reconciliation_receipts.sql", "utf8");
-    const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");
+    const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");\n    const migration12 = await readFile("src/db/migrations/012_capability_concurrency.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -47,7 +47,7 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration5);
     await pool.query(migration6);
     await pool.query(migration7);
-    await pool.query(migration10);
+    await pool.query(migration10);\n    await pool.query(migration12);
     const role = await pool.query("SELECT 1 FROM pg_roles WHERE rolname = 'ordinatio_app'");
     if (role.rows.length === 0) await pool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
@@ -871,3 +871,61 @@ integration("PostgresExecutionStore integration", () => {
     expect(result.rows[0]?.decision).toBe("approved");
   });
 });
+
+  it("atomically reserves one capability slot across concurrent PostgreSQL workers", async () => {
+    const concurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
+    const isolatedRunId = `concurrency-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    await store.appendRunEvent(isolatedRun, { id: `created-${isolatedRunId}`, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    const policy = { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 };
+    await concurrency.setPolicy({ tenantId: "tenant-a", capabilityId: "payments.charge", capabilityVersion: "1.0.0", policy });
+    const base = {
+      tenantId: "tenant-a", capabilityId: "payments.charge", capabilityVersion: "1.0.0",
+      runId: isolatedRunId, stepId: "charge", attempt: 1, kind: "forward" as const,
+      receiptKey: `${isolatedRunId}:charge`, payloadHash: "hash",
+    };
+    const attempts = await Promise.all([
+      concurrency.reserve(base),
+      concurrency.reserve({ ...base, runId: `${isolatedRunId}-other`, receiptKey: `${isolatedRunId}-other:charge` }),
+    ]);
+    expect(attempts.filter(item => item.status === "reserved")).toHaveLength(1);
+    expect(attempts.filter(item => item.status === "limited")).toHaveLength(1);
+    const winner = attempts.find(item => item.status === "reserved");
+    if (winner?.status !== "reserved") throw new Error("Expected one reservation.");
+    const active = await concurrency.activate(winner.reservation);
+    expect(active.state).toBe("active");
+    await concurrency.complete(active, { output: { id: "external" }, summary: "complete" });
+    const released = await pool.query(
+      "SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1",
+      [active.slotId],
+    );
+    expect(released.rows[0]?.state).toBe("released");
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
+  });
+
+  it("keeps quarantined PostgreSQL slots capacity-consuming until explicit reconciliation", async () => {
+    const concurrency = new PostgresCapabilityConcurrencyStore(appPool, "tenant-a");
+    const isolatedRunId = `quarantine-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    await store.appendRunEvent(isolatedRun, { id: `created-${isolatedRunId}`, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    await concurrency.setPolicy({ tenantId: "tenant-a", capabilityId: "payments.refund", capabilityVersion: "1.0.0", policy: { maxConcurrent: 1, leaseDurationMs: 30_000, recoveryGracePeriodMs: 60_000 } });
+    const base = {
+      tenantId: "tenant-a", capabilityId: "payments.refund", capabilityVersion: "1.0.0",
+      runId: isolatedRunId, stepId: "refund", attempt: 1, kind: "compensation" as const,
+      receiptKey: `${isolatedRunId}:refund:compensation`, payloadHash: "refund-hash",
+    };
+    const reserved = await concurrency.reserve(base);
+    if (reserved.status !== "reserved") throw new Error("Expected reservation.");
+    const active = await concurrency.activate(reserved.reservation);
+    await concurrency.quarantine(active, "provider response lost");
+    expect((await concurrency.reserve({ ...base, runId: `${isolatedRunId}-next`, receiptKey: `${isolatedRunId}-next:refund:compensation` })).status).toBe("limited");
+    await concurrency.reconcile({
+      reservation: { ...active, state: "quarantined" },
+      operatorId: "integration-operator",
+      reason: "Provider status confirms operation did not take effect",
+      outcome: { status: "failed", error: "provider confirms no effect" },
+    });
+    expect((await concurrency.reserve({ ...base, runId: `${isolatedRunId}-next`, receiptKey: `${isolatedRunId}-next:refund:compensation` })).status).toBe("reserved");
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
+  });
+\n
