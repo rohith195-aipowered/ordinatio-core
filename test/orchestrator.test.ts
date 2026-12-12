@@ -419,4 +419,35 @@ describe("Orchestrator", () => {
     expect(result.status).toBe("failed");
   });
 
+
+  it("rejects evaluator references to evidence from another run", async () => {
+    const evidenceStore = new class extends MemoryEvidenceStore {
+      override async listArtifacts(runId: string, stepId?: string) {
+        const foreign = await super.listArtifacts("foreign-run");
+        const current = await super.listArtifacts(runId, stepId);
+        return [...foreign, ...current];
+      }
+    }(objective.tenantId);
+    const foreign = await evidenceStore.appendArtifact({
+      id: "foreign-evidence", tenantId: objective.tenantId, runId: "foreign-run",
+      source: { type: "external_observation", identity: "external-check" },
+      claim: "Evidence belongs to another run.", mediaType: "application/json",
+      payload: { verified: true }, observedAt: new Date().toISOString(),
+    });
+    const result = await makeOrchestrator({
+      evidenceStore,
+      evaluator: {
+        async evaluate() {
+          return {
+            passed: true, satisfiedCriteria: ["Task completed"], unmetCriteria: [],
+            explanation: "Attempt to reuse another run's evidence.",
+            evidenceByCriterion: { "Task completed": [foreign.id] },
+          };
+        },
+      },
+    }).run(objective);
+    expect(result.status).toBe("failed");
+    expect(result.evaluation).toBeUndefined();
+  });
+
 });
