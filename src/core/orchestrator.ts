@@ -510,7 +510,7 @@ export class Orchestrator {
           if (!concurrencyStore || !this.dependencies.store) {
             throw new CapabilityExecutionError(`Capability ${capability.id} declares concurrency governance but its durable slot/receipt store is not configured.`, { category: "configuration" });
           }
-          const priorReceipt = await this.dependencies.store.getCapabilityReceipt(key, attempt);
+          const priorReceipt = await concurrencyStore.getReceipt({ tenantId: run.objective.tenantId, receiptKey: key, attempt });
           if (priorReceipt?.status === "completed" && priorReceipt.result) {
             if (run.resourceBudget) {
               const maxCost = registration?.maxCostMicros;
@@ -809,7 +809,7 @@ export class Orchestrator {
         const registration = this.dependencies.capabilityRegistry?.resolve(capability.id, record.step.capabilityVersion);
         const concurrencyPolicy = registration?.concurrencyLimit;
         if (concurrencyPolicy) {
-          const priorReceipt = await store.getCapabilityReceipt(key, attempt);
+          const priorReceipt = await this.dependencies.capabilityConcurrencyStore?.getReceipt({ tenantId: run.objective.tenantId, receiptKey: key, attempt });
           if (priorReceipt?.status === "completed" && priorReceipt.result) {
             record.result = priorReceipt.result;
             record.status = "succeeded";
