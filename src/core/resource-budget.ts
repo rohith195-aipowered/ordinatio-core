@@ -85,7 +85,9 @@ interface BudgetScope {
 }
 
 function samePolicy(a: ResourceBudgetPolicy, b: ResourceBudgetPolicy): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  const left = Object.keys(a).sort() as Array<keyof ResourceBudgetPolicy>;
+  const right = Object.keys(b).sort();
+  return left.length === right.length && left.every((key, index) => key === right[index] && a[key] === b[key]);
 }
 
 /** Deterministic development/test adapter. Production workloads must use PostgreSQL. */
