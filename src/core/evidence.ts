@@ -286,3 +286,97 @@ export class EvidenceVerificationCoordinator {
     return decisions;
   }
 }
+
+export type EvidenceVerificationSummaryStatus =
+  | "not_applicable" | "untraceable" | "traceable" | "attested"
+  | "partially_verified" | "independently_verified";
+
+/**
+ * A descriptive run-level view. "Attested" means each criterion has at least one
+ * provenance-bearing artifact not originating solely as an agent assertion.
+ * "Independently verified" means each criterion has a current, hash-matched
+ * verified decision from a trusted independent or human verifier. These labels
+ * do not change execution state or substitute for the configured policy gate.
+ */
+export interface EvidenceVerificationSummary {
+  status: EvidenceVerificationSummaryStatus;
+  criterionCount: number;
+  traceableCriteria: string[];
+  attestedCriteria: string[];
+  independentlyVerifiedCriteria: string[];
+  untraceableCriteria: string[];
+  evidenceArtifactCount: number;
+  verifiedArtifactCount: number;
+}
+
+export function summarizeEvidenceVerification(input: {
+  runId: string;
+  satisfiedCriteria: readonly string[];
+  evidenceByCriterion?: Record<string, readonly string[]>;
+  artifacts: readonly EvidenceArtifact[];
+  verifications: readonly EvidenceVerification[];
+}): EvidenceVerificationSummary {
+  const criteria = [...new Set(input.satisfiedCriteria)];
+  if (criteria.length === 0) {
+    return {
+      status: "not_applicable", criterionCount: 0, traceableCriteria: [],
+      attestedCriteria: [], independentlyVerifiedCriteria: [], untraceableCriteria: [],
+      evidenceArtifactCount: 0, verifiedArtifactCount: 0,
+    };
+  }
+
+  const artifactsById = new Map(input.artifacts
+    .filter((artifact) => artifact.runId === input.runId)
+    .map((artifact) => [artifact.id, artifact]));
+  const traceableCriteria: string[] = [];
+  const attestedCriteria: string[] = [];
+  const independentlyVerifiedCriteria: string[] = [];
+  const untraceableCriteria: string[] = [];
+  const referencedArtifactIds = new Set<string>();
+  const verifiedArtifactIds = new Set<string>();
+
+  for (const criterion of criteria) {
+    const ids = input.evidenceByCriterion?.[criterion] ?? [];
+    const criterionArtifacts = [...new Set(ids)]
+      .map((id) => artifactsById.get(id))
+      .filter((artifact): artifact is EvidenceArtifact => artifact !== undefined);
+    for (const artifact of criterionArtifacts) referencedArtifactIds.add(artifact.id);
+
+    if (ids.length === 0 || criterionArtifacts.length !== new Set(ids).size) {
+      untraceableCriteria.push(criterion);
+      continue;
+    }
+    traceableCriteria.push(criterion);
+
+    const hasAttestation = criterionArtifacts.some((artifact) => artifact.source.type !== "agent_assertion");
+    if (hasAttestation) attestedCriteria.push(criterion);
+
+    const verified = criterionArtifacts.filter((artifact) => input.verifications.some((decision) =>
+      decision.tenantId === artifact.tenantId &&
+      decision.runId === input.runId &&
+      decision.artifactId === artifact.id &&
+      decision.artifactHash === artifact.contentHash &&
+      decision.verdict === "verified" &&
+      (decision.verifier.kind === "independent" || decision.verifier.kind === "human") &&
+      decision.verifier.identity !== artifact.source.identity,
+    ));
+    if (verified.length > 0) {
+      independentlyVerifiedCriteria.push(criterion);
+      for (const artifact of verified) verifiedArtifactIds.add(artifact.id);
+    }
+  }
+
+  let status: EvidenceVerificationSummaryStatus;
+  if (untraceableCriteria.length > 0) status = "untraceable";
+  else if (independentlyVerifiedCriteria.length === criteria.length) status = "independently_verified";
+  else if (independentlyVerifiedCriteria.length > 0) status = "partially_verified";
+  else if (attestedCriteria.length === criteria.length) status = "attested";
+  else status = "traceable";
+
+  return {
+    status, criterionCount: criteria.length, traceableCriteria, attestedCriteria,
+    independentlyVerifiedCriteria, untraceableCriteria,
+    evidenceArtifactCount: referencedArtifactIds.size, verifiedArtifactCount: verifiedArtifactIds.size,
+  };
+}
+
