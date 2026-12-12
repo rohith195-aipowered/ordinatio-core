@@ -160,6 +160,8 @@ export class Orchestrator {
     const verificationPolicy = await this.dependencies.evidenceVerificationPolicy?.(run.objective);
     if (verificationPolicy) {
       validateEvidenceVerificationPolicy(verificationPolicy);
+      const unknownCriteria = (verificationPolicy.requiredCriteria ?? []).filter((criterion) => !run.objective.successCriteria.includes(criterion));
+      if (unknownCriteria.length) throw new Error(`Evidence verification policy references unknown objective criteria: ${unknownCriteria.join(", ")}`);
       if (!coordinator) throw new Error("An EvidenceVerificationCoordinator is required by the configured verification policy.");
     }
     if (coordinator) {
@@ -177,7 +179,9 @@ export class Orchestrator {
           throw new Error(`Evaluation references evidence outside this run: ${evidenceId}`);
         }
       }
-      if (verificationPolicy) {
+      const criterionRequiresVerification = verificationPolicy !== undefined &&
+        (verificationPolicy.requiredCriteria === undefined || verificationPolicy.requiredCriteria.includes(criterion));
+      if (criterionRequiresVerification && verificationPolicy) {
         const qualifying = new Set<string>();
         for (const evidenceId of references) {
           const decisions = await evidenceStore.listVerifications(run.id, evidenceId);
