@@ -816,7 +816,7 @@ integration("PostgresExecutionStore integration", () => {
       id: `duplicate-${isolatedRunId}`, runId: isolatedRunId,
       type: "saga.compensation.reconciled", occurredAt: new Date().toISOString(),
       stepId: "create", payload: { outcome: "completed", operatorId: "operator-1", reason: "Duplicate" },
-    }, update)).rejects.toThrow(/reconcilable compensation receipt/i);
+    }, update)).rejects.toThrow(/quarantined before operator reconciliation/i);
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
