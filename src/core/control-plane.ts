@@ -135,6 +135,8 @@ export async function reconcileInterruptedCompensation(
 export interface ResumeSagaCompensationRequest {
   runId: string;
   workerId: string;
+  /** Authenticated operator identity for audited admission-only retries. */
+  operatorId?: string;
 }
 
 /**
@@ -189,6 +191,9 @@ export async function resumeSagaCompensation(
   let resumeFromStepId: string | undefined;
   let operatorId: string | undefined;
   let reason: string | undefined;
+  if (admissionBlockedResume && !request.operatorId?.trim()) {
+    throw new Error("An authenticated operator identity is required to resume an admission-blocked saga.");
+  }
   if (!admissionBlockedResume) {
     const reconciliationBoundary = recoveringInitialSaga || recoveringSagaFailure
       ? (lastLifecycle?.sequence ?? 0)
@@ -260,7 +265,7 @@ export async function resumeSagaCompensation(
       sagaAttempt: previousStarts + 1,
       trigger: admissionBlockedResume ? "admission_retry" : "operator_reconciliation",
       ...(resumeFromStepId ? { resumedFromStepId: resumeFromStepId } : {}),
-      ...(admissionBlockedResume ? { retryAfterMs: lastLifecycle?.payload?.retryAfterMs } : { operatorId, reason }),
+      ...(admissionBlockedResume ? { operatorId: request.operatorId, reason: "Operator resumed after an admission-only block.", retryAfterMs: lastLifecycle?.payload?.retryAfterMs } : { operatorId, reason }),
     });
     const result = await compensateRun(run, {
       registry: dependencies.registry,
