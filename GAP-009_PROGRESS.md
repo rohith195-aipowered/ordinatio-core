@@ -49,11 +49,11 @@ Last updated: 2026-12-12
 - Do not automatically replay uncertain receipts because a rate-limit window has reset.
 
 ## Validation
-- CI #390 passed on code/test head `2b35823e1d7ae20a454dcbc4a078e882e1edc50e`: typecheck, full unit/integration suite including PostgreSQL 16 integration, and production build.
-- New tests cover disabled/unavailable compensation, quota exhaustion before receipt creation, safe operator resumption after a fixed-window reset, completed-receipt reuse without a second quota consume, automatic orchestrator compensation wiring, startup saga recovery, and rejection of admission retries without an authenticated operator identity.
+- CI #396 passed on code/test head `c23404993aed28bd3210d7f6620bc3e1ef30ef1f`: typecheck, full unit/integration suite including PostgreSQL 16 integration, and production build.
+- Tests cover disabled/unavailable compensation, quota exhaustion before receipt creation, safe operator resumption after a fixed-window reset, completed-receipt reuse without a second quota consume, automatic orchestrator compensation wiring, startup saga recovery, rejection without an authenticated operator identity, and rejection of lifecycle-only admission-block claims without the matching durable compensation event.
+- Admission-only retries require the latest matching `saga.compensation.interrupted` event, `providerInvoked: false`, matching failed step, and a receipt that is absent or safely reconciled/completed with matching payload hash. Uncertain or mismatched receipts still require operator reconciliation.
 - Admission-only retries record the authenticated operator identity in the control-plane event journal.
-- Earlier CI attempts caught exact-optional-property and callback-variance type errors; these were corrected before CI #390 passed.
-- A subsequent JSDoc-only update clarifies the safe-resumption contract.
+- Earlier CI attempts caught exact-optional-property/callback-variance type errors and an incomplete admission-block test fixture; these were corrected before CI #396 passed.
 - No local test execution is claimed.
 
 ## Working protocol
