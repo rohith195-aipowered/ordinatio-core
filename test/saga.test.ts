@@ -475,7 +475,7 @@ describe("Saga compensation", () => {
     await store.appendRunEvent(run, {
       id: "rate-limited-saga-interrupted", runId: run.id, type: "saga.interrupted",
       occurredAt: run.updatedAt,
-      payload: { admissionBlocked: true, providerInvoked: false, retryAfterMs: first.retryAfterMs },
+      payload: { admissionBlocked: true, providerInvoked: false, failedStepId: "create-a", retryAfterMs: first.retryAfterMs },
     });
     await expect(resumeSagaCompensation(store, { runId: run.id, workerId: "admission-retry-worker" }, {
       registry, policyEngine: policy(),
