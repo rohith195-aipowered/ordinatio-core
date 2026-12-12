@@ -39,7 +39,9 @@ export interface CapabilityRegistration extends Capability {
   /** A separately registered capability that compensates this operation, when available. */
   compensationCapability?: string;
   /** Optional trusted per-tenant fixed-window admission limit. */
-  rateLimit?: CapabilityRateLimit;\n  /** Optional trusted per-tenant concurrency ceiling for this exact version. */\n  concurrencyLimit?: CapabilityConcurrencyLimit;
+  rateLimit?: CapabilityRateLimit;
+  /** Optional trusted per-tenant concurrency ceiling for this exact version. */
+  concurrencyLimit?: CapabilityConcurrencyLimit;
 }
 
 function fail(path: string, message: string): never {
@@ -177,7 +179,8 @@ export class CapabilityRegistry {
     if (registration.sideEffect === "irreversible" && registration.idempotencySupport === "unsupported") {
       // Allowed, but explicitly visible in metadata; the policy engine must account for the risk.
     }
-    if (registration.rateLimit) validateCapabilityRateLimit(registration.rateLimit);\n    if (registration.concurrencyLimit) validateCapabilityConcurrencyLimit(registration.concurrencyLimit);
+    if (registration.rateLimit) validateCapabilityRateLimit(registration.rateLimit);
+    if (registration.concurrencyLimit) validateCapabilityConcurrencyLimit(registration.concurrencyLimit);
     validateSchemaDefinition(registration.inputSchema, `${registration.id}.inputSchema`);
     validateSchemaDefinition(registration.outputSchema, `${registration.id}.outputSchema`);
     const existing = this.registrations.get(registration.id) ?? [];
@@ -187,7 +190,8 @@ export class CapabilityRegistry {
       inputSchema: cloneAndFreezeJson(registration.inputSchema),
       outputSchema: cloneAndFreezeJson(registration.outputSchema),
       requiredPermissions: Object.freeze([...(registration.requiredPermissions ?? [])]),
-      ...(registration.rateLimit ? { rateLimit: Object.freeze({ ...registration.rateLimit }) } : {}),\n      ...(registration.concurrencyLimit ? { concurrencyLimit: Object.freeze({ ...registration.concurrencyLimit }) } : {}),
+      ...(registration.rateLimit ? { rateLimit: Object.freeze({ ...registration.rateLimit }) } : {}),
+      ...(registration.concurrencyLimit ? { concurrencyLimit: Object.freeze({ ...registration.concurrencyLimit }) } : {}),
     }) as CapabilityRegistration;
     this.registrations.set(registration.id, [...existing, safe].sort((a, b) => a.version.localeCompare(b.version)));
   }
