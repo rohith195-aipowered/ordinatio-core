@@ -81,7 +81,7 @@ Last updated: 2026-12-12
 5. Refresh PR #14 description and this handoff after CI results are available.
 
 ## Latest engineering slice
-Criterion-scoped verification policy and PostgreSQL tenant-session lifecycle hardening are implemented in the branch. The global default remains strict: when `requiredCriteria` is omitted, every satisfied criterion needs the configured number of verified artifacts. A trusted policy may narrow verification to named objective criteria; unknown names, malformed lists, missing coordinators, and insufficient verified evidence fail closed.
+Criterion-scoped verification policy and PostgreSQL tenant-session lifecycle hardening are implemented in the branch. The global default remains strict: when `requiredCriteria` is omitted, every satisfied criterion needs the configured number of verified artifacts. A trusted policy may narrow verification to named objective criteria; unknown names, empty/duplicate lists, malformed policies, missing coordinators, and insufficient verified evidence fail closed. PostgreSQL session cleanup is awaited; failed tenant setup or reset discards the connection. Orchestrator tests reject cross-run evidence references.
 
 Do not claim a run is independently verified merely because a capability returned a success-shaped payload or an evaluator referenced it.
 
