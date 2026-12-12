@@ -246,9 +246,6 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       const result = completed ? outcome.result : undefined;
       const error = completed ? null : outcome.error;
       const receiptStatus = reconciled ? "reconciled" : completed ? "completed" : "failed";
-      if (!reconciled && slot.lease_expires_at.getTime() <= Date.now()) {
-        throw new Error("Capability slot lease expired; completion is fenced off and the invocation must be quarantined.");
-      }
       const update = await client.query(
         `UPDATE ordinatio_capability_receipts SET status=$4,result=$5::jsonb,error=$6,updated_at=NOW()
          WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3 AND status IN ('started','uncertain')
