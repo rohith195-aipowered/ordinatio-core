@@ -1,0 +1,188 @@
+import type { CapabilityResult } from "./types.js";
+
+export interface CapabilityConcurrencyLimit {
+  maxConcurrent: number;
+  leaseDurationMs: number;
+  recoveryGracePeriodMs: number;
+}
+
+export type CapabilityInvocationKind = "forward" | "compensation";
+export type CapabilitySlotState = "reserved" | "active" | "quarantined" | "released";
+
+export interface CapabilityInvocationIdentity {
+  tenantId: string;
+  capabilityId: string;
+  capabilityVersion: string;
+  runId: string;
+  stepId: string;
+  attempt: number;
+  kind: CapabilityInvocationKind;
+  receiptKey: string;
+  payloadHash: string;
+}
+
+export interface CapabilitySlotReservation extends CapabilityInvocationIdentity {
+  slotId: string;
+  fencingToken: string;
+  state: Exclude<CapabilitySlotState, "released">;
+  leaseExpiresAt: string;
+}
+
+export type CapabilityReservationResult =
+  | { status: "reserved" | "existing"; reservation: CapabilitySlotReservation }
+  | { status: "limited"; active: number; maxConcurrent: number }
+  | { status: "unconfigured" };
+
+export type CapabilityTerminalOutcome =
+  | { status: "completed"; result: CapabilityResult }
+  | { status: "failed"; error: string }
+  | { status: "reconciled"; outcome: "completed"; result: CapabilityResult }
+  | { status: "reconciled"; outcome: "failed"; error: string };
+
+export interface CapabilityConcurrencyStore {
+  /** Trusted provisioning operation; policy changes serialize with reservations. */
+  setPolicy(input: CapabilityInvocationIdentity & { policy: CapabilityConcurrencyLimit }): Promise<void>;
+  reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult>;
+  /** Atomically inserts the started receipt and changes reserved -> active. */
+  activate(reservation: CapabilitySlotReservation): Promise<void>;
+  /** Only reserved slots with no matching receipt may be released. */
+  releaseReservation(reservation: CapabilitySlotReservation): Promise<boolean>;
+  renew(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation | null>;
+  /** Atomically completes the receipt and changes active -> released. */
+  complete(reservation: CapabilitySlotReservation, result: CapabilityResult): Promise<void>;
+  /** Atomically marks the receipt uncertain and changes active -> quarantined. */
+  quarantine(reservation: CapabilitySlotReservation, error: string): Promise<void>;
+  /** Only an authenticated, authoritative reconciliation may release quarantined capacity. */
+  reconcile(reservation: CapabilitySlotReservation, outcome: CapabilityTerminalOutcome): Promise<void>;
+}
+
+export function validateCapabilityConcurrencyLimit(policy: CapabilityConcurrencyLimit): void {
+  if (!policy ||
+      !Number.isSafeInteger(policy.maxConcurrent) || policy.maxConcurrent < 1 || policy.maxConcurrent > 1_000 ||
+      !Number.isSafeInteger(policy.leaseDurationMs) || policy.leaseDurationMs < 5_000 || policy.leaseDurationMs > 600_000 ||
+      !Number.isSafeInteger(policy.recoveryGracePeriodMs) || policy.recoveryGracePeriodMs < 0 || policy.recoveryGracePeriodMs > 86_400_000) {
+    throw new Error("Capability concurrency policy requires maxConcurrent 1..1000, leaseDurationMs 5000..600000, and recoveryGracePeriodMs 0..86400000.");
+  }
+}
+
+function validateIdentity(input: CapabilityInvocationIdentity): void {
+  for (const [name, value] of Object.entries({
+    tenantId: input.tenantId, capabilityId: input.capabilityId, capabilityVersion: input.capabilityVersion,
+    runId: input.runId, stepId: input.stepId, receiptKey: input.receiptKey, payloadHash: input.payloadHash,
+  })) {
+    if (typeof value !== "string" || !value.trim()) throw new Error(`A non-empty ${name} is required for capability concurrency.`);
+  }
+  if (!Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("Capability invocation attempt must be a positive safe integer.");
+  if (input.kind !== "forward" && input.kind !== "compensation") throw new Error("Invalid capability invocation kind.");
+}
+
+/** Deterministic in-process adapter for unit tests and local development only. */
+export class MemoryCapabilityConcurrencyStore implements CapabilityConcurrencyStore {
+  private readonly policies = new Map<string, CapabilityConcurrencyLimit>();
+  private readonly slots = new Map<string, CapabilitySlotReservation>();
+  private readonly invocationIndex = new Map<string, string>();
+  private readonly receipts = new Map<string, { status: "started" | "completed" | "uncertain" | "failed"; result?: CapabilityResult; error?: string }>();
+  private readonly fences = new Map<string, bigint>();
+
+  constructor(private readonly now: () => Date = () => new Date(), private readonly createId: () => string = () => crypto.randomUUID()) {}
+
+  private policyKey(input: Pick<CapabilityInvocationIdentity, "tenantId" | "capabilityId" | "capabilityVersion">): string {
+    return JSON.stringify([input.tenantId, input.capabilityId, input.capabilityVersion]);
+  }
+  private invocationKey(input: CapabilityInvocationIdentity): string {
+    return JSON.stringify([input.tenantId, input.capabilityId, input.capabilityVersion, input.runId, input.stepId, input.attempt, input.kind]);
+  }
+  private assertReservation(reservation: CapabilitySlotReservation, states: CapabilitySlotState[]): CapabilitySlotReservation {
+    const current = this.slots.get(reservation.slotId);
+    if (!current || current.tenantId !== reservation.tenantId || current.fencingToken !== reservation.fencingToken ||
+        current.attempt !== reservation.attempt || current.state !== reservation.state || !states.includes(current.state)) {
+      throw new Error("Capability slot fencing token or state is stale.");
+    }
+    return current;
+  }
+
+  async setPolicy(input: CapabilityInvocationIdentity & { policy: CapabilityConcurrencyLimit }): Promise<void> {
+    validateIdentity(input); validateCapabilityConcurrencyLimit(input.policy);
+    this.policies.set(this.policyKey(input), Object.freeze({ ...input.policy }));
+  }
+
+  async reserve(input: CapabilityInvocationIdentity): Promise<CapabilityReservationResult> {
+    validateIdentity(input);
+    const policy = this.policies.get(this.policyKey(input));
+    if (!policy) return { status: "unconfigured" };
+    const key = this.invocationKey(input);
+    const priorId = this.invocationIndex.get(key);
+    if (priorId) {
+      const prior = this.slots.get(priorId)!;
+      if (prior.payloadHash !== input.payloadHash || prior.receiptKey !== input.receiptKey) throw new Error("Capability invocation identity was reused with a different receipt or payload.");
+      if (prior.state === "released") throw new Error("A released invocation reservation cannot be reused.");
+      return { status: "existing", reservation: { ...prior } };
+    }
+    const policyKey = this.policyKey(input);
+    const capacity = [...this.slots.values()].filter(slot => this.policyKey(slot) === policyKey && slot.state !== "released").length;
+    if (capacity >= policy.maxConcurrent) return { status: "limited", active: capacity, maxConcurrent: policy.maxConcurrent };
+    const nextFence = (this.fences.get(policyKey) ?? 0n) + 1n;
+    this.fences.set(policyKey, nextFence);
+    const reservation: CapabilitySlotReservation = {
+      ...input, slotId: this.createId(), fencingToken: nextFence.toString(), state: "reserved",
+      leaseExpiresAt: new Date(this.now().getTime() + policy.leaseDurationMs).toISOString(),
+    };
+    this.slots.set(reservation.slotId, reservation);
+    this.invocationIndex.set(key, reservation.slotId);
+    return { status: "reserved", reservation: { ...reservation } };
+  }
+
+  async activate(reservation: CapabilitySlotReservation): Promise<void> {
+    const current = this.assertReservation(reservation, ["reserved"]);
+    if (this.receipts.has(current.receiptKey)) throw new Error("A capability receipt already exists for this reservation.");
+    this.receipts.set(current.receiptKey, { status: "started" });
+    current.state = "active";
+    this.slots.set(current.slotId, current);
+  }
+
+  async releaseReservation(reservation: CapabilitySlotReservation): Promise<boolean> {
+    const current = this.assertReservation(reservation, ["reserved"]);
+    if (this.receipts.has(current.receiptKey)) throw new Error("A reservation with a receipt cannot be released as unstarted.");
+    current.state = "released";
+    this.slots.set(current.slotId, current);
+    return true;
+  }
+
+  async renew(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation | null> {
+    const current = this.assertReservation(reservation, ["active"]);
+    const policy = this.policies.get(this.policyKey(current));
+    if (!policy || Date.parse(current.leaseExpiresAt) <= this.now().getTime()) return null;
+    current.leaseExpiresAt = new Date(this.now().getTime() + policy.leaseDurationMs).toISOString();
+    this.slots.set(current.slotId, current);
+    return { ...current };
+  }
+
+  async complete(reservation: CapabilitySlotReservation, result: CapabilityResult): Promise<void> {
+    const current = this.assertReservation(reservation, ["active"]);
+    const receipt = this.receipts.get(current.receiptKey);
+    if (!receipt || receipt.status !== "started") throw new Error("Only a started capability receipt can be completed.");
+    this.receipts.set(current.receiptKey, { status: "completed", result: structuredClone(result) });
+    current.state = "released";
+    this.slots.set(current.slotId, current);
+  }
+
+  async quarantine(reservation: CapabilitySlotReservation, error: string): Promise<void> {
+    const current = this.assertReservation(reservation, ["active"]);
+    const receipt = this.receipts.get(current.receiptKey);
+    if (!receipt || !["started", "uncertain"].includes(receipt.status)) throw new Error("Only a started or uncertain capability receipt can be quarantined.");
+    this.receipts.set(current.receiptKey, { status: "uncertain", error });
+    current.state = "quarantined";
+    this.slots.set(current.slotId, current);
+  }
+
+  async reconcile(reservation: CapabilitySlotReservation, outcome: CapabilityTerminalOutcome): Promise<void> {
+    const current = this.assertReservation(reservation, ["quarantined"]);
+    const receipt = this.receipts.get(current.receiptKey);
+    if (!receipt || receipt.status !== "uncertain") throw new Error("Only an uncertain receipt can be authoritatively reconciled.");
+    this.receipts.set(current.receiptKey, outcome.status === "completed" || (outcome.status === "reconciled" && outcome.outcome === "completed")
+      ? { status: "completed", result: structuredClone(outcome.result) }
+      : { status: "failed", error: outcome.error });
+    current.state = "released";
+    this.slots.set(current.slotId, current);
+  }
+}
