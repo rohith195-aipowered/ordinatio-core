@@ -303,6 +303,13 @@ integration("PostgresExecutionStore integration", () => {
     const result = { output: { externalId: "receipt-1" }, summary: "Persisted" };
     await store.completeCapability(key, 1, result);
     expect(await store.getCapabilityReceipt(key)).toMatchObject({ status: "completed", result });
+    const receiptEvents=(await store.listEvents(runId)).filter(item=>
+      item.subject?.type==="receipt" && item.subject.id===key);
+    expect(receiptEvents.map(item=>item.type)).toEqual(["receipt.started","receipt.completed"]);
+    const receiptOutbox=await pool.query<{count:number}>(
+      "SELECT COUNT(*)::integer AS count FROM ordinatio_execution_outbox WHERE run_id=$1 AND event_id=ANY($2::text[])",
+      [runId,receiptEvents.map(item=>item.id)]);
+    expect(receiptOutbox.rows[0]?.count).toBe(2);
   });
 
   it("recovers a completed receipt after a crash before step success is journaled", async () => {
