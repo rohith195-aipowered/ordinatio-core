@@ -307,7 +307,7 @@ export async function resumeSagaCompensation(
     run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
     await store.appendRunEvent(run, {
       id: createId(), runId: run.id, type, occurredAt: run.updatedAt, payload: eventPayload,
-      ...(actor ? { actor } : {}),
+      actor: actor ?? { type: "worker", id: request.workerId },
     }, lease);
   };
 
