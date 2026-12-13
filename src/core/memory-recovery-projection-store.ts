@@ -86,7 +86,7 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
               observedAgeMs:age,state:"open",resolvedAt:null });
           }
           changed++;
-        } else if (prior?.state === "open" && (!signal || threshold === null)) {
+        } else if (prior?.state === "open" && (!signal || threshold === null || threshold === undefined)) {
           prior.state="resolved"; prior.resolvedAt=now.toISOString(); changed++;
         }
       }
