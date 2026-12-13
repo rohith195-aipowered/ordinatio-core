@@ -73,7 +73,7 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
         const signal = signalFor(item), threshold = signal ? thresholds[signal.kind] : null;
         const age = item.firstUnresolvedAt ? now.getTime() - Date.parse(item.firstUnresolvedAt) : 0;
         const key = JSON.stringify([this.tenantId,item.runId,item.kind,item.key,signal?.kind]);
-        const prior = state.escalations.find(x => x.escalationKey === key);
+        const prior = state.escalations.find(x => x.runId===item.runId && x.itemKind===item.kind && x.itemKey===item.key && x.state==="open");
         if (signal && typeof threshold === "number" && age >= threshold) {
           if (prior?.state === "open") { prior.observedAgeMs = age; }
           else if (prior) {
