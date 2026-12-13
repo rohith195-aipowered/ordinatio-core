@@ -59,7 +59,7 @@ describe("PostgresOperatorActionLedger replay precedence", () => {
       state: "completed", response_status: 200, response_payload: response,
       response_redacted_at: null, operation_id: null,
     });
-    const result = await new PostgresOperatorActionLedger("tenant-a").claim(client, identity);
+    const result = await new PostgresOperatorActionLedger("tenant-a").claim(client as unknown as TenantSqlClient, identity);
     expect(result).toEqual({ kind: "replay", response: { status: 200, payload: response } });
   });
 });
