@@ -1,0 +1,80 @@
+import type { ExecutionEvent } from "./types.js";
+import type { ExecutionOutboxClaim } from "./execution-outbox.js";
+import { emptyRecoveryProjection, reduceRecoveryEvent, type RecoveryEscalationPolicy, type RecoveryProjectionState, type RecoveryProjectionStore, type RecoveryRunProjection, signalFor } from "./recovery-projection.js";
+
+export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
+  private readonly runs = new Map<string, RecoveryProjectionState>();
+  private readonly journals = new Map<string, ExecutionEvent[]>();
+  private readonly policies = new Map<string, RecoveryEscalationPolicy>();
+  constructor(readonly tenantId: string) {
+    if (!tenantId.trim()) throw new Error("A trusted tenantId is required.");
+  }
+  private key(runId: string): string { return JSON.stringify([this.tenantId, runId]); }
+  setPolicy(policy: RecoveryEscalationPolicy): void { this.policies.set(this.tenantId, { ...policy }); }
+  seedJournal(runId: string, events: ExecutionEvent[]): void {
+    const sorted = [...events].sort((a,b) => a.sequence-b.sequence);
+    this.journals.set(this.key(runId), structuredClone(sorted));
+  }
+  async applyOutboxClaim(claim: ExecutionOutboxClaim): Promise<"applied" | "duplicate"> {
+    if (claim.tenantId !== this.tenantId) throw new Error("Recovery projection tenant mismatch.");
+    const key = this.key(claim.event.runId);
+    const current = this.runs.get(key) ?? emptyRecoveryProjection(this.tenantId, claim.event.runId);
+    if (claim.event.sequence <= current.summary.lastEventSequence) {
+      if (claim.event.sequence === current.summary.lastEventSequence && claim.event.id === current.summary.lastEventId) return "duplicate";
+      throw new Error("Stale or conflicting projection event.");
+    }
+    const journal = this.journals.get(key) ?? [];
+    const next = reduceRecoveryEvent(structuredClone(current), claim.event, this.tenantId);
+    this.runs.set(key, next);
+    this.journals.set(key, [...journal.filter(e => e.id !== claim.event.id), structuredClone(claim.event)]);
+    return "applied";
+  }
+  async rebuildRunProjection(runId: string): Promise<RecoveryRunProjection> {
+    const key = this.key(runId), events = this.journals.get(key) ?? [];
+    const state = emptyRecoveryProjection(this.tenantId, runId);
+    for (const event of [...events].sort((a,b)=>a.sequence-b.sequence)) reduceRecoveryEvent(state,event,this.tenantId);
+    state.escalations = this.runs.get(key)?.escalations ?? [];
+    this.runs.set(key,state);
+    return structuredClone(state.summary);
+  }
+  async evaluateEscalations(now = new Date(), batchSize = 100): Promise<number> {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1000) throw new Error("batchSize must be between 1 and 1000.");
+    const policy = this.policies.get(this.tenantId);
+    if (!policy || policy.enabled === false) return 0;
+    const thresholds: Record<string, number | null | undefined> = {
+      started_receipt: policy.startedReceiptAfterMs, uncertain_receipt: policy.uncertainReceiptAfterMs,
+      quarantined_slot: policy.quarantinedSlotAfterMs, incomplete_saga: policy.incompleteSagaAfterMs,
+      recovery_blocked: policy.recoveryBlockedAfterMs,
+    };
+    let changed = 0, visited = 0;
+    for (const state of this.runs.values()) {
+      if (visited++ >= batchSize) break;
+      for (const item of state.items) {
+        const signal = signalFor(item), threshold = signal ? thresholds[signal.kind] : null;
+        const age = item.firstUnresolvedAt ? now.getTime() - Date.parse(item.firstUnresolvedAt) : 0;
+        const key = JSON.stringify([this.tenantId,item.runId,item.kind,item.key,signal?.kind]);
+        const prior = state.escalations.find(x => x.escalationKey === key);
+        if (signal && typeof threshold === "number" && age >= threshold) {
+          if (prior?.state === "open") { prior.observedAgeMs = age; }
+          else {
+            state.escalations.push({ tenantId:this.tenantId, escalationKey:key, runId:item.runId,
+              itemKind:item.kind,itemKey:item.key,signalKind:signal.kind,openedAt:now.toISOString(),
+              thresholdAt:new Date(Date.parse(item.firstUnresolvedAt!)+threshold).toISOString(),
+              observedAgeMs:age,state:"open",resolvedAt:null });
+          }
+          changed++;
+        } else if (prior?.state === "open" && !signal) {
+          prior.state="resolved"; prior.resolvedAt=now.toISOString(); changed++;
+        }
+      }
+    }
+    return changed;
+  }
+  async getRunProjection(runId: string): Promise<RecoveryProjectionState | null> {
+    const value=this.runs.get(this.key(runId)); return value ? structuredClone(value) : null;
+  }
+  async listOpenEscalations(limit=100): Promise<RecoveryProjectionState["escalations"]> {
+    if (!Number.isSafeInteger(limit)||limit<1||limit>1000) throw new Error("limit must be between 1 and 1000.");
+    return [...this.runs.values()].flatMap(x=>x.escalations).filter(x=>x.state==="open").slice(0,limit).map(x=>structuredClone(x));
+  }
+}
