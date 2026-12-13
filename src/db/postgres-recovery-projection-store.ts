@@ -25,7 +25,7 @@ interface SummaryRow {
 interface ItemRow {
  tenant_id:string;run_id:string;item_kind:RecoveryProjectionState["items"][number]["kind"];item_key:string;state:string;
  attempt:number|null;first_unresolved_at:Date|string|null;last_transition_at:Date|string;last_event_sequence:string;
- metadata:Record<string,string|number|boolean>;resolved_at:Date|string|null;
+ metadata:Record<string,string|number|boolean>;resolved_at:Date|string|null;last_escalation_evaluated_at:Date|string|null;
 }
 interface EscalationRow {
  tenant_id:string;escalation_key:string;run_id:string;item_kind:RecoveryEscalation["itemKind"];item_key:string;
@@ -148,41 +148,49 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
    const policy=p.rows[0];if(!policy||!policy.enabled)return 0;
    const threshold:Record<string,string|null>={started_receipt:policy.started_receipt_after_ms,uncertain_receipt:policy.uncertain_receipt_after_ms,
     quarantined_slot:policy.quarantined_slot_after_ms,incomplete_saga:policy.incomplete_saga_after_ms,recovery_blocked:policy.recovery_blocked_after_ms};
-   const rows=await client.query<ItemRow>(`SELECT * FROM ordinatio_recovery_items WHERE tenant_id=$1 AND first_unresolved_at IS NOT NULL
-    ORDER BY first_unresolved_at LIMIT $2`,[this.tenantId,batchSize]);
+   const candidates=await client.query<ItemRow>(`SELECT i.* FROM ordinatio_recovery_items i
+    WHERE i.tenant_id=$1 AND (i.first_unresolved_at IS NOT NULL OR EXISTS(
+      SELECT 1 FROM ordinatio_recovery_escalations e WHERE e.tenant_id=i.tenant_id AND e.run_id=i.run_id
+       AND e.item_kind=i.item_kind AND e.item_key=i.item_key AND e.state='open'))
+    ORDER BY COALESCE(i.last_escalation_evaluated_at,i.first_unresolved_at) NULLS FIRST,
+      i.run_id,i.item_kind,i.item_key LIMIT $2`,[this.tenantId,batchSize]);
+   // Lock affected run rows in a deterministic order, serializing evaluation against projection updates.
+   const runIds=[...new Set(candidates.rows.map(row=>row.run_id))].sort((a,b)=>a<b?-1:a>b?1:0);
+   for(const runId of runIds)await this.lockRun(client,runId);
    let changed=0;
-   // Resolve open signals only when their projected subject is authoritatively resolved.
-   // A disabled/null threshold suspends that signal and resolves its open notification.
-   const open=await client.query<EscalationRow>("SELECT * FROM ordinatio_recovery_escalations WHERE tenant_id=$1 AND state='open'",[this.tenantId]);
-   for(const escalation of open.rows){
-    const configured=threshold[escalation.signal_kind];
-    const item=await client.query<{first_unresolved_at:Date|string|null}>(
-     "SELECT first_unresolved_at FROM ordinatio_recovery_items WHERE tenant_id=$1 AND run_id=$2 AND item_kind=$3 AND item_key=$4",
-     [this.tenantId,escalation.run_id,escalation.item_kind,escalation.item_key]);
-    const unresolvedAt=item.rows[0]?.first_unresolved_at;
-    const ageStillOver=unresolvedAt!==null&&unresolvedAt!==undefined&&configured!==null&&
-     now.getTime()-Date.parse(iso(unresolvedAt))>=Number(configured);
-    if(!ageStillOver){
-     await client.query("UPDATE ordinatio_recovery_escalations SET state='resolved',resolved_at=$3 WHERE tenant_id=$1 AND escalation_key=$2 AND state='open'",
-      [this.tenantId,escalation.escalation_key,now.toISOString()]);
-     changed++;
+   for(const candidate of candidates.rows){
+    const current=await client.query<ItemRow>(`SELECT * FROM ordinatio_recovery_items
+     WHERE tenant_id=$1 AND run_id=$2 AND item_kind=$3 AND item_key=$4`,
+     [this.tenantId,candidate.run_id,candidate.item_kind,candidate.item_key]);
+    if(!current.rows[0])continue;
+    const item=mapItem(current.rows[0]),signal=signalFor(item),duration=signal?threshold[signal.kind]:null;
+    const age=item.firstUnresolvedAt?Math.max(0,now.getTime()-Date.parse(item.firstUnresolvedAt)):0;
+    const shouldOpen=Boolean(signal&&duration!==null&&duration!==undefined&&age>=Number(duration));
+    const open=await client.query<EscalationRow>(`SELECT * FROM ordinatio_recovery_escalations
+     WHERE tenant_id=$1 AND run_id=$2 AND item_kind=$3 AND item_key=$4 AND state='open' FOR UPDATE`,
+     [this.tenantId,item.runId,item.kind,item.key]);
+    for(const existing of open.rows){
+     if(!shouldOpen||existing.signal_kind!==signal?.kind){
+      await client.query("UPDATE ordinatio_recovery_escalations SET state='resolved',resolved_at=$3 WHERE tenant_id=$1 AND escalation_key=$2 AND state='open'",
+       [this.tenantId,existing.escalation_key,now.toISOString()]);
+      changed++;
+     }
     }
-   }
-   for(const row of rows.rows){
-    const item=mapItem(row),signal=signalFor(item),duration=signal?threshold[signal.kind]:null;
-    if(!signal||duration===null)continue;
-    const age=Math.max(0,now.getTime()-Date.parse(item.firstUnresolvedAt!)),ms=Number(duration);
-    if(age<ms)continue;
-    const key=JSON.stringify([this.tenantId,item.runId,item.kind,item.key,signal.kind]);
-    const r=await client.query(`INSERT INTO ordinatio_recovery_escalations
-     (tenant_id,escalation_key,run_id,item_kind,item_key,signal_kind,opened_at,threshold_at,observed_age_ms,state)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'open')
-     ON CONFLICT(tenant_id,escalation_key) DO UPDATE SET observed_age_ms=EXCLUDED.observed_age_ms,
-      state='open',opened_at=CASE WHEN ordinatio_recovery_escalations.state='resolved' THEN EXCLUDED.opened_at ELSE ordinatio_recovery_escalations.opened_at END,
-      threshold_at=EXCLUDED.threshold_at,resolved_at=NULL RETURNING escalation_key`,
-     [this.tenantId,key,item.runId,item.kind,item.key,signal.kind,now.toISOString(),
-      new Date(Date.parse(item.firstUnresolvedAt!)+ms).toISOString(),age]);
-    if(r.rows.length)changed++;
+    if(shouldOpen&&signal&&duration!==null&&duration!==undefined){
+     const key=JSON.stringify([this.tenantId,item.runId,item.kind,item.key,signal.kind]);
+     const result=await client.query(`INSERT INTO ordinatio_recovery_escalations
+      (tenant_id,escalation_key,run_id,item_kind,item_key,signal_kind,opened_at,threshold_at,observed_age_ms,state)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'open')
+      ON CONFLICT(tenant_id,escalation_key) DO UPDATE SET observed_age_ms=EXCLUDED.observed_age_ms,
+       state='open',opened_at=CASE WHEN ordinatio_recovery_escalations.state='resolved' THEN EXCLUDED.opened_at ELSE ordinatio_recovery_escalations.opened_at END,
+       threshold_at=EXCLUDED.threshold_at,resolved_at=NULL RETURNING escalation_key`,
+      [this.tenantId,key,item.runId,item.kind,item.key,signal.kind,now.toISOString(),
+       new Date(Date.parse(item.firstUnresolvedAt!)+Number(duration)).toISOString(),age]);
+     if(result.rows.length)changed++;
+    }
+    await client.query(`UPDATE ordinatio_recovery_items SET last_escalation_evaluated_at=$5
+     WHERE tenant_id=$1 AND run_id=$2 AND item_kind=$3 AND item_key=$4`,
+     [this.tenantId,item.runId,item.kind,item.key,now.toISOString()]);
    }
    return changed;
   });
