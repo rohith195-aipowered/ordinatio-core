@@ -1059,6 +1059,13 @@ integration("PostgresExecutionStore integration", () => {
     await concurrency.complete(active, { output: { id: "external" }, summary: "complete" });
     const released = await pool.query("SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1", [active.slotId]);
     expect(released.rows[0]?.state).toBe("released");
+    const journal=await store.listEvents(isolatedRunId);
+    expect(journal.map(item=>item.type)).toEqual(expect.arrayContaining([
+      "slot.reserved","receipt.started","slot.activated","receipt.completed","slot.released",
+    ]));
+    const outboxCount=await pool.query<{count:number}>(
+      "SELECT COUNT(*)::integer AS count FROM ordinatio_execution_outbox WHERE run_id=$1",[isolatedRunId]);
+    expect(outboxCount.rows[0]?.count).toBe(journal.length);
     await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [[isolatedRunId, secondRunId]]);
   });
 
