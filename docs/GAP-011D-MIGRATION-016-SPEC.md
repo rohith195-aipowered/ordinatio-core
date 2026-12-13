@@ -38,7 +38,7 @@ The key is deliberately not derived from operator/action/run because the same op
 | `state` | NOT NULL; `accepted`, `in_progress`, `completed`, `rejected`, or `failed` |
 | `operation_id` | nullable unique tenant-scoped handle for long-running saga resume |
 | `response_status` | nullable; stable transport-neutral status code |
-| `response_payload` | nullable JSONB; complete safe API response envelope |
+| `response_payload` | nullable JSONB; complete safe API response envelope until explicit policy-approved redaction |
 | `result_event_ids` | NOT NULL JSONB/text array; references existing journal event IDs, never copied event bodies |
 | `claim_generation` | NOT NULL non-negative fencing generation |
 | `lease_owner`, `lease_expires_at` | nullable paired fields for fenced long-running operation ownership |
@@ -51,6 +51,9 @@ Constraints and indexes:
 - Unique partial index on `(tenant_id, operation_id)` where operation_id is not null.
 - Check that lease owner and expiry are either both null or both non-null.
 - Check that terminal states have a terminal response and completion timestamp; nonterminal states cannot claim completion.
+- `terminal_at` is the authoritative closure timestamp, set only when the consequential action is durably terminal.
+- `response_redacted_at` is nullable and records explicit response-payload redaction. It does not clear the key, request hash, principal, action, target, terminal outcome, terminal timestamp, or journal event references.
+- The row itself is the tombstone after redaction; do not move identity into a deletable side table or change the primary key.
 - Immutable identity trigger for tenant/key/action/principal/target/schema-version/request-hash/created-at.
 - Runtime role receives only the minimum SELECT/INSERT/UPDATE privileges required; no DELETE. Column-level restrictions prevent rewriting immutable identity.
 - ENABLE and FORCE ROW LEVEL SECURITY with tenant predicate using `current_setting('ordinatio.tenant_id', true)`.
@@ -129,7 +132,8 @@ Crash recovery must reclaim an expired operation lease without changing the idem
 
 - No automatic TTL and no key reuse.
 - Keep the key, request hash, principal, action, target, state, and audit event references for at least the lifetime of the associated audit record.
-- A future explicit retention process may redact/delete the response payload only when policy permits; preserve a non-reusable tombstone and return a typed response-expired result rather than rerunning the action.
+- A future explicit retention process may redact the response payload only when policy permits. The same ledger row becomes the tombstone: set `response_payload = NULL` and `response_redacted_at`, while preserving `(tenant_id, idempotency_key)`, request hash, principal, action, target, terminal state, `terminal_at`, response status, operation ID, and journal event references. This avoids a key-release race or a second tombstone store.
+- A replay after redaction returns typed `IDEMPOTENCY_RESPONSE_EXPIRED`; it must never rerun the action. The row remains permanently non-reusable.
 - Do not store raw provider result data in response payloads. Responses should contain safe identifiers, state, bounded reason codes, and event references.
 - Ledger deletion is not granted to the runtime role.
 
@@ -149,3 +153,12 @@ Crash recovery must reclaim an expired operation lease without changing the idem
 ## 10. Implementation gate
 
 Do not land migration 016 until the API request/response DTOs and the saga operation lifecycle implement this specification. In particular, do not add a table that stores only a status code, do not use a 24–72 hour TTL, and do not accept a mismatched request body under an existing key.
+
+
+## 11. Terminal closure and tombstone shape
+
+The ledger uses a **same-row tombstone**, not a separate tombstone table. A redacted row keeps its primary key and all immutable request identity and audit linkage. Only the safe response payload is nulled; `response_redacted_at` records the redaction, and replay returns `IDEMPOTENCY_RESPONSE_EXPIRED` without dispatching or mutating execution.
+
+`terminal_at` is set only after authoritative state confirms the action is settled. For reconciliation, terminality requires the durable receipt/run transition to commit and no retry authorization. For saga resume, terminality requires a settled saga lifecycle with no pending, started, uncertain, interrupted, or recoverable compensation work. A recovery case is terminal only when its run is terminal and every recovery item and escalation is resolved. Projection-only state, elapsed grace periods, and accepted responses are insufficient.
+
+Migration 016 reserves these columns now. The first implementation does not ship a pruning worker or default retention interval. A future policy-controlled process may redact the payload after `terminal_at + configured_retention_interval`; it may not delete the row or permit key reuse. The exact interval remains an explicit policy decision.
