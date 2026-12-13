@@ -158,6 +158,26 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
   });
 
+  it("enforces tenant RLS and immutable outbox identity for the runtime role", async () => {
+    const isolatedRunId=`outbox-rls-${crypto.randomUUID()}`;
+    const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
+    await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-event`,runId:isolatedRunId,type:"run.created",occurredAt:new Date().toISOString()});
+    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean}>(
+      `SELECT c.relrowsecurity AS rls,c.relforcerowsecurity AS forced,
+        has_table_privilege('ordinatio_app',c.oid,'DELETE') AS "canDelete"
+       FROM pg_class c WHERE c.relname='ordinatio_execution_outbox'`);
+    expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false});
+    await expect(appPool.query(
+      "UPDATE ordinatio_execution_outbox SET event_sequence=999 WHERE event_id=$1",[`${isolatedRunId}-event`],
+    )).rejects.toThrow(/immutable/i);
+    await expect(appPool.query(
+      "DELETE FROM ordinatio_execution_outbox WHERE event_id=$1",[`${isolatedRunId}-event`],
+    )).rejects.toThrow();
+    const otherTenant=new PostgresExecutionOutboxStore(appPool,"tenant-b");
+    expect(await otherTenant.claimOutboxBatch("tenant-b-worker",10,30_000)).toHaveLength(0);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+  });
+
   it("fences PostgreSQL snapshot and journal writes with the active lease token", async () => {
     const fencedRunId = `lease-fence-${crypto.randomUUID()}`;
     const fencedRun: RunRecord = { ...run, id: fencedRunId, objective: { ...run.objective, id: `obj-${fencedRunId}` } };
