@@ -5,6 +5,7 @@ import type { TenantContext } from "./tenant-identity.js";
 import type { PostgresExecutionStore } from "../db/postgres-execution-store.js";
 import type { PostgresOperatorActionLedger, OperatorActionResponse } from "../db/postgres-operator-action-ledger.js";
 import type { TenantSqlClient } from "../db/postgres-tenant-transaction.js";
+import type { RecoveryProjectionStore } from "./recovery-projection.js";
 
 export type OperatorAction = "run.read" | "audit.read" | "recovery.read" | "recovery.reconcile" | "saga.resume";
 export interface OperatorContext extends TenantContext { readonly verified: true; }
@@ -28,6 +29,13 @@ export interface OperatorActionResult {
     runId: string; subjectId: string; outcome: OperatorResolution["outcome"];
     eventIds: string[]; updatedAt: string;
   };
+}
+export interface OperatorAuditPageRequest { afterSequence?: number; limit?: number; }
+export interface OperatorAuditEntry {
+  id: string; sequence: number; type: ExecutionEvent["type"]; occurredAt: string; recordedAt?: string;
+  actor?: ExecutionEvent["actor"]; subject?: ExecutionEvent["subject"]; stepId?: string;
+  correlationId?: string; causationId?: string; fencingContext?: ExecutionEvent["fencingContext"];
+  metadata: Record<string, string | number | boolean>;
 }
 export class OperatorActionError extends Error {
   constructor(readonly code: "FORBIDDEN" | "NOT_FOUND" | "IDEMPOTENCY_KEY_CONFLICT" | "IDEMPOTENCY_RESPONSE_EXPIRED",
@@ -89,6 +97,60 @@ export class OperatorRecoveryService {
     if (!tenantId.trim() || execution.tenantId !== tenantId || ledger.tenantId !== tenantId) {
       throw new Error("Operator service, execution store, and ledger must share one trusted tenant.");
     }
+  }
+
+  async getRecoveryCase(context: OperatorContext, runId: string): Promise<{
+    runId: string; status: RunRecord["status"]; projection: Awaited<ReturnType<RecoveryProjectionStore["getRunProjection"]>>;
+    freshness: "fresh" | "stale" | "missing"; unresolvedItems: NonNullable<Awaited<ReturnType<RecoveryProjectionStore["getRunProjection"]>>>["items"];
+    openEscalations: NonNullable<Awaited<ReturnType<RecoveryProjectionStore["getRunProjection"]>>>["escalations"];
+  }> {
+    assertContext(context, this.tenantId);
+    if (!(await this.authorizer.authorize(context, "recovery.read", { runId }))) {
+      throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to read recovery state.", 403);
+    }
+    if (!this.recovery) throw new Error("Recovery projection store is required for recovery reads.");
+    const run = await this.execution.getRun(runId);
+    if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
+    const [projection, checkpoint] = await Promise.all([
+      this.recovery.getRunProjection(runId), this.execution.getJournalCheckpoint(runId),
+    ]);
+    const freshness = !projection ? "missing" : projection.summary.lastEventSequence === checkpoint.sequence ? "fresh" : "stale";
+    return {
+      runId, status: run.status, projection, freshness,
+      unresolvedItems: projection?.items.filter((item) => item.firstUnresolvedAt !== null) ?? [],
+      openEscalations: projection?.escalations.filter((item) => item.state === "open") ?? [],
+    };
+  }
+
+  async getAuditTrail(context: OperatorContext, runId: string, page: OperatorAuditPageRequest = {}): Promise<{
+    runId: string; entries: OperatorAuditEntry[]; hasMore: boolean; nextAfterSequence: number | null;
+  }> {
+    assertContext(context, this.tenantId);
+    if (!(await this.authorizer.authorize(context, "audit.read", { runId }))) {
+      throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to read this audit trail.", 403);
+    }
+    const run = await this.execution.getRun(runId);
+    if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
+    const afterSequence = page.afterSequence ?? 0;
+    const limit = page.limit ?? 50;
+    const result = await this.execution.listEventsPage(runId, afterSequence, limit);
+    const allowed = ["attempt","sagaAttempt","outcome","reasonCode","trigger","admissionBlocked","providerInvoked","compensationAttempt","nextAttempt"] as const;
+    const entries = result.events.map((event): OperatorAuditEntry => {
+      const metadata: Record<string, string | number | boolean> = {};
+      for (const key of allowed) {
+        const value = event.payload?.[key];
+        if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") metadata[key] = value;
+      }
+      return {
+        id:event.id,sequence:event.sequence,type:event.type,occurredAt:event.occurredAt,
+        ...(event.recordedAt?{recordedAt:event.recordedAt}:{}),
+        ...(event.actor?{actor:event.actor}:{}),...(event.subject?{subject:event.subject}:{}),
+        ...(event.stepId?{stepId:event.stepId}:{}),...(event.correlationId?{correlationId:event.correlationId}:{}),
+        ...(event.causationId?{causationId:event.causationId}:{}),
+        ...(event.fencingContext?{fencingContext:event.fencingContext}:{}),metadata,
+      };
+    });
+    return { runId, entries, hasMore:result.hasMore, nextAfterSequence:result.nextAfterSequence };
   }
 
   async reconcileForwardStep(context: OperatorContext, request: OperatorReconciliationRequest): Promise<OperatorActionResult> {
