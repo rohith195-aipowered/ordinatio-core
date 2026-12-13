@@ -56,6 +56,10 @@ export class TenantExecutionStore implements ExecutionStore {
   async listRecoverableRuns(): Promise<RunRecord[]> {
     return (await this.backing.listRecoverableRuns()).filter((run) => run.objective.tenantId === this.tenantId);
   }
+  async listEventsPage(runId: string, afterSequence: number, limit: number): Promise<import("./execution-store.js").ExecutionEventPage> {
+    await this.requireOwnedRun(runId);
+    return this.backing.listEventsPage(runId, afterSequence, limit);
+  }
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
     await this.requireOwnedRun(runId);
     return this.backing.listEvents(runId);
