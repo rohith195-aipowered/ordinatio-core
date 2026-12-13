@@ -67,7 +67,7 @@ describe("recovery projection reducer",()=>{
  });
  it("paginates the tenant recovery queue with a stable openedAt/key cursor",async()=>{
   const store=new MemoryRecoveryProjectionStore("tenant-a");
-  store.setPolicy({startedReceiptAfterMs:0});
+  store.setPolicy({startedReceiptAfterMs:1000});
   const first=event("receipt-a",1,"receipt.started","receipt","receipt-a");
   first.runId="run-a";first.occurredAt="2026-01-01T00:00:00.000Z";
   const second=event("receipt-b",1,"receipt.started","receipt","receipt-b");
