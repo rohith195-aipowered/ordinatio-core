@@ -43,15 +43,21 @@ export function normalizeExecutionEvent(event: EventInput): Omit<ExecutionEvent,
   };
 }
 
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  if (value && typeof value === "object") {
+    const object = value as Record<string, unknown>;
+    return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${stable(object[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 /** Compare caller-supplied content without generated sequence/recording time. */
 export function sameExecutionEvent(existing: ExecutionEvent, candidate: EventInput): boolean {
   const left = { ...existing } as Record<string, unknown>;
-  const right = { ...candidate } as Record<string, unknown>;
   delete left.sequence;
   delete left.recordedAt;
-  delete right.sequence;
-  delete right.recordedAt;
   const normalized = normalizeExecutionEvent(candidate) as Record<string, unknown>;
   delete normalized.recordedAt;
-  return JSON.stringify(left) === JSON.stringify(normalized);
+  return stable(left) === stable(normalized);
 }
