@@ -48,6 +48,18 @@ The existing per-run journal now has a versioned envelope for recording time, co
 
 This slice establishes the event contract and append-only persistence boundary. The transactional outbox, delivery workers, rebuildable projections, and operator audit/recovery APIs remain subsequent GAP-011 work.
 
+## GAP-011B — Transactional execution outbox
+
+Implementation in progress on branch `gap-011b-transactional-outbox`.
+
+The outbox extends the existing per-run journal; it is not a second event log or execution authority. Migration `014_durable_execution_outbox.sql` creates tenant-RLS-protected publication records for newly appended events only. Historical GAP-011A events are not backfilled.
+
+`PostgresExecutionEventWriter` is the shared transactional append primitive. Run snapshot/journal writes, receipt transitions, capability slot lifecycle changes, operator reconciliation, and their outbox rows are committed in the same PostgreSQL transaction. The execution state remains authoritative; journal rows remain append-only history; outbox rows contain delivery bookkeeping only.
+
+`PostgresExecutionOutboxStore` provides at-least-once delivery with `FOR UPDATE SKIP LOCKED` claims, per-run sequence ordering, retry scheduling, and monotonically increasing claim-generation fencing. A stale worker cannot acknowledge or retry a newer claim. Expired claims can be reclaimed. Delivery retries do not release quarantined execution capacity.
+
+The memory execution adapter also implements deterministic outbox claim, retry, acknowledgement, ordering, and stale-claim behavior for unit tests. External brokers, projections, and operator APIs remain outside this slice (GAP-011C/011D).
+
 ## Current engineering slice
 
 - Structured objective and success-criteria contract
