@@ -9,7 +9,7 @@ export type SagaResumeWorkerResult =
   | { state: "busy" | "not_found" | "already_terminal"; operationId: string }
   | { state: "completed"; operationId: string; result: SagaCompensationResult }
   | { state: "awaiting_recovery"; operationId: string; sagaStatus: SagaCompensationResult["status"] }
-  | { state: "lease_lost" | "retryable_failure"; operationId: string };
+  | { state: "lease_lost" | "blocked_for_recovery"; operationId: string };
 
 /**
  * Durable worker for operator-accepted saga resume operations.
@@ -135,7 +135,7 @@ export class OperatorSagaResumeWorker {
           this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation),
         ).catch(() => false);
       }
-      return leaseLost ? { state: "lease_lost", operationId } : { state: "retryable_failure", operationId };
+      return leaseLost ? { state: "lease_lost", operationId } : { state: "blocked_for_recovery", operationId };
     } finally {
       clearInterval(heartbeat);
     }
