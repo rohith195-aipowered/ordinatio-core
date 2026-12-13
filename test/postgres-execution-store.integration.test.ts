@@ -175,7 +175,7 @@ integration("PostgresExecutionStore integration", () => {
     await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-created`,runId:isolatedRunId,type:"run.created",occurredAt:isolatedRun.createdAt});
     const trigger="gap011b_fail_outbox_insert";
     const fn="gap011b_fail_outbox_insert_fn";
-    await pool.query(`CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'injected outbox insert failure'; END $`);
+    await pool.query(`CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $gap011b$ BEGIN RAISE EXCEPTION 'injected outbox insert failure'; END $gap011b$`);
     await pool.query(`CREATE TRIGGER ${trigger} BEFORE INSERT ON ordinatio_execution_outbox FOR EACH ROW EXECUTE FUNCTION ${fn}()`);
     const nextRun={...isolatedRun,updatedAt:new Date(Date.now()+1000).toISOString(),status:"succeeded" as const};
     try {
