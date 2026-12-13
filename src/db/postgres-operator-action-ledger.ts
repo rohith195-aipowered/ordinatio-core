@@ -42,21 +42,21 @@ export class PostgresOperatorActionLedger {
       throw new Error("A valid operator action identity and SHA-256 request hash are required.");
     }
     const inserted = await client.query<{ idempotency_key: string }>(
-      \`INSERT INTO ordinatio_operator_action_idempotency
+      `INSERT INTO ordinatio_operator_action_idempotency
        (tenant_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,
         request_schema_version,request_hash,state,result_event_ids,claim_generation,created_at,updated_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'accepted','[]'::jsonb,0,NOW(),NOW())
        ON CONFLICT (tenant_id,idempotency_key) DO NOTHING
-       RETURNING idempotency_key\`,
+       RETURNING idempotency_key`,
       [this.tenantId,identity.idempotencyKey,identity.actionType,identity.principalId,identity.targetRunId,
         identity.targetSubjectId ?? null,identity.requestSchemaVersion,identity.requestHash],
     );
     if (inserted.rows.length === 1) return { kind: "claimed" };
     const selected = await client.query<LedgerRow>(
-      \`SELECT action_type,principal_id,target_run_id,target_subject_id,request_schema_version,
+      `SELECT action_type,principal_id,target_run_id,target_subject_id,request_schema_version,
               request_hash,state,response_status,response_payload,response_redacted_at,operation_id
        FROM ordinatio_operator_action_idempotency
-       WHERE tenant_id=$1 AND idempotency_key=$2 FOR UPDATE\`,
+       WHERE tenant_id=$1 AND idempotency_key=$2 FOR UPDATE`,
       [this.tenantId,identity.idempotencyKey],
     );
     const row = selected.rows[0];
@@ -87,12 +87,12 @@ export class PostgresOperatorActionLedger {
       throw new Error("A valid safe response and journal event references are required.");
     }
     const updated = await client.query(
-      \`UPDATE ordinatio_operator_action_idempotency
+      `UPDATE ordinatio_operator_action_idempotency
        SET state=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,
            completed_at=NOW(),terminal_at=NOW(),updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND state IN ('accepted','in_progress')
          AND response_redacted_at IS NULL
-       RETURNING idempotency_key\`,
+       RETURNING idempotency_key`,
       [this.tenantId,idempotencyKey,state,response.status,JSON.stringify(response.payload),JSON.stringify(eventIds)],
     );
     if (updated.rows.length !== 1) throw new Error("Operator action could not be completed under its claimed idempotency key.");
@@ -158,12 +158,12 @@ export class PostgresOperatorActionLedger {
       throw new Error("A stable operation ID and accepted response are required.");
     }
     const updated = await client.query(
-      \`UPDATE ordinatio_operator_action_idempotency
+      `UPDATE ordinatio_operator_action_idempotency
        SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,
            updated_at=NOW(),claim_generation=claim_generation+1
        WHERE tenant_id=$1 AND idempotency_key=$2 AND state='accepted'
          AND response_redacted_at IS NULL
-       RETURNING idempotency_key\`,
+       RETURNING idempotency_key`,
       [this.tenantId,idempotencyKey,operationId,response.status,JSON.stringify(response.payload)],
     );
     if (updated.rows.length !== 1) throw new Error("Operator saga operation could not be durably accepted.");
