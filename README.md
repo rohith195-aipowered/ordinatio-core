@@ -32,7 +32,7 @@ Registered capabilities may declare a trusted fixed-window rate limit (`maxCalls
 
 ## GAP-010 — Distributed capability concurrency governance
 
-<sub>Implementation in progress · [PR #17](https://github.com/rohith195-aipowered/ordinatio-core/pull/17)</sub>
+<sub>Implementation complete · final review pending · [PR #17](https://github.com/rohith195-aipowered/ordinatio-core/pull/17)</sub>
 
 Capabilities may declare an immutable, trusted, per-tenant and exact-version `concurrencyLimit`. This is independent of GAP-009 fixed-window rate admission and the existing per-run worker lease. The durable slot lifecycle is `reserved → active → quarantined → released`: the first three states consume capacity; only `released` frees it. A reservation is idempotent for the exact tenant/capability/version/run/step/attempt/invocation-kind identity.
 
@@ -40,7 +40,7 @@ Migration `012_capability_concurrency.sql` adds tenant-RLS-protected policy and 
 
 The forward/compensation order is availability → slot reservation → rate admission → budget reservation → atomic receipt/slot activation → provider invocation. Admission failures release only an unactivated reservation. Provider timeouts, aborts, lost responses, and lease expiry do not prove provider termination. Quarantined slots require authoritative reconciliation; automatic replay is forbidden. PostgreSQL operator reconciliation releases the quarantined slot and transitions its receipt in the same transaction.
 
-The implementation slice includes the core contract, registry metadata, PostgreSQL adapter/migration, memory adapter, forward and saga integration, worker/recovery/reference-host wiring, and unit/PostgreSQL integration coverage. CI #463 passed TypeScript typecheck, 171 tests across 27 files (including PostgreSQL 16 integration), and production build on the validated implementation commit. It does not enforce provider-global quotas across tenants. A separate append-only slot event journal/metrics and provider-specific automated recovery adapters remain follow-up work.
+The implementation includes the core contract, registry metadata, PostgreSQL adapter/migration, memory adapter, forward and saga integration, worker/recovery/reference-host wiring, and unit/PostgreSQL integration coverage. CI #480 passed typecheck, the full test suite, PostgreSQL 16 integration, and production build on the final code-hardening commit; CI #481 passed on the latest documentation commit. It does not enforce provider-global quotas across tenants. A separate append-only slot event journal/metrics, quarantine-age escalation, and provider-specific authoritative recovery adapters remain follow-up work. PR #17 remains open pending final review and explicit approval to merge.
 
 ## Current engineering slice
 
