@@ -141,7 +141,7 @@ describe("ExecutionStore and recovery", () => {
     const store = new MemoryExecutionStore();
     await store.saveRun(run, { id: "page-event-1", runId: run.id, sequence: 1, type: "run.started", occurredAt: run.updatedAt });
     await store.appendRunEvent(run, { id: "page-event-2", runId: run.id, type: "step.started", occurredAt: run.updatedAt, stepId: "send" });
-    await store.appendRunEvent(run, { id: "page-event-3", runId: run.id, type: "step.completed", occurredAt: run.updatedAt, stepId: "send" });
+    await store.appendRunEvent(run, { id: "page-event-3", runId: run.id, type: "step.succeeded", occurredAt: run.updatedAt, stepId: "send" });
     const first = await store.listEventsPage(run.id, 0, 2);
     expect(first.events.map((event) => event.sequence)).toEqual([1, 2]);
     expect(first).toMatchObject({ hasMore: true, nextAfterSequence: 2 });
