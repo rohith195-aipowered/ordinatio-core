@@ -176,7 +176,7 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
     if (current.status === "uncertain") return structuredClone(current);
     const receipt: CapabilityReceipt = { ...current, status: "uncertain", error, updatedAt: new Date().toISOString() };
     this.receipts.set(id, receipt);
-    this.appendReceiptEvent(receipt,"receipt.uncertain",{attempt,error});
+    this.appendReceiptEvent(receipt,"receipt.uncertain",{attempt});
     return structuredClone(receipt);
   }
 
