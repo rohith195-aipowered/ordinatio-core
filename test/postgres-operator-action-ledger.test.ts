@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
+import type { TenantSqlClient } from "../src/db/postgres-tenant-transaction.js";
 
 const identity = {
   idempotencyKey: "123e4567-e89b-42d3-a456-426614174000",
@@ -33,7 +34,7 @@ describe("PostgresOperatorActionLedger replay precedence", () => {
       response_redacted_at: new Date(), operation_id: null,
     });
     const ledger = new PostgresOperatorActionLedger("tenant-a");
-    const result = await ledger.claim(client, identity);
+    const result = await ledger.claim(client as unknown as TenantSqlClient, identity);
     expect(result).toEqual({ kind: "response_expired" });
     expect(client.queries).toHaveLength(2);
   });
@@ -45,7 +46,7 @@ describe("PostgresOperatorActionLedger replay precedence", () => {
       state: "completed", response_status: 200, response_payload: { ok: true },
       response_redacted_at: null, operation_id: null,
     });
-    const result = await new PostgresOperatorActionLedger("tenant-a").claim(client, identity);
+    const result = await new PostgresOperatorActionLedger("tenant-a").claim(client as unknown as TenantSqlClient, identity);
     expect(result).toEqual({ kind: "conflict" });
   });
 
