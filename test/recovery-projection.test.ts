@@ -33,6 +33,17 @@ describe("recovery projection reducer",()=>{
   reduceRecoveryEvent(s,event("3",3,"recovery.blocked","run","run-1"),"tenant-a");
   expect(s.summary).toMatchObject({incompleteSagas:1,blockedRecoveries:1});
  });
+ it("uses run.recovered evidence to settle steps recovered from completed receipts",()=>{
+  const s=emptyRecoveryProjection("tenant-a","run-1");
+  reduceRecoveryEvent(s,event("1",1,"step.started","step","done-step",{attempt:1}),"tenant-a");
+  reduceRecoveryEvent(s,event("2",2,"step.started","step","uncertain-step",{attempt:1}),"tenant-a");
+  reduceRecoveryEvent(s,event("3",3,"run.recovered","run","run-1",{
+    recoveredCompletedStepIds:["done-step"],interruptedStepIds:["uncertain-step"],
+  }),"tenant-a");
+  expect(s.items.find(x=>x.key==="done-step")?.firstUnresolvedAt).toBeNull();
+  expect(s.items.find(x=>x.key==="uncertain-step")?.state).toBe("interrupted");
+  expect(s.summary.unresolvedSteps).toBe(1);
+ });
  it("rejects sequence gaps and cross-tenant application",()=>{
   const s=emptyRecoveryProjection("tenant-a","run-1");
   expect(()=>reduceRecoveryEvent(s,event("2",2,"run.started"),"tenant-a")).toThrow(/sequence gap/i);
