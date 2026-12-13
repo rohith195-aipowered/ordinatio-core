@@ -1,0 +1,167 @@
+import type { ExecutionEvent } from "../core/types.js";
+import type { ExecutionOutboxClaim } from "../core/execution-outbox.js";
+import { emptyRecoveryProjection, reduceRecoveryEvent, type RecoveryEscalation, type RecoveryEscalationPolicy, type RecoveryProjectionState, type RecoveryProjectionStore, type RecoveryRunProjection, signalFor } from "../core/recovery-projection.js";
+import { PostgresTenantTransactionRunner, type TenantSqlClient, type TenantSqlPool } from "./postgres-tenant-transaction.js";
+
+interface EventRow {
+  id:string;run_id:string;sequence:string;event_type:ExecutionEvent["type"];occurred_at:Date|string;recorded_at:Date|string;
+  schema_version:number;correlation_id:string|null;causation_id:string|null;actor_type:NonNullable<ExecutionEvent["actor"]>["type"];
+  actor_id:string|null;subject_type:NonNullable<ExecutionEvent["subject"]>["type"];subject_id:string;
+  fencing_context:ExecutionEvent["fencingContext"]|null;step_id:string|null;payload:Record<string,unknown>|null;
+}
+const iso=(v:Date|string)=>new Date(v).toISOString();
+function mapEvent(r:EventRow):ExecutionEvent {
+  return {id:r.id,runId:r.run_id,sequence:Number(r.sequence),type:r.event_type,occurredAt:iso(r.occurred_at),
+    recordedAt:iso(r.recorded_at),schemaVersion:1,actor:{type:r.actor_type,...(r.actor_id?{id:r.actor_id}:{})},
+    subject:{type:r.subject_type,id:r.subject_id},...(r.correlation_id?{correlationId:r.correlation_id}:{}),
+    ...(r.causation_id?{causationId:r.causation_id}:{}),...(r.fencing_context?{fencingContext:r.fencing_context}:{}),
+    ...(r.step_id?{stepId:r.step_id}:{}),...(r.payload?{payload:r.payload}:{})};
+}
+interface SummaryRow {
+ tenant_id:string;run_id:string;last_event_sequence:string;last_event_id:string|null;last_event_recorded_at:Date|string|null;
+ run_status:string|null;saga_status:string|null;saga_attempt:number;unresolved_steps:number;started_receipts:number;
+ uncertain_receipts:number;quarantined_slots:number;incomplete_sagas:number;blocked_recoveries:number;updated_at:Date|string;
+}
+interface ItemRow {
+ tenant_id:string;run_id:string;item_kind:RecoveryProjectionState["items"][number]["kind"];item_key:string;state:string;
+ attempt:number|null;first_unresolved_at:Date|string|null;last_transition_at:Date|string;last_event_sequence:string;
+ metadata:Record<string,string|number|boolean>;resolved_at:Date|string|null;
+}
+interface EscalationRow {
+ tenant_id:string;escalation_key:string;run_id:string;item_kind:RecoveryEscalation["itemKind"];item_key:string;
+ signal_kind:RecoveryEscalation["signalKind"];opened_at:Date|string;threshold_at:Date|string;observed_age_ms:string;
+ state:"open"|"resolved";resolved_at:Date|string|null;
+}
+const mapSummary=(r:SummaryRow):RecoveryRunProjection=>({
+ tenantId:r.tenant_id,runId:r.run_id,lastEventSequence:Number(r.last_event_sequence),lastEventId:r.last_event_id,
+ lastEventRecordedAt:r.last_event_recorded_at?iso(r.last_event_recorded_at):null,runStatus:r.run_status,sagaStatus:r.saga_status,
+ sagaAttempt:r.saga_attempt,unresolvedSteps:r.unresolved_steps,startedReceipts:r.started_receipts,
+ uncertainReceipts:r.uncertain_receipts,quarantinedSlots:r.quarantined_slots,incompleteSagas:r.incomplete_sagas,
+ blockedRecoveries:r.blocked_recoveries,updatedAt:iso(r.updated_at)});
+const mapItem=(r:ItemRow)=>({tenantId:r.tenant_id,runId:r.run_id,kind:r.item_kind,key:r.item_key,state:r.state,
+ ...(r.attempt!==null?{attempt:r.attempt}:{}),firstUnresolvedAt:r.first_unresolved_at?iso(r.first_unresolved_at):null,
+ lastTransitionAt:iso(r.last_transition_at),lastEventSequence:Number(r.last_event_sequence),metadata:r.metadata});
+const mapEscalation=(r:EscalationRow):RecoveryEscalation=>({tenantId:r.tenant_id,escalationKey:r.escalation_key,
+ runId:r.run_id,itemKind:r.item_kind,itemKey:r.item_key,signalKind:r.signal_kind,openedAt:iso(r.opened_at),
+ thresholdAt:iso(r.threshold_at),observedAgeMs:Number(r.observed_age_ms),state:r.state,resolvedAt:r.resolved_at?iso(r.resolved_at):null});
+
+export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore {
+ private readonly tx:PostgresTenantTransactionRunner;
+ constructor(pool:TenantSqlPool,readonly tenantId:string){if(!tenantId.trim())throw new Error("A trusted tenantId is required.");this.tx=new PostgresTenantTransactionRunner(pool,tenantId);}
+ private async lockRun(client:TenantSqlClient,runId:string):Promise<void>{
+  const r=await client.query("SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[runId,this.tenantId]);
+  if(!r.rows.length)throw new Error("Run is not visible in the current tenant.");
+ }
+ private async readJournal(client:TenantSqlClient,runId:string,through?:number):Promise<ExecutionEvent[]>{
+  const r=await client.query<EventRow>(`SELECT id,run_id,sequence,event_type,occurred_at,recorded_at,schema_version,
+   correlation_id,causation_id,actor_type,actor_id,subject_type,subject_id,fencing_context,step_id,payload
+   FROM ordinatio_execution_events WHERE tenant_id=$1 AND run_id=$2 AND ($3::bigint IS NULL OR sequence<=$3)
+   ORDER BY sequence`,[this.tenantId,runId,through??null]);
+  return r.rows.map(mapEvent);
+ }
+ private async load(client:TenantSqlClient,runId:string):Promise<RecoveryProjectionState|null>{
+  const s=await client.query<SummaryRow>("SELECT * FROM ordinatio_recovery_run_projections WHERE tenant_id=$1 AND run_id=$2",[this.tenantId,runId]);
+  if(!s.rows[0])return null;
+  const [i,e]=await Promise.all([
+   client.query<ItemRow>("SELECT * FROM ordinatio_recovery_items WHERE tenant_id=$1 AND run_id=$2",[this.tenantId,runId]),
+   client.query<EscalationRow>("SELECT * FROM ordinatio_recovery_escalations WHERE tenant_id=$1 AND run_id=$2",[this.tenantId,runId])]);
+  return {summary:mapSummary(s.rows[0]),items:i.rows.map(mapItem),escalations:e.rows.map(mapEscalation)};
+ }
+ private async persist(client:TenantSqlClient,state:RecoveryProjectionState,rebuilt=false):Promise<void>{
+  const s=state.summary;
+  await client.query(`INSERT INTO ordinatio_recovery_run_projections
+   (tenant_id,run_id,last_event_sequence,last_event_id,last_event_recorded_at,run_status,saga_status,saga_attempt,
+    unresolved_steps,started_receipts,uncertain_receipts,quarantined_slots,incomplete_sagas,blocked_recoveries,rebuilt_at,updated_at)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $15 THEN NOW() ELSE NULL END,$16)
+   ON CONFLICT(tenant_id,run_id) DO UPDATE SET last_event_sequence=EXCLUDED.last_event_sequence,last_event_id=EXCLUDED.last_event_id,
+    last_event_recorded_at=EXCLUDED.last_event_recorded_at,run_status=EXCLUDED.run_status,saga_status=EXCLUDED.saga_status,
+    saga_attempt=EXCLUDED.saga_attempt,unresolved_steps=EXCLUDED.unresolved_steps,started_receipts=EXCLUDED.started_receipts,
+    uncertain_receipts=EXCLUDED.uncertain_receipts,quarantined_slots=EXCLUDED.quarantined_slots,
+    incomplete_sagas=EXCLUDED.incomplete_sagas,blocked_recoveries=EXCLUDED.blocked_recoveries,
+    rebuilt_at=CASE WHEN $15 THEN NOW() ELSE ordinatio_recovery_run_projections.rebuilt_at END,updated_at=EXCLUDED.updated_at`,
+   [this.tenantId,s.runId,s.lastEventSequence,s.lastEventId,s.lastEventRecordedAt,s.runStatus,s.sagaStatus,s.sagaAttempt,
+    s.unresolvedSteps,s.startedReceipts,s.uncertainReceipts,s.quarantinedSlots,s.incompleteSagas,s.blockedRecoveries,rebuilt,s.updatedAt]);
+  for(const item of state.items){
+   await client.query(`INSERT INTO ordinatio_recovery_items
+    (tenant_id,run_id,item_kind,item_key,state,attempt,first_unresolved_at,last_transition_at,last_event_sequence,metadata,resolved_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,CASE WHEN $7::timestamptz IS NULL THEN $8 ELSE NULL END)
+    ON CONFLICT(tenant_id,run_id,item_kind,item_key) DO UPDATE SET state=EXCLUDED.state,attempt=EXCLUDED.attempt,
+     first_unresolved_at=EXCLUDED.first_unresolved_at,last_transition_at=EXCLUDED.last_transition_at,
+     last_event_sequence=EXCLUDED.last_event_sequence,metadata=EXCLUDED.metadata,resolved_at=EXCLUDED.resolved_at
+    WHERE ordinatio_recovery_items.last_event_sequence<=EXCLUDED.last_event_sequence`,
+    [this.tenantId,item.runId,item.kind,item.key,item.state,item.attempt??null,item.firstUnresolvedAt,item.lastTransitionAt,
+     item.lastEventSequence,JSON.stringify(item.metadata)]);
+  }
+ }
+ async applyOutboxClaim(claim:ExecutionOutboxClaim):Promise<"applied"|"duplicate">{
+  if(claim.tenantId!==this.tenantId)throw new Error("Recovery projection tenant mismatch.");
+  return this.tx.run(async client=>{
+   await this.lockRun(client,claim.event.runId);
+   let state=await this.load(client,claim.event.runId);
+   if(state&&claim.event.sequence<=state.summary.lastEventSequence){
+    if(claim.event.sequence===state.summary.lastEventSequence&&claim.event.id===state.summary.lastEventId)return "duplicate";
+    throw new Error("Outbox event is stale or conflicts with the projection checkpoint.");
+   }
+   if(!state||claim.event.sequence!==state.summary.lastEventSequence+1){
+    state=emptyRecoveryProjection(this.tenantId,claim.event.runId);
+    for(const event of await this.readJournal(client,claim.event.runId,claim.event.sequence))reduceRecoveryEvent(state,event,this.tenantId);
+    if(state.summary.lastEventSequence!==claim.event.sequence||state.summary.lastEventId!==claim.event.id)
+     throw new Error("Journal bootstrap did not reach the claimed outbox event.");
+    await this.persist(client,state,true);
+    return "applied";
+   }
+   reduceRecoveryEvent(state,claim.event,this.tenantId);
+   await this.persist(client,state);
+   return "applied";
+  });
+ }
+ async rebuildRunProjection(runId:string):Promise<RecoveryRunProjection>{
+  return this.tx.run(async client=>{
+   await this.lockRun(client,runId);
+   const state=emptyRecoveryProjection(this.tenantId,runId);
+   for(const event of await this.readJournal(client,runId))reduceRecoveryEvent(state,event,this.tenantId);
+   await client.query("UPDATE ordinatio_recovery_items SET state='resolved',first_unresolved_at=NULL,resolved_at=NOW() WHERE tenant_id=$1 AND run_id=$2",[this.tenantId,runId]);
+   await this.persist(client,state,true);
+   return state.summary;
+  });
+ }
+ async evaluateEscalations(now=new Date(),batchSize=100):Promise<number>{
+  if(!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>1000)throw new Error("batchSize must be between 1 and 1000.");
+  return this.tx.run(async client=>{
+   const p=await client.query<{started_receipt_after_ms:string|null;uncertain_receipt_after_ms:string|null;quarantined_slot_after_ms:string|null;incomplete_saga_after_ms:string|null;recovery_blocked_after_ms:string|null;enabled:boolean}>(
+    "SELECT * FROM ordinatio_recovery_escalation_policies WHERE tenant_id=$1",[this.tenantId]);
+   const policy=p.rows[0];if(!policy||!policy.enabled)return 0;
+   const threshold:Record<string,string|null>={started_receipt:policy.started_receipt_after_ms,uncertain_receipt:policy.uncertain_receipt_after_ms,
+    quarantined_slot:policy.quarantined_slot_after_ms,incomplete_saga:policy.incomplete_saga_after_ms,recovery_blocked:policy.recovery_blocked_after_ms};
+   const rows=await client.query<ItemRow>(`SELECT * FROM ordinatio_recovery_items WHERE tenant_id=$1 AND first_unresolved_at IS NOT NULL
+    ORDER BY first_unresolved_at LIMIT $2`,[this.tenantId,batchSize]);
+   let changed=0;
+   for(const row of rows.rows){
+    const item=mapItem(row),signal=signalFor(item),duration=signal?threshold[signal.kind]:null;
+    if(!signal||duration===null)continue;
+    const age=Math.max(0,now.getTime()-Date.parse(item.firstUnresolvedAt!)),ms=Number(duration);
+    if(age<ms)continue;
+    const key=JSON.stringify([this.tenantId,item.runId,item.kind,item.key,signal.kind]);
+    const r=await client.query(`INSERT INTO ordinatio_recovery_escalations
+     (tenant_id,escalation_key,run_id,item_kind,item_key,signal_kind,opened_at,threshold_at,observed_age_ms,state)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'open')
+     ON CONFLICT(tenant_id,escalation_key) DO UPDATE SET observed_age_ms=EXCLUDED.observed_age_ms
+     WHERE ordinatio_recovery_escalations.state='open' RETURNING escalation_key`,
+     [this.tenantId,key,item.runId,item.kind,item.key,signal.kind,now.toISOString(),
+      new Date(Date.parse(item.firstUnresolvedAt!)+ms).toISOString(),age]);
+    if(r.rows.length)changed++;
+   }
+   return changed;
+  });
+ }
+ async getRunProjection(runId:string):Promise<RecoveryProjectionState|null>{
+  return this.tx.run(client=>this.load(client,runId));
+ }
+ async listOpenEscalations(limit=100):Promise<RecoveryEscalation[]>{
+  if(!Number.isSafeInteger(limit)||limit<1||limit>1000)throw new Error("limit must be between 1 and 1000.");
+  return this.tx.run(async client=>{
+   const r=await client.query<EscalationRow>("SELECT * FROM ordinatio_recovery_escalations WHERE tenant_id=$1 AND state='open' ORDER BY opened_at LIMIT $2",[this.tenantId,limit]);
+   return r.rows.map(mapEscalation);
+  });
+ }
+}
