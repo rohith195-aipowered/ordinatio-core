@@ -103,11 +103,11 @@ export async function recoverInterruptedSagas(
       const latest = lifecycle.at(-1);
       if (latest?.type !== "saga.started" ||
           (latest.payload?.trigger !== "forward_failure" && latest.payload?.trigger !== "recovery")) continue;
+      await appendLifecycle(run, lease, "recovery.started", { recoveryKind: "saga", workerId: dependencies.workerId });
       if (run.steps.some((step) => step.status === "running" || step.status === "interrupted")) {
-        outcomes.push({
-          runId: run.id, status: "interrupted",
-          reason: "Forward steps still have uncertain outcomes; reconcile them before saga compensation.",
-        });
+        const reason = "Forward steps still have uncertain outcomes; reconcile them before saga compensation.";
+        await appendLifecycle(run, lease, "recovery.blocked", { recoveryKind: "saga", reason, automaticRetry: false });
+        outcomes.push({ runId: run.id, status: "interrupted", reason });
         continue;
       }
 
@@ -128,6 +128,7 @@ export async function recoverInterruptedSagas(
           automaticRetry: false,
           reason,
         });
+        await appendLifecycle(run, lease, "recovery.blocked", { recoveryKind: "saga", reason, automaticRetry: false });
         outcomes.push({ runId: run.id, status: "interrupted", reason });
         continue;
       }
@@ -163,6 +164,14 @@ export async function recoverInterruptedSagas(
         ...(result.admissionBlocked ? { admissionBlocked: true, providerInvoked: false } : {}),
         ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
       });
+      if (result.status === "compensated") {
+        await appendLifecycle(run, lease, "recovery.completed", { recoveryKind: "saga", sagaAttempt: attempt, status: result.status });
+      } else {
+        await appendLifecycle(run, lease, "recovery.blocked", {
+          recoveryKind: "saga", sagaAttempt: attempt, status: result.status,
+          ...(result.reason ? { reason: result.reason } : {}), automaticRetry: false,
+        });
+      }
       outcomes.push({
         runId: run.id,
         status: result.status === "compensated" ? "compensated" : result.status,
@@ -207,6 +216,11 @@ export async function recoverInterruptedRuns(
       const run = await store.getRun(candidate.id);
       if (!run || (run.status !== "running" && !run.steps.some((step) => step.status === "running"))) continue;
 
+      run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+      await store.appendRunEvent(run, {
+        id: createId(), runId: run.id, type: "recovery.started", occurredAt: run.updatedAt,
+        payload: { recoveryKind: "forward", workerId: options.workerId },
+      }, lease);
       const runningSteps = run.steps.filter((step) => step.status === "running");
       const recoveredCompletedStepIds: string[] = [];
       const interruptedStepIds: string[] = [];
@@ -257,6 +271,13 @@ export async function recoverInterruptedRuns(
       };
       // Lease-fenced append persists the recovered snapshot and event atomically.
       await store.appendRunEvent(run, event, lease);
+      run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
+      await store.appendRunEvent(run, {
+        id: createId(), runId: run.id,
+        type: interruptedStepIds.length > 0 ? "recovery.blocked" : "recovery.completed",
+        occurredAt: run.updatedAt,
+        payload: { recoveryKind: "forward", recoveredCompletedStepIds, interruptedStepIds, automaticRetry: false },
+      }, lease);
       recovered.push(run);
     } finally {
       await store.releaseLease(lease);
