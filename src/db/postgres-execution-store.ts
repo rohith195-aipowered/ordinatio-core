@@ -579,6 +579,15 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally { client.release(); }
   }
 
+  async appendOperatorActionEventInTransaction(
+    client: TenantSqlClient,
+    event: Omit<ExecutionEvent, "sequence">,
+  ): Promise<ExecutionEvent> {
+    if (event.actor?.type !== "operator") throw new Error("Operator action audit events require trusted operator attribution.");
+    const appended = await this.eventWriter.append(client, this.tenantId, event);
+    return appended.event;
+  }
+
   async getRunInTransaction(client: TenantSqlClient, runId: string): Promise<RunRecord | null> {
     const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
       "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2",
