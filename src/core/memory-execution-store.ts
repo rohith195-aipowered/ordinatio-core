@@ -15,8 +15,9 @@ export class MemoryExecutionStore implements ExecutionStore {
     if (lease && !(await this.isLeaseActive(lease))) throw new Error("Worker lease lost; stale worker write rejected.");
     assertCurrentRunSnapshot(run);
     const current = this.events.get(run.id) ?? [];
-    const existing = current.find((item) => item.id === event.id);
+    const existing = [...this.events.values()].flat().find((item) => item.id === event.id);
     if (existing) {
+      if (existing.runId !== run.id) throw new Error("Execution event ID is already assigned to another run.");
       if (!sameExecutionEvent(existing, event)) throw new Error("Execution event ID collision: the same ID was submitted with different content.");
       return structuredClone(existing);
     }
