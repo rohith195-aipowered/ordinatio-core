@@ -42,6 +42,12 @@ The forward/compensation order is availability → slot reservation → rate adm
 
 The implementation includes the core contract, registry metadata, PostgreSQL adapter/migration, memory adapter, forward and saga integration, worker/recovery/reference-host wiring, and unit/PostgreSQL integration coverage. CI #480 passed typecheck, the full test suite, PostgreSQL 16 integration, and production build on the final code-hardening commit; CI #481 passed on the latest documentation commit. It does not enforce provider-global quotas across tenants. A separate append-only slot event journal/metrics, quarantine-age escalation, and provider-specific authoritative recovery adapters remain follow-up work. PR #17 was merged after explicit approval.
 
+## GAP-011A — Durable execution event journal
+
+The existing per-run journal now has a versioned envelope for recording time, correlation and causation, actor, subject, and fencing context. Migration `013_durable_execution_event_journal.sql` backfills legacy rows and adds tenant-scoped correlation/type-time indexes. Event IDs are idempotent on the memory and PostgreSQL append paths: a retry with identical content returns the original event, while a content collision is rejected. The runtime database role is restricted to reading and appending journal rows and cannot delete runs (which would cascade-delete history).
+
+This slice establishes the event contract and append-only persistence boundary. The transactional outbox, delivery workers, rebuildable projections, and operator audit/recovery APIs remain subsequent GAP-011 work.
+
 ## Current engineering slice
 
 - Structured objective and success-criteria contract
@@ -149,7 +155,7 @@ pnpm dev
 
 ## PostgreSQL setup
 
-Apply migrations `001_execution_store.sql` through `011_capability_admission.sql` in order. Construct `PostgresEvidenceStore` with a `pg.Pool` and the authenticated tenant ID when storing evidence. Evidence artifacts and verification decisions are immutable, tenant-scoped, and hash-bound. Construct `PostgresExecutionStore with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
+Apply migrations `001_execution_store.sql` through `013_durable_execution_event_journal.sql` in order. Construct `PostgresEvidenceStore` with a `pg.Pool` and the authenticated tenant ID when storing evidence. Evidence artifacts and verification decisions are immutable, tenant-scoped, and hash-bound. Construct `PostgresExecutionStore with a `pg.Pool` and the authenticated tenant ID: `new PostgresExecutionStore(pool, trustedTenantId)`. The adapter binds tenant context to each checked-out connection and clears it before returning the connection to the pool. The caller owns the pool lifecycle. Use a non-superuser database role for application traffic; PostgreSQL superusers bypass row-level security.
 
 ## Capability-aware policy intelligence
 
