@@ -209,7 +209,7 @@ export class OperatorRecoveryService {
       if(claim.kind==="response_expired")throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED","The original response was redacted; this action will not be repeated.",410);
       if(claim.kind==="conflict")throw new OperatorActionError("IDEMPOTENCY_KEY_CONFLICT","This idempotency key belongs to a different operator action.",409);
       if(claim.kind==="replay"||claim.kind==="in_progress")return {status:claim.response.status,payload:claim.response.payload as unknown as {
-        status:number;payload:{action:"resume_saga";operationId:string;runId:string;state:"accepted"}};
+        action:"resume_saga";operationId:string;runId:string;state:"accepted"}};
       }
       const run=await this.execution.getRunInTransaction(client,request.runId);
       if(!run)throw new OperatorActionError("NOT_FOUND","Run not found.",404);
@@ -231,7 +231,8 @@ export class OperatorRecoveryService {
 
   async getSagaResumeOperationStatus(context: OperatorContext, operationId: string): Promise<{
     operationId:string;runId:string;state:"in_progress"|"completed"|"rejected"|"failed";
-    responseStatus:number|null;responsePayload:Record<string,unknown>|null;eventIds:string[];
+    acceptedResponseStatus:number|null;acceptedResponsePayload:Record<string,unknown>|null;
+    resultStatus:number|null;resultPayload:Record<string,unknown>|null;eventIds:string[];
   }> {
     assertContext(context,this.tenantId);
     if(!(await this.authorizer.authorize(context,"saga.resume",{}))){
@@ -244,7 +245,8 @@ export class OperatorRecoveryService {
       if(operation.responsePayload===null)throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED","The operation response was redacted.",410);
       return {operationId:operation.operationId,runId:operation.targetRunId,
         state:operation.state as "in_progress"|"completed"|"rejected"|"failed",
-        responseStatus:operation.responseStatus,responsePayload:operation.responsePayload,eventIds:operation.resultEventIds};
+        acceptedResponseStatus:operation.responseStatus,acceptedResponsePayload:operation.responsePayload,
+        resultStatus:operation.operationResultStatus,resultPayload:operation.operationResultPayload,eventIds:operation.resultEventIds};
     });
   }
 
