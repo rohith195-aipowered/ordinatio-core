@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OperatorSagaResumeWorker } from "../src/core/operator-saga-resume-worker.js";
 import type { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
 import type { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
+import type { SagaCompensationResult } from "../src/core/saga.js";
 
 const resume = vi.hoisted(() => vi.fn());
 vi.mock("../src/core/control-plane.js", () => ({ resumeSagaCompensation: resume }));
 
-function setup(initialEvents: Array<Record<string, unknown>> = [], result = {
+function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaCompensationResult = {
   status: "compensated" as const, compensatedStepIds: ["step-a"], skippedReadOnlyStepIds: [],
 }) {
   const events = [...initialEvents];
