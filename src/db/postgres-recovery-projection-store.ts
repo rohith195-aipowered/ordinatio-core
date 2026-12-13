@@ -117,8 +117,11 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
    await this.lockRun(client,claim.event.runId);
    let state=await this.load(client,claim.event.runId);
    if(state&&claim.event.sequence<=state.summary.lastEventSequence){
-    if(claim.event.sequence===state.summary.lastEventSequence&&claim.event.id===state.summary.lastEventId)return "duplicate";
-    throw new Error("Outbox event is stale or conflicts with the projection checkpoint.");
+    const historical=await client.query<{id:string}>(
+     "SELECT id FROM ordinatio_execution_events WHERE tenant_id=$1 AND run_id=$2 AND sequence=$3",
+     [this.tenantId,claim.event.runId,claim.event.sequence]);
+    if(historical.rows[0]?.id===claim.event.id)return "duplicate";
+    throw new Error("Outbox event is stale or conflicts with the authoritative journal.");
    }
    if(!state||claim.event.sequence!==state.summary.lastEventSequence+1){
     state=emptyRecoveryProjection(this.tenantId,claim.event.runId);
