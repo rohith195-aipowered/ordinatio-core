@@ -11,14 +11,38 @@ ALTER TABLE ordinatio_execution_events
   ADD COLUMN IF NOT EXISTS fencing_context JSONB;
 
 UPDATE ordinatio_execution_events
-SET recorded_at = occurred_at,
-    subject_id = run_id
+SET recorded_at = COALESCE(recorded_at, occurred_at),
+    subject_type = CASE WHEN step_id IS NOT NULL THEN 'step' ELSE 'run' END,
+    subject_id = COALESCE(subject_id, step_id, run_id)
 WHERE recorded_at IS NULL OR subject_id IS NULL;
 
 ALTER TABLE ordinatio_execution_events
   ALTER COLUMN recorded_at SET DEFAULT clock_timestamp(),
   ALTER COLUMN recorded_at SET NOT NULL,
   ALTER COLUMN subject_id SET NOT NULL;
+
+-- Older write paths (saveRun and atomic operator reconciliation) intentionally keep
+-- their legacy INSERT column list. Fill subject provenance for those inserts here.
+CREATE OR REPLACE FUNCTION ordinatio_execution_event_subject_defaults()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  IF NEW.subject_id IS NULL THEN
+    IF NEW.step_id IS NOT NULL THEN
+      NEW.subject_type := 'step';
+      NEW.subject_id := NEW.step_id;
+    ELSE
+      NEW.subject_type := 'run';
+      NEW.subject_id := NEW.run_id;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS ordinatio_execution_event_subject_defaults_trigger ON ordinatio_execution_events;
+CREATE TRIGGER ordinatio_execution_event_subject_defaults_trigger
+BEFORE INSERT ON ordinatio_execution_events
+FOR EACH ROW EXECUTE FUNCTION ordinatio_execution_event_subject_defaults();
 
 ALTER TABLE ordinatio_execution_events
   ADD CONSTRAINT ordinatio_events_schema_version_check CHECK (schema_version = 1),
