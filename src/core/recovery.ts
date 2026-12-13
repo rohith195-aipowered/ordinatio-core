@@ -170,7 +170,9 @@ export async function recoverInterruptedSagas(
       } else {
         await appendLifecycle(run, lease, "recovery.blocked", {
           recoveryKind: "saga", sagaAttempt: attempt, status: result.status,
-          ...(result.reason ? { reason: result.reason } : {}), automaticRetry: false,
+          ...(result.reason ? { reason: result.reason } : {}),
+          ...(result.admissionBlocked ? { admissionBlocked: true, providerInvoked: false } : {}),
+          automaticRetry: false,
         });
       }
       outcomes.push({
