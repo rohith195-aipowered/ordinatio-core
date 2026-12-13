@@ -45,6 +45,7 @@ The key is deliberately not derived from operator/action/run because the same op
 | `response_redacted_at` | nullable timestamp; marks same-row tombstone after explicit response-payload redaction |
 | `claim_generation` | NOT NULL non-negative fencing generation |
 | `lease_owner`, `lease_expires_at` | nullable paired fields for fenced long-running operation ownership |
+| `available_at` | nullable dispatch/recovery time; null parks an operation pending explicit operator reconciliation; an expired lease remains reclaimable |
 | `created_at`, `updated_at`, `completed_at` | database timestamps |
 
 Constraints and indexes:
