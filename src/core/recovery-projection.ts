@@ -5,7 +5,7 @@ export type RecoveryItemKind = "step" | "receipt" | "slot" | "saga" | "recovery"
 export type RecoverySignalKind = "started_receipt" | "uncertain_receipt" | "quarantined_slot" | "incomplete_saga" | "recovery_blocked";
 export interface RecoveryItem {
   tenantId: string; runId: string; kind: RecoveryItemKind; key: string; state: string;
-  attempt?: number; firstUnresolvedAt: string | null; lastTransitionAt: string;
+  attempt?: number; firstUnresolvedAt: string | null; conditionSinceAt: string | null; lastTransitionAt: string;
   lastEventSequence: number; metadata: Record<string, string | number | boolean>;
 }
 export interface RecoveryRunProjection {
@@ -86,6 +86,11 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
       tenantId, runId: event.runId, kind: itemKind, key: itemKey, state: next,
       ...(attempt !== undefined ? { attempt } : prior?.attempt !== undefined ? { attempt: prior.attempt } : {}),
       firstUnresolvedAt: unresolved ? (prior?.firstUnresolvedAt ?? at) : null,
+      conditionSinceAt: unresolved
+        ? (prior && (prior.state===next ||
+            (itemKind==="saga" && ["started","interrupted"].includes(prior.state) && ["started","interrupted"].includes(next)))
+            ? (prior.conditionSinceAt ?? at) : at)
+        : null,
       lastTransitionAt: at, lastEventSequence: event.sequence, metadata,
     };
     if (i >= 0) state.items[i] = item; else state.items.push(item);
@@ -141,8 +146,8 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
   state.summary.incompleteSagas = state.items.filter(x => x.kind === "saga" && x.firstUnresolvedAt !== null).length;
   state.summary.blockedRecoveries = state.items.filter(x => x.kind === "recovery" && x.state === "blocked").length;
   const earliest = (kind: RecoverySignalKind): string | null => state.items
-    .filter(item => signalFor(item)?.kind === kind && item.firstUnresolvedAt !== null)
-    .map(item => item.firstUnresolvedAt!)
+    .filter(item => signalFor(item)?.kind === kind && item.conditionSinceAt !== null)
+    .map(item => item.conditionSinceAt!)
     .sort((a,b)=>Date.parse(a)-Date.parse(b))[0] ?? null;
   state.summary.earliestStartedReceiptAt=earliest("started_receipt");
   state.summary.earliestUncertainReceiptAt=earliest("uncertain_receipt");
