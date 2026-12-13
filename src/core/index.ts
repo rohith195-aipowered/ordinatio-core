@@ -23,3 +23,6 @@ export * from "./evidence.js";
 export * from "./capability-admission.js";
 
 export * from "./execution-outbox.js";
+
+export * from "./recovery-projection.js";
+export * from "./memory-recovery-projection-store.js";
