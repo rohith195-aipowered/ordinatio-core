@@ -114,7 +114,7 @@ describe("saga crash recovery invariants", () => {
     expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ originalStepId: "create-a" }), expect.anything());
     expect(await store.getCapabilityReceipt(keyB, 1)).toMatchObject({ status: "completed" });
     expect(await store.getCapabilityReceipt(`${run.id}:create-a:compensation`, 1)).toMatchObject({ status: "completed" });
-    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("recovery.completed");
   });
 
   it("never replays a compensation whose receipt was started when the process died", async () => {
@@ -133,7 +133,7 @@ describe("saga crash recovery invariants", () => {
     expect(outcomes[0]?.reason).toMatch(/operator reconciliation/i);
     expect(cancel).not.toHaveBeenCalled();
     expect(await store.getCapabilityReceipt(keyB, 1)).toMatchObject({ status: "started" });
-    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.interrupted");
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("recovery.blocked");
   });
 
   it("integrates saga recovery into the worker startup hook", async () => {
@@ -147,7 +147,7 @@ describe("saga crash recovery invariants", () => {
     const outcomes = await worker.recoverSagasOnStartup(dependencies(cancel));
     expect(outcomes).toMatchObject([{ runId: run.id, status: "compensated" }]);
     expect(cancel).toHaveBeenCalledTimes(2);
-    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("recovery.completed");
   });
 
   it("allows only one startup recovery worker to compensate a run", async () => {
@@ -187,7 +187,7 @@ describe("saga crash recovery invariants", () => {
     const outcomes = await worker.recoverSagasOnStartup(dependencies(cancel));
     expect(outcomes).toMatchObject([{ runId: run.id, status: "compensated" }]);
     expect(cancel).toHaveBeenCalledTimes(2);
-    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("recovery.completed");
   });
 
   it("finishes the saga journal when every compensation receipt completed before the crash", async () => {
@@ -207,6 +207,6 @@ describe("saga crash recovery invariants", () => {
     expect(outcomes[0]).toMatchObject({ runId: run.id, status: "compensated" });
     expect(outcomes[0]?.result?.compensatedStepIds).toEqual(["create-b", "create-a"]);
     expect(cancel).not.toHaveBeenCalled();
-    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("saga.completed");
+    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("recovery.completed");
   });
 });
