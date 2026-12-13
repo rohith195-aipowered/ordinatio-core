@@ -168,6 +168,8 @@ export class OperatorRecoveryService {
     if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
     const afterSequence = page.afterSequence ?? 0;
     const limit = page.limit ?? 50;
+    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) throw new Error("Audit cursor sequence must be a non-negative integer.");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Audit page limit must be between 1 and 100.");
     const result = await this.execution.listEventsPage(runId, afterSequence, limit);
     const allowed = ["attempt","sagaAttempt","outcome","reasonCode","trigger","admissionBlocked","providerInvoked","compensationAttempt","nextAttempt"] as const;
     const entries = result.events.map((event): OperatorAuditEntry => {
