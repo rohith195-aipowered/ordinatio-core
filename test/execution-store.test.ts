@@ -98,10 +98,12 @@ describe("ExecutionStore and recovery", () => {
     });
     expect(recovered[0]?.steps[0]?.status).toBe("interrupted");
     expect(recovered[0]?.steps[0]?.error).toMatch(/integrity checks/i);
-    expect((await store.listEvents(run.id)).at(-1)).toMatchObject({
+    const history = await store.listEvents(run.id);
+    expect(history.find(event => event.type === "run.recovered")).toMatchObject({
       type: "run.recovered",
       payload: { recoveredCompletedStepIds: [], interruptedStepIds: ["send"], automaticRetry: false },
     });
+    expect(history.at(-1)?.type).toBe("recovery.blocked");
   });
 
   it("atomically allocates unique event sequences for concurrent appends", async () => {
