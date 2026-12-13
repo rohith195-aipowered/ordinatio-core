@@ -137,6 +137,8 @@ integration("PostgresExecutionStore integration", () => {
     await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-one`,runId:isolatedRunId,type:"run.created",occurredAt:new Date().toISOString()});
     await store.appendRunEvent({...isolatedRun,updatedAt:new Date(Date.now()+1).toISOString()},
       {id:`${isolatedRunId}-two`,runId:isolatedRunId,type:"run.started",occurredAt:new Date().toISOString()});
+    await store.appendRunEvent({...isolatedRun,updatedAt:new Date(Date.now()+2).toISOString()},
+      {id:`${isolatedRunId}-three`,runId:isolatedRunId,type:"run.succeeded",occurredAt:new Date().toISOString()});
     const first=await outbox.claimOutboxBatch("outbox-worker-a",10,30_000);
     expect(first).toHaveLength(1);
     expect(first[0]?.event.sequence).toBe(1);
@@ -151,10 +153,19 @@ integration("PostgresExecutionStore integration", () => {
     expect(BigInt(reclaimed[0]!.claimGeneration)).toBeGreaterThan(BigInt(second[0]!.claimGeneration));
     expect(await outbox.acknowledgeOutbox(second[0]!)).toBe(false);
     expect(await outbox.acknowledgeOutbox(reclaimed[0]!)).toBe(true);
+    const third=await outbox.claimOutboxBatch("outbox-worker-d",10,30_000);
+    expect(third).toHaveLength(1);
+    expect(third[0]?.event.sequence).toBe(3);
+    await pool.query("UPDATE ordinatio_execution_outbox SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE event_id=$1",[third[0]!.event.id]);
+    const expiredReclaim=await outbox.claimOutboxBatch("outbox-worker-e",10,30_000);
+    expect(expiredReclaim).toHaveLength(1);
+    expect(BigInt(expiredReclaim[0]!.claimGeneration)).toBeGreaterThan(BigInt(third[0]!.claimGeneration));
+    expect(await outbox.acknowledgeOutbox(third[0]!)).toBe(false);
+    expect(await outbox.acknowledgeOutbox(expiredReclaim[0]!)).toBe(true);
     const rows=await pool.query<{published:number;total:number}>(
       `SELECT COUNT(*) FILTER(WHERE published_at IS NOT NULL)::integer AS published,
               COUNT(*)::integer AS total FROM ordinatio_execution_outbox WHERE run_id=$1`,[isolatedRunId]);
-    expect(rows.rows[0]).toEqual({published:2,total:2});
+    expect(rows.rows[0]).toEqual({published:3,total:3});
     await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
   });
 
