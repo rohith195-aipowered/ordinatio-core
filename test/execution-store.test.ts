@@ -111,6 +111,26 @@ describe("ExecutionStore and recovery", () => {
     expect((await store.listEvents(run.id)).map((event) => event.sequence)).toEqual([1, 2, 3]);
   });
 
+  it("publishes memory outbox entries in run order and rejects stale delivery acknowledgements", async () => {
+    const store=new MemoryExecutionStore("tenant-a");
+    await store.saveRun(run,{id:"outbox-event-1",runId:run.id,sequence:1,type:"run.started",occurredAt:run.updatedAt});
+    await store.appendRunEvent(run,{id:"outbox-event-2",runId:run.id,type:"step.started",occurredAt:run.updatedAt,stepId:"send"});
+    const first=await store.claimOutboxBatch("worker-a",10,30_000);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.event.sequence).toBe(1);
+    expect(await store.claimOutboxBatch("worker-b",10,30_000)).toHaveLength(0);
+    expect(await store.acknowledgeOutbox(first[0]!)).toBe(true);
+    const second=await store.claimOutboxBatch("worker-b",10,30_000);
+    expect(second).toHaveLength(1);
+    expect(second[0]?.event.sequence).toBe(2);
+    expect(await store.retryOutbox(second[0]!,0,"temporary failure")).toBe(true);
+    const reclaimed=await store.claimOutboxBatch("worker-c",10,30_000);
+    expect(reclaimed).toHaveLength(1);
+    expect(BigInt(reclaimed[0]!.claimGeneration)).toBeGreaterThan(BigInt(second[0]!.claimGeneration));
+    expect(await store.acknowledgeOutbox(second[0]!)).toBe(false);
+    expect(await store.acknowledgeOutbox(reclaimed[0]!)).toBe(true);
+  });
+
   it("rejects event sequence gaps", async () => {
     const store = new MemoryExecutionStore();
     await expect(store.saveRun(run, {

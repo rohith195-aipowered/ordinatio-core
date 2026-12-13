@@ -4,7 +4,8 @@ import type {
 } from "../core/capability-concurrency.js";
 import { validateCapabilityConcurrencyLimit } from "../core/capability-concurrency.js";
 import { PostgresTenantTransactionRunner, type TenantSqlClient, type TenantSqlPool } from "./postgres-tenant-transaction.js";
-import type { CapabilityResult } from "../core/types.js";
+import type { CapabilityResult, ExecutionEvent, ExecutionEventType, ExecutionSubjectType } from "../core/types.js";
+import { PostgresExecutionEventWriter } from "./postgres-execution-event-writer.js";
 
 interface PolicyRow {
   max_concurrent: number;
@@ -24,6 +25,7 @@ interface SlotRow {
  * Every paired slot/receipt transition shares one transaction and tenant RLS context.
  */
 export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrencyStore {
+  private readonly eventWriter = new PostgresExecutionEventWriter();
   private readonly transactions: PostgresTenantTransactionRunner;
 
   constructor(private readonly pool: TenantSqlPool, readonly tenantId: string) {
@@ -32,6 +34,28 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
 
   private assertTenant(tenantId: string): void {
     if (tenantId !== this.tenantId) throw new Error("Capability concurrency tenant mismatch.");
+  }
+
+  private async lockRun(client: TenantSqlClient, runId: string): Promise<void> {
+    const result = await client.query<{ id: string }>(
+      "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
+      [runId,this.tenantId],
+    );
+    if (!result.rows[0]) throw new Error("Capability invocation run is not visible in the current tenant.");
+  }
+
+  private async appendTransition(
+    client: TenantSqlClient,
+    input: { runId: string; type: ExecutionEventType; subjectType: ExecutionSubjectType; subjectId: string;
+      stepId: string; payload?: Record<string, unknown>; fencingContext?: ExecutionEvent["fencingContext"];
+      actor?: ExecutionEvent["actor"] },
+  ): Promise<void> {
+    await this.eventWriter.append(client,this.tenantId,{
+      id: crypto.randomUUID(),runId:input.runId,type:input.type,occurredAt:new Date().toISOString(),
+      actor:input.actor ?? {type:"runtime"},subject:{type:input.subjectType,id:input.subjectId},
+      stepId:input.stepId,...(input.payload ? {payload:input.payload} : {}),
+      ...(input.fencingContext ? {fencingContext:input.fencingContext} : {}),
+    });
   }
 
   private async lockPolicy(client: TenantSqlClient, input: Pick<CapabilityInvocationIdentity, "tenantId" | "capabilityId" | "capabilityVersion">): Promise<PolicyRow | null> {
@@ -111,6 +135,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
     if (![input.capabilityId,input.capabilityVersion,input.runId,input.stepId,input.receiptKey,input.payloadHash].every(v=>typeof v==="string"&&v.trim()) ||
         !Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("Invalid capability invocation identity.");
     return this.transactions.run(async client => {
+      await this.lockRun(client,input.runId);
       const policy = await this.lockPolicy(client, input);
       if (!policy || !policy.enabled) return { status: "unconfigured" } as const;
 
@@ -157,12 +182,18 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
         [crypto.randomUUID(),this.tenantId,input.capabilityId,input.capabilityVersion,input.runId,input.stepId,input.attempt,
           input.kind,input.receiptKey,input.payloadHash,token,policy.lease_duration_ms,policy.recovery_grace_period_ms],
       );
-      return { status: "reserved", reservation: this.mapSlot(inserted.rows[0]!) } as const;
+      const reservation = this.mapSlot(inserted.rows[0]!);
+      await this.appendTransition(client,{runId:input.runId,type:"slot.reserved",subjectType:"slot",
+        subjectId:reservation.slotId,stepId:input.stepId,
+        payload:{capabilityId:input.capabilityId,capabilityVersion:input.capabilityVersion,attempt:input.attempt,invocationKind:input.kind},
+        fencingContext:{capabilityId:input.capabilityId,capabilityVersion:input.capabilityVersion,slotId:reservation.slotId,fencingToken:reservation.fencingToken}});
+      return { status: "reserved", reservation } as const;
     });
   }
 
   async activate(reservation: CapabilitySlotReservation): Promise<CapabilitySlotReservation> {
     return this.transactions.run(async client => {
+      await this.lockRun(client,reservation.runId);
       const policy = await this.lockPolicy(client, reservation);
       if (!policy?.enabled) throw new Error("Capability concurrency policy is missing or disabled; activation fails closed.");
       const slot = await this.lockSlot(client, reservation);
@@ -181,12 +212,19 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
         [slot.slot_id,this.tenantId,slot.fencing_token],
       );
       if (!updated.rows[0]) throw new Error("Capability slot activation lost its reservation.");
-      return this.mapSlot(updated.rows[0]);
+      const active=this.mapSlot(updated.rows[0]);
+      const fencingContext={capabilityId:active.capabilityId,capabilityVersion:active.capabilityVersion,slotId:active.slotId,fencingToken:active.fencingToken};
+      await this.appendTransition(client,{runId:active.runId,type:"receipt.started",subjectType:"receipt",
+        subjectId:active.receiptKey,stepId:active.stepId,payload:{attempt:active.attempt,invocationKind:active.kind},fencingContext});
+      await this.appendTransition(client,{runId:active.runId,type:"slot.activated",subjectType:"slot",
+        subjectId:active.slotId,stepId:active.stepId,payload:{attempt:active.attempt},fencingContext});
+      return active;
     });
   }
 
   async releaseReservation(reservation: CapabilitySlotReservation): Promise<boolean> {
     return this.transactions.run(async client => {
+      await this.lockRun(client,reservation.runId);
       await this.lockPolicy(client,reservation);
       const slot = await this.lockSlot(client,reservation);
       if (slot.state === "released") return false;
@@ -201,6 +239,9 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
          WHERE slot_id=$1 AND tenant_id=$2 AND fencing_token=$3::bigint AND state='reserved'`,
         [slot.slot_id,this.tenantId,slot.fencing_token],
       );
+      await this.appendTransition(client,{runId:slot.run_id,type:"slot.released",subjectType:"slot",
+        subjectId:slot.slot_id,stepId:slot.step_id,payload:{reason:"pre-invocation admission denied"},
+        fencingContext:{capabilityId:slot.capability_id,capabilityVersion:slot.capability_version,slotId:slot.slot_id,fencingToken:String(slot.fencing_token)}});
       return true;
     });
   }
@@ -227,6 +268,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
 
   async quarantine(reservation: CapabilitySlotReservation, error: string): Promise<void> {
     await this.transactions.run(async client => {
+      await this.lockRun(client,reservation.runId);
       await this.lockPolicy(client,reservation);
       const slot = await this.lockSlot(client,reservation);
       if (slot.state !== "active") throw new Error("Only an active capability slot can be quarantined.");
@@ -241,6 +283,11 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
          WHERE slot_id=$1 AND tenant_id=$2 AND fencing_token=$3::bigint AND state='active'`,
         [slot.slot_id,this.tenantId,slot.fencing_token,error],
       );
+      const fencingContext={capabilityId:slot.capability_id,capabilityVersion:slot.capability_version,slotId:slot.slot_id,fencingToken:String(slot.fencing_token)};
+      await this.appendTransition(client,{runId:slot.run_id,type:"receipt.uncertain",subjectType:"receipt",
+        subjectId:slot.receipt_key,stepId:slot.step_id,payload:{attempt:slot.attempt},fencingContext});
+      await this.appendTransition(client,{runId:slot.run_id,type:"slot.quarantined",subjectType:"slot",
+        subjectId:slot.slot_id,stepId:slot.step_id,payload:{attempt:slot.attempt,error},fencingContext});
     });
   }
 
@@ -250,7 +297,17 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
   }
 
   private async finish(reservation: CapabilitySlotReservation, outcome: CapabilityTerminalOutcome, reconciled=false, operatorId?: string, reason?: string): Promise<void> {
+    if(reconciled && !operatorId?.trim()) throw new Error("Authenticated operator identity is required for reconciliation.");
+    const actor: ExecutionEvent["actor"] = reconciled ? {type:"operator",id:operatorId!} : {type:"runtime"};
     await this.transactions.run(async client => {
+      await this.lockRun(client,reservation.runId);
+      if(reconciled) {
+        const activeLease=await client.query<{run_id:string}>(
+          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+          [reservation.runId,this.tenantId],
+        );
+        if(activeLease.rows[0]) throw new Error("Cannot reconcile a capability slot while a worker lease is active.");
+      }
       await this.lockPolicy(client,reservation);
       const slot = await this.lockSlot(client,reservation);
       const expectedState = reconciled ? "quarantined" : "active";
@@ -276,6 +333,17 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
         [slot.slot_id,this.tenantId,slot.fencing_token,reason ?? (error ?? "terminal outcome confirmed"),operatorId ?? null,expectedState,reconciled],
       );
       if (!released.rows.length) throw new Error("Capability slot release was fenced off.");
+      const fencingContext={capabilityId:slot.capability_id,capabilityVersion:slot.capability_version,slotId:slot.slot_id,fencingToken:String(slot.fencing_token)};
+      await this.appendTransition(client,{runId:slot.run_id,type:reconciled ? "receipt.reconciled" : "receipt.completed",
+        subjectType:"receipt",subjectId:slot.receipt_key,stepId:slot.step_id,
+        payload:{attempt:slot.attempt,outcome:outcome.status,...(reconciled?{operatorId,reason}:{})},
+        fencingContext,actor});
+      await this.appendTransition(client,{runId:slot.run_id,type:"slot.released",subjectType:"slot",
+        subjectId:slot.slot_id,stepId:slot.step_id,payload:{attempt:slot.attempt,reason:reason ?? error ?? "terminal outcome confirmed"},
+        fencingContext,actor});
+      if (reconciled) await this.appendTransition(client,{runId:slot.run_id,type:"operator.reconciliation_recorded",
+        subjectType:"receipt",subjectId:slot.receipt_key,stepId:slot.step_id,
+        payload:{attempt:slot.attempt,outcome:outcome.status,reason},fencingContext,actor});
     });
   }
 
@@ -284,12 +352,14 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
     if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 1_000) throw new Error("batchSize must be between 1 and 1000.");
     return this.transactions.run(async client => {
       // Discover candidates without locks, then always lock policy -> slot -> receipt.
-      const candidates = await client.query<{slot_id:string;capability_id:string;capability_version:string}>(
-        `SELECT slot_id,capability_id,capability_version FROM ordinatio_execution_slots
+      const candidates = await client.query<{slot_id:string;run_id:string;capability_id:string;capability_version:string}>(
+        `SELECT slot_id,run_id,capability_id,capability_version FROM ordinatio_execution_slots
          WHERE tenant_id=$1 AND state IN ('reserved','active') AND lease_expires_at<=NOW()
          ORDER BY lease_expires_at LIMIT $2`,
         [this.tenantId,batchSize],
       );
+      const runIds=[...new Set(candidates.rows.map(row=>row.run_id))].sort();
+      for (const runId of runIds) await this.lockRun(client,runId);
       let releasedReservations=0, quarantined=0;
       // Select the oldest expired batch, then acquire multiple policy locks in a
       // deterministic key order. Renewals can change expiry ordering between
@@ -317,11 +387,15 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
             "UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason='expired reservation with no receipt' WHERE slot_id=$1 AND state='reserved' AND lease_expires_at<=NOW()",
             [slot.slot_id],
           );
+          await this.appendTransition(client,{runId:slot.run_id,type:"slot.released",subjectType:"slot",
+            subjectId:slot.slot_id,stepId:slot.step_id,payload:{reason:"expired reservation with no receipt"},
+            fencingContext:{capabilityId:slot.capability_id,capabilityVersion:slot.capability_version,slotId:slot.slot_id,fencingToken:String(slot.fencing_token)}});
           releasedReservations++;
           continue;
         }
         if (slot.state === "active" || receipt.rows.length > 0) {
-          if (receipt.rows[0]?.status === "started") {
+          const wasStarted=receipt.rows[0]?.status === "started";
+          if (wasStarted) {
             await client.query(
               "UPDATE ordinatio_capability_receipts SET status='uncertain',error='slot lease expired; provider termination unproven',updated_at=NOW() WHERE tenant_id=$1 AND logical_key=$2 AND attempt=$3 AND status='started'",
               [this.tenantId,slot.receipt_key,slot.attempt],
@@ -331,6 +405,11 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
             "UPDATE ordinatio_execution_slots SET state='quarantined',quarantined_at=NOW(),terminal_reason='lease expired; provider termination unproven' WHERE slot_id=$1 AND state IN ('reserved','active') AND lease_expires_at<=NOW()",
             [slot.slot_id],
           );
+          const fencingContext={capabilityId:slot.capability_id,capabilityVersion:slot.capability_version,slotId:slot.slot_id,fencingToken:String(slot.fencing_token)};
+          if (wasStarted) await this.appendTransition(client,{runId:slot.run_id,type:"receipt.uncertain",subjectType:"receipt",
+            subjectId:slot.receipt_key,stepId:slot.step_id,payload:{attempt:slot.attempt,reason:"slot lease expired; provider termination unproven"},fencingContext});
+          await this.appendTransition(client,{runId:slot.run_id,type:"slot.quarantined",subjectType:"slot",
+            subjectId:slot.slot_id,stepId:slot.step_id,payload:{reason:"lease expired; provider termination unproven"},fencingContext});
           quarantined++;
         }
       }

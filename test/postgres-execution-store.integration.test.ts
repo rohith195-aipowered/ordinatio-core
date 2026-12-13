@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
 import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
 import { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capability-concurrency-store.js";
+import { PostgresExecutionOutboxStore } from "../src/db/postgres-execution-outbox-store.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -44,6 +45,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");
     const migration12 = await readFile("src/db/migrations/012_capability_concurrency.sql", "utf8");
     const migration13 = await readFile("src/db/migrations/013_durable_execution_event_journal.sql", "utf8");
+    const migration14 = await readFile("src/db/migrations/014_durable_execution_outbox.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -74,6 +76,7 @@ integration("PostgresExecutionStore integration", () => {
       [`legacy-event-${legacyRunId}`, "tenant-a", legacyRunId],
     );
     await pool.query(migration13);
+    await pool.query(migration14);
     const migration12Grants = await pool.query<{
       policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
       slots_select: boolean; slots_insert: boolean; slots_update: boolean; slots_delete: boolean;
@@ -96,6 +99,8 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("REVOKE UPDATE, DELETE ON ordinatio_execution_events FROM ordinatio_app");
     await pool.query("GRANT SELECT, INSERT ON ordinatio_execution_events TO ordinatio_app");
     await pool.query("REVOKE DELETE ON ordinatio_runs FROM ordinatio_app");
+    await pool.query("REVOKE DELETE ON ordinatio_execution_outbox FROM ordinatio_app");
+    await pool.query("REVOKE UPDATE (event_id,tenant_id,run_id,event_sequence,created_at) ON ordinatio_execution_outbox FROM ordinatio_app");
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
     appUrl.password = "ordinatio_app";
@@ -123,6 +128,100 @@ integration("PostgresExecutionStore integration", () => {
     expect(await otherTenantStore.listRecoverableRuns()).not.toContainEqual(expect.objectContaining({ id: isolatedRunId }));
     await expect(otherTenantStore.beginCapability(`${isolatedRunId}:foreign`, isolatedRunId, "foreign", "hash", 1)).rejects.toThrow();
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
+  it("delivers transactional outbox events in per-run order and fences stale claims", async () => {
+    const outbox=new PostgresExecutionOutboxStore(appPool,"tenant-a");
+    const isolatedRunId=`outbox-order-${crypto.randomUUID()}`;
+    const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
+    await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-one`,runId:isolatedRunId,type:"run.created",occurredAt:new Date().toISOString()});
+    await store.appendRunEvent({...isolatedRun,updatedAt:new Date(Date.now()+1).toISOString()},
+      {id:`${isolatedRunId}-two`,runId:isolatedRunId,type:"run.started",occurredAt:new Date().toISOString()});
+    await store.appendRunEvent({...isolatedRun,updatedAt:new Date(Date.now()+2).toISOString(),status:"succeeded"},
+      {id:`${isolatedRunId}-three`,runId:isolatedRunId,type:"run.succeeded",occurredAt:new Date().toISOString()});
+    const first=await outbox.claimOutboxBatch("outbox-worker-a",10,30_000);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.event.sequence).toBe(1);
+    expect(await outbox.claimOutboxBatch("outbox-worker-b",10,30_000)).toHaveLength(0);
+    expect(await outbox.acknowledgeOutbox(first[0]!)).toBe(true);
+    const second=await outbox.claimOutboxBatch("outbox-worker-b",10,30_000);
+    expect(second).toHaveLength(1);
+    expect(second[0]?.event.sequence).toBe(2);
+    expect(await outbox.retryOutbox(second[0]!,0,"temporary publisher failure")).toBe(true);
+    const reclaimed=await outbox.claimOutboxBatch("outbox-worker-c",10,30_000);
+    expect(reclaimed).toHaveLength(1);
+    expect(BigInt(reclaimed[0]!.claimGeneration)).toBeGreaterThan(BigInt(second[0]!.claimGeneration));
+    expect(await outbox.acknowledgeOutbox(second[0]!)).toBe(false);
+    expect(await outbox.acknowledgeOutbox(reclaimed[0]!)).toBe(true);
+    const third=await outbox.claimOutboxBatch("outbox-worker-d",10,30_000);
+    expect(third).toHaveLength(1);
+    expect(third[0]?.event.sequence).toBe(3);
+    await pool.query("UPDATE ordinatio_execution_outbox SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE event_id=$1",[third[0]!.event.id]);
+    const expiredReclaim=await outbox.claimOutboxBatch("outbox-worker-e",10,30_000);
+    expect(expiredReclaim).toHaveLength(1);
+    expect(BigInt(expiredReclaim[0]!.claimGeneration)).toBeGreaterThan(BigInt(third[0]!.claimGeneration));
+    expect(await outbox.acknowledgeOutbox(third[0]!)).toBe(false);
+    expect(await outbox.acknowledgeOutbox(expiredReclaim[0]!)).toBe(true);
+    const rows=await pool.query<{published:number;total:number}>(
+      `SELECT COUNT(*) FILTER(WHERE published_at IS NOT NULL)::integer AS published,
+              COUNT(*)::integer AS total FROM ordinatio_execution_outbox WHERE run_id=$1`,[isolatedRunId]);
+    expect(rows.rows[0]).toEqual({published:3,total:3});
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+  });
+
+  it("rolls back execution snapshot and journal when the outbox insert fails", async () => {
+    const isolatedRunId=`outbox-atomicity-${crypto.randomUUID()}`;
+    const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
+    await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-created`,runId:isolatedRunId,type:"run.created",occurredAt:isolatedRun.createdAt});
+    const trigger="gap011b_fail_outbox_insert";
+    const fn="gap011b_fail_outbox_insert_fn";
+    await pool.query(`CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $gap011b$ BEGIN RAISE EXCEPTION 'injected outbox insert failure'; END $gap011b$`);
+    await pool.query(`CREATE TRIGGER ${trigger} BEFORE INSERT ON ordinatio_execution_outbox FOR EACH ROW EXECUTE FUNCTION ${fn}()`);
+    const nextRun={...isolatedRun,updatedAt:new Date(Date.now()+1000).toISOString(),status:"succeeded" as const};
+    try {
+      await expect(store.appendRunEvent(nextRun,{
+        id:`${isolatedRunId}-succeeded`,runId:isolatedRunId,type:"run.succeeded",occurredAt:nextRun.updatedAt,
+      })).rejects.toThrow(/injected outbox insert failure/i);
+    } finally {
+      await pool.query(`DROP TRIGGER IF EXISTS ${trigger} ON ordinatio_execution_outbox`);
+      await pool.query(`DROP FUNCTION IF EXISTS ${fn}()`);
+    }
+    const persisted=await store.getRun(isolatedRunId);
+    expect(persisted?.status).toBe("running");
+    expect((await store.listEvents(isolatedRunId)).map(item=>item.type)).toEqual(["run.created"]);
+    const counts=await pool.query<{journal:number;outbox:number}>(
+      `SELECT
+        (SELECT COUNT(*)::integer FROM ordinatio_execution_events WHERE run_id=$1) AS journal,
+        (SELECT COUNT(*)::integer FROM ordinatio_execution_outbox WHERE run_id=$1) AS outbox`,[isolatedRunId]);
+    expect(counts.rows[0]).toEqual({journal:1,outbox:1});
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+  });
+
+  it("enforces tenant RLS and immutable outbox identity for the runtime role", async () => {
+    const isolatedRunId=`outbox-rls-${crypto.randomUUID()}`;
+    const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
+    await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-event`,runId:isolatedRunId,type:"run.created",occurredAt:new Date().toISOString()});
+    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean}>(
+      `SELECT c.relrowsecurity AS rls,c.relforcerowsecurity AS forced,
+        has_table_privilege('ordinatio_app',c.oid,'DELETE') AS "canDelete"
+       FROM pg_class c WHERE c.relname='ordinatio_execution_outbox'`);
+    expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false});
+    const runtimeClient=await appPool.connect();
+    try {
+      await runtimeClient.query("SELECT set_config('ordinatio.tenant_id',$1,false)",["tenant-a"]);
+      await expect(runtimeClient.query(
+        "UPDATE ordinatio_execution_outbox SET event_sequence=999 WHERE event_id=$1",[`${isolatedRunId}-event`],
+      )).rejects.toThrow(/immutable/i);
+      await expect(runtimeClient.query(
+        "DELETE FROM ordinatio_execution_outbox WHERE event_id=$1",[`${isolatedRunId}-event`],
+      )).rejects.toThrow();
+    } finally {
+      await runtimeClient.query("SELECT set_config('ordinatio.tenant_id','',false)");
+      runtimeClient.release();
+    }
+    const otherTenant=new PostgresExecutionOutboxStore(appPool,"tenant-b");
+    expect(await otherTenant.claimOutboxBatch("tenant-b-worker",10,30_000)).toHaveLength(0);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
   });
 
   it("fences PostgreSQL snapshot and journal writes with the active lease token", async () => {
@@ -250,6 +349,13 @@ integration("PostgresExecutionStore integration", () => {
     const result = { output: { externalId: "receipt-1" }, summary: "Persisted" };
     await store.completeCapability(key, 1, result);
     expect(await store.getCapabilityReceipt(key)).toMatchObject({ status: "completed", result });
+    const receiptEvents=(await store.listEvents(runId)).filter(item=>
+      item.subject?.type==="receipt" && item.subject.id===key);
+    expect(receiptEvents.map(item=>item.type)).toEqual(["receipt.started","receipt.completed"]);
+    const receiptOutbox=await pool.query<{count:number}>(
+      "SELECT COUNT(*)::integer AS count FROM ordinatio_execution_outbox WHERE run_id=$1 AND event_id=ANY($2::text[])",
+      [runId,receiptEvents.map(item=>item.id)]);
+    expect(receiptOutbox.rows[0]?.count).toBe(2);
   });
 
   it("recovers a completed receipt after a crash before step success is journaled", async () => {
@@ -841,7 +947,7 @@ integration("PostgresExecutionStore integration", () => {
       [activeSlot.slotId],
     );
     expect(releasedSlot.rows[0]).toEqual({ state: "released", reconciled_by: "operator-1" });
-    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({ type: "step.reconciled", sequence: 2 });
+    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({ type: "step.reconciled" });
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
@@ -1026,6 +1132,14 @@ integration("PostgresExecutionStore integration", () => {
     await concurrency.complete(active, { output: { id: "external" }, summary: "complete" });
     const released = await pool.query("SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1", [active.slotId]);
     expect(released.rows[0]?.state).toBe("released");
+    const lifecycleRunId=winner.reservation.runId;
+    const journal=await store.listEvents(lifecycleRunId);
+    expect(journal.map(item=>item.type)).toEqual(expect.arrayContaining([
+      "slot.reserved","receipt.started","slot.activated","receipt.completed","slot.released",
+    ]));
+    const outboxCount=await pool.query<{count:number}>(
+      "SELECT COUNT(*)::integer AS count FROM ordinatio_execution_outbox WHERE run_id=$1",[lifecycleRunId]);
+    expect(outboxCount.rows[0]?.count).toBe(journal.length);
     await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [[isolatedRunId, secondRunId]]);
   });
 

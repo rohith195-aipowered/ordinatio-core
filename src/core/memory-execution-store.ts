@@ -1,15 +1,41 @@
 import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconciliation, ExecutionStore } from "./execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
+import type { ExecutionOutboxClaim, ExecutionOutboxStore } from "./execution-outbox.js";
 import type { WorkerLease } from "./execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "./snapshot.js";
 import { normalizeExecutionEvent, sameExecutionEvent } from "./execution-event.js";
 
 /** Development/test adapter. Data is intentionally lost when the process exits. */
-export class MemoryExecutionStore implements ExecutionStore {
+export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStore {
+  constructor(private readonly tenantId?: string) {}
   private readonly runs = new Map<string, RunRecord>();
   private readonly events = new Map<string, ExecutionEvent[]>();
   private readonly leases = new Map<string, WorkerLease>();
   private readonly receipts = new Map<string, CapabilityReceipt>();
+  private readonly outbox = new Map<string, { tenantId: string; event: ExecutionEvent; availableAt: number; attempts: number; claimGeneration: number; workerId?: string; leaseExpiresAt?: number; publishedAt?: number; lastError?: string }>();
+
+  private enqueueEvent(tenantId: string, event: ExecutionEvent): void {
+    if (this.outbox.has(event.id)) return;
+    this.outbox.set(event.id,{tenantId,event:structuredClone(event),availableAt:Date.now(),attempts:0,claimGeneration:0});
+  }
+
+  private appendReceiptEvent(
+    receipt: CapabilityReceipt,
+    type: ExecutionEvent["type"],
+    payload: Record<string, unknown>,
+    actor: ExecutionEvent["actor"] = {type:"runtime"},
+  ): void {
+    const run=this.runs.get(receipt.runId);
+    if(!run)return;
+    const current=this.events.get(receipt.runId) ?? [];
+    const event:ExecutionEvent={
+      id:crypto.randomUUID(),runId:receipt.runId,sequence:current.length+1,type,
+      occurredAt:new Date().toISOString(),recordedAt:new Date().toISOString(),schemaVersion:1,
+      actor,subject:{type:"receipt",id:receipt.key},stepId:receipt.stepId,payload,
+    };
+    this.events.set(receipt.runId,[...current,structuredClone(event)]);
+    this.enqueueEvent(run.objective.tenantId,event);
+  }
 
   async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, lease?: WorkerLease): Promise<ExecutionEvent> {
     if (lease && !(await this.isLeaseActive(lease))) throw new Error("Worker lease lost; stale worker write rejected.");
@@ -62,6 +88,7 @@ export class MemoryExecutionStore implements ExecutionStore {
     this.runs.set(run.id, structuredClone(run));
     this.events.set(run.id, [...(this.events.get(run.id) ?? []), structuredClone(appended)]);
     this.receipts.set(receiptId, updatedReceipt);
+    this.enqueueEvent(run.objective.tenantId,appended);
   }
 
   async reconcileCompensationReceipt(event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
@@ -99,6 +126,7 @@ export class MemoryExecutionStore implements ExecutionStore {
         : { ...base, status: "reconciled", error: receiptUpdate.error, updatedAt: timestamp };
     this.events.set(event.runId, [...(this.events.get(event.runId) ?? []), structuredClone(appended)]);
     this.receipts.set(receiptId, updated);
+    this.enqueueEvent(currentRun.objective.tenantId,appended);
   }
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
@@ -111,6 +139,7 @@ export class MemoryExecutionStore implements ExecutionStore {
     }
     this.runs.set(run.id, structuredClone(run));
     this.events.set(run.id, [...current, structuredClone(event)]);
+    this.enqueueEvent(run.objective.tenantId,event);
   }
   async beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult> {
     if (!key.trim() || !runId.trim() || !stepId.trim() || !payloadHash.trim() || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error("Valid capability identity, payload hash, and positive attempt are required.");
@@ -123,6 +152,7 @@ export class MemoryExecutionStore implements ExecutionStore {
     const timestamp = new Date().toISOString();
     const receipt: CapabilityReceipt = { key, runId, stepId, payloadHash, attempt, status: "started", createdAt: timestamp, updatedAt: timestamp };
     this.receipts.set(id, receipt);
+    this.appendReceiptEvent(receipt,"receipt.started",{attempt});
     return { receipt: structuredClone(receipt), created: true };
   }
 
@@ -135,6 +165,7 @@ export class MemoryExecutionStore implements ExecutionStore {
     if (current.status !== "started") throw new Error(`Cannot complete a capability receipt in ${current.status} state.`);
     const receipt: CapabilityReceipt = { ...current, status: "completed", result: structuredClone(result), updatedAt: new Date().toISOString() };
     this.receipts.set(id, receipt);
+    this.appendReceiptEvent(receipt,"receipt.completed",{attempt,resultSummary:result.summary},lease?{type:"worker",id:lease.workerId}:{type:"runtime"});
     return structuredClone(receipt);
   }
 
@@ -143,8 +174,10 @@ export class MemoryExecutionStore implements ExecutionStore {
     const current = this.receipts.get(id);
     if (!current) throw new Error("Cannot mark a capability uncertain without a started receipt.");
     if (current.status === "completed") throw new Error("A completed capability receipt cannot become uncertain.");
+    if (current.status === "uncertain") return structuredClone(current);
     const receipt: CapabilityReceipt = { ...current, status: "uncertain", error, updatedAt: new Date().toISOString() };
     this.receipts.set(id, receipt);
+    this.appendReceiptEvent(receipt,"receipt.uncertain",{attempt});
     return structuredClone(receipt);
   }
 
@@ -183,6 +216,47 @@ export class MemoryExecutionStore implements ExecutionStore {
   async isLeaseActive(lease: WorkerLease): Promise<boolean> {
     const current = this.leases.get(lease.runId);
     return Boolean(current && current.token === lease.token && Date.parse(current.expiresAt) > Date.now());
+  }
+
+  async claimOutboxBatch(workerId: string, limit: number, leaseMs: number): Promise<ExecutionOutboxClaim[]> {
+    if(!this.tenantId?.trim()) throw new Error("A tenant-scoped MemoryExecutionStore is required for outbox delivery.");
+    if(!workerId.trim()||!Number.isSafeInteger(limit)||limit<1||limit>500||!Number.isSafeInteger(leaseMs)||leaseMs<1000||leaseMs>600000) {
+      throw new Error("workerId, limit (1-500), and leaseMs (1000-600000) are required.");
+    }
+    const now=Date.now();
+    const pending=[...this.outbox.values()].filter(row=>row.tenantId===this.tenantId&&row.publishedAt===undefined&&row.availableAt<=now&&
+      (row.leaseExpiresAt===undefined||row.leaseExpiresAt<=now));
+    const earliest=pending.filter(row=>![...this.outbox.values()].some(other=>
+      other.tenantId===row.tenantId&&other.event.runId===row.event.runId&&
+      other.event.sequence<row.event.sequence&&other.publishedAt===undefined));
+    earliest.sort((a,b)=>a.availableAt-b.availableAt||a.event.runId.localeCompare(b.event.runId)||a.event.sequence-b.event.sequence);
+    return earliest.slice(0,limit).map(row=>{
+      row.workerId=workerId;row.leaseExpiresAt=now+leaseMs;row.claimGeneration+=1;row.attempts+=1;
+      return {tenantId:row.tenantId,event:structuredClone(row.event),workerId,
+        leaseExpiresAt:new Date(row.leaseExpiresAt).toISOString(),claimGeneration:String(row.claimGeneration)};
+    });
+  }
+
+  async acknowledgeOutbox(claim: ExecutionOutboxClaim): Promise<boolean> {
+    if(!this.tenantId?.trim()) throw new Error("A tenant-scoped MemoryExecutionStore is required for outbox delivery.");
+    const row=this.outbox.get(claim.event.id);
+    if(!row||row.tenantId!==this.tenantId||row.tenantId!==claim.tenantId||row.workerId!==claim.workerId||
+      String(row.claimGeneration)!==claim.claimGeneration||row.publishedAt!==undefined||
+      row.leaseExpiresAt===undefined||row.leaseExpiresAt<=Date.now())return false;
+    row.publishedAt=Date.now();delete row.workerId;delete row.leaseExpiresAt;delete row.lastError;
+    return true;
+  }
+
+  async retryOutbox(claim: ExecutionOutboxClaim, delayMs: number, safeError: string): Promise<boolean> {
+    if(!this.tenantId?.trim()) throw new Error("A tenant-scoped MemoryExecutionStore is required for outbox delivery.");
+    if(!Number.isSafeInteger(delayMs)||delayMs<0||delayMs>86400000||!safeError.trim())throw new Error("Valid retry delay and sanitized error are required.");
+    const row=this.outbox.get(claim.event.id);
+    if(!row||row.tenantId!==this.tenantId||row.tenantId!==claim.tenantId||row.workerId!==claim.workerId||
+      String(row.claimGeneration)!==claim.claimGeneration||row.publishedAt!==undefined||
+      row.leaseExpiresAt===undefined||row.leaseExpiresAt<=Date.now())return false;
+    row.availableAt=Date.now()+delayMs;delete row.workerId;delete row.leaseExpiresAt;
+    row.lastError=safeError.replace(/[\u0000-\u001f\u007f]/g," ").slice(0,1000);
+    return true;
   }
 
   async getRun(runId: string): Promise<RunRecord | null> {

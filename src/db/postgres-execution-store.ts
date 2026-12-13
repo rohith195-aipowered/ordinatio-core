@@ -2,7 +2,7 @@ import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconci
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.js";
 import type { WorkerLease } from "../core/execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "../core/snapshot.js";
-import { normalizeExecutionEvent, sameExecutionEvent } from "../core/execution-event.js";
+import { PostgresExecutionEventWriter } from "./postgres-execution-event-writer.js";
 
 function requestOperatorId(event: Omit<ExecutionEvent, "sequence">): string {
   const operatorId = event.payload?.operatorId;
@@ -22,6 +22,8 @@ interface SqlPool { connect(): Promise<SqlClient>; }
  * A per-run row lock serializes snapshot/event writes and allocates event sequence numbers safely.
  */
 export class PostgresExecutionStore implements ExecutionStore {
+  private readonly eventWriter = new PostgresExecutionEventWriter();
+
   constructor(private readonly pool: SqlPool, private readonly tenantId: string) {
     if (!tenantId.trim()) throw new Error("A trusted tenantId is required for PostgreSQL execution storage.");
   }
@@ -49,7 +51,6 @@ export class PostgresExecutionStore implements ExecutionStore {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
-    const normalized = normalizeExecutionEvent(event);
     const client = await this.connect();
     try {
       await client.query("BEGIN");
@@ -58,80 +59,36 @@ export class PostgresExecutionStore implements ExecutionStore {
          VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6) ON CONFLICT DO NOTHING`,
         [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
       );
-      const locked = await client.query<{ id: string }>("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
+      const locked = await client.query<{ id: string }>(
+        "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [run.id,this.tenantId],
+      );
       if (!locked.rows[0]) throw new Error("Run does not exist in the current tenant context.");
       if (lease) {
-        const fenced = await client.query<{ active: boolean }>(
-          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id = $1 AND worker_id = $2 AND lease_token = $3 AND expires_at > NOW() FOR UPDATE",
-          [run.id, lease.workerId, lease.token],
+        const fenced = await client.query<{ run_id: string }>(
+          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND worker_id=$3 AND lease_token=$4 AND expires_at>NOW() FOR UPDATE",
+          [run.id,this.tenantId,lease.workerId,lease.token],
         );
         if (!fenced.rows[0]) throw new Error("Worker lease lost; stale worker write rejected.");
       }
-      const duplicate = await client.query<{
-        id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"];
-        occurred_at: Date; recorded_at: Date; schema_version: number; correlation_id: string | null;
-        causation_id: string | null; actor_type: NonNullable<ExecutionEvent["actor"]>["type"]; actor_id: string | null;
-        subject_type: NonNullable<ExecutionEvent["subject"]>["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
-        step_id: string | null; payload: Record<string, unknown> | null;
-      }>(
-        `SELECT id, run_id, sequence, event_type, occurred_at, recorded_at, schema_version,
-                correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id,
-                fencing_context, step_id, payload
-         FROM ordinatio_execution_events WHERE id = $1`,
-        [normalized.id],
-      );
-      if (duplicate.rows[0]) {
-        const row = duplicate.rows[0];
-        if (row.run_id !== run.id) throw new Error("Execution event ID is already assigned to another run.");
-        const existing: ExecutionEvent = {
-          id: row.id, runId: row.run_id, sequence: Number(row.sequence), type: row.event_type,
-          occurredAt: row.occurred_at.toISOString(), recordedAt: row.recorded_at.toISOString(),
-          schemaVersion: 1,
-          ...(row.correlation_id !== null ? { correlationId: row.correlation_id } : {}),
-          ...(row.causation_id !== null ? { causationId: row.causation_id } : {}),
-          actor: { type: row.actor_type, ...(row.actor_id ? { id: row.actor_id } : {}) },
-          subject: { type: row.subject_type, id: row.subject_id },
-          ...(row.fencing_context ? { fencingContext: row.fencing_context } : {}),
-          ...(row.step_id ? { stepId: row.step_id } : {}), ...(row.payload && Object.keys(row.payload).length > 0 ? { payload: row.payload } : {}),
-        };
-        if (!sameExecutionEvent(existing, event)) throw new Error("Execution event ID collision: the same ID was submitted with different content.");
-        await client.query("COMMIT");
-        return existing;
-      }
-      const sequenceResult = await client.query<{ last_sequence: string }>(
-        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
-      );
-      const appended: ExecutionEvent = { ...normalized, sequence: Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1 };
-      await client.query(
-        `UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5 WHERE id = $1`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
-      );
-      await client.query(
-        `INSERT INTO ordinatio_execution_events
-          (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload, schema_version,
-           correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id, fencing_context)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb, 1, $9, $10, $11, $12, $13, $14, $15::jsonb)`,
-        [appended.id, appended.runId, appended.sequence, appended.type, appended.occurredAt,
-          appended.stepId ?? null, appended.payload === undefined ? null : JSON.stringify(appended.payload), this.tenantId,
-          appended.correlationId ?? null, appended.causationId ?? null, appended.actor?.type ?? "runtime",
-          appended.actor?.id ?? null, appended.subject?.type ?? (appended.stepId ? "step" : "run"),
-          appended.subject?.id ?? appended.stepId ?? appended.runId,
-          appended.fencingContext ? JSON.stringify(appended.fencingContext) : null],
-      );
-      if (appended.type === "run.approved" || appended.type === "run.rejected") {
+      const appended = await this.eventWriter.append(client,this.tenantId,event);
+      if (appended.inserted) {
         await client.query(
-          `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
-           VALUES ($1, $5, $2, $3, $4::jsonb) ON CONFLICT (run_id) DO UPDATE SET decision = EXCLUDED.decision, decided_at = EXCLUDED.decided_at, payload = EXCLUDED.payload`,
-          [run.id, appended.type === "run.approved" ? "approved" : "rejected", appended.occurredAt,
-            JSON.stringify(appended.payload ?? {}), this.tenantId],
+          `UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5
+           WHERE id=$1 AND tenant_id=$7`,
+          [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
         );
+        if (appended.event.type === "run.approved" || appended.event.type === "run.rejected") {
+          await client.query(
+            `INSERT INTO ordinatio_approval_decisions (run_id,tenant_id,decision,decided_at,payload)
+             VALUES ($1,$5,$2,$3,$4::jsonb)
+             ON CONFLICT (run_id) DO UPDATE SET decision=EXCLUDED.decision,decided_at=EXCLUDED.decided_at,payload=EXCLUDED.payload`,
+            [run.id,appended.event.type === "run.approved" ? "approved" : "rejected",
+              appended.event.occurredAt,JSON.stringify(appended.event.payload ?? {}),this.tenantId],
+          );
+        }
       }
-      const recorded = await client.query<{ recorded_at: Date }>(
-        "SELECT recorded_at FROM ordinatio_execution_events WHERE id = $1", [appended.id],
-      );
-      appended.recordedAt = recorded.rows[0]?.recorded_at.toISOString() ?? new Date().toISOString();
       await client.query("COMMIT");
-      return appended;
+      return appended.event;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -151,6 +108,9 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       await client.query("BEGIN");
+      const lockedRun = await client.query<{ snapshot: unknown; snapshot_version: number }>(
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [run.id,this.tenantId],
+      );
       const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
         `SELECT capability_id,capability_version FROM ordinatio_execution_slots
          WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'`,
@@ -163,11 +123,13 @@ export class PostgresExecutionStore implements ExecutionStore {
           [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
         );
       }
-      const lockedRun = await client.query<{ snapshot: unknown; snapshot_version: number }>(
-        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id],
-      );
       const stored = lockedRun.rows[0];
       if (!stored) throw new Error("Persisted run not found for reconciliation.");
+      const activeLease = await client.query<{ run_id: string }>(
+        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+        [run.id,this.tenantId],
+      );
+      if (activeLease.rows[0]) throw new Error("Cannot reconcile a forward invocation while a worker lease is active.");
       const current = upgradeRunSnapshot(stored.snapshot, Number(stored.snapshot_version));
       const currentStep = current.steps.find((item) => item.step.id === receiptUpdate.stepId);
       if (current.status !== "interrupted" || current.updatedAt !== receiptUpdate.expectedRunUpdatedAt ||
@@ -196,11 +158,6 @@ export class PostgresExecutionStore implements ExecutionStore {
         throw new Error("A matching started or uncertain capability receipt is required for reconciliation.");
       }
 
-      const activeLease = await client.query<{ run_id: string }>(
-        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
-        [run.id,this.tenantId],
-      );
-      if (activeLease.rows[0]) throw new Error("Cannot reconcile a forward invocation while a worker lease is active.");
       const status = receiptUpdate.outcome === "completed" ? "completed"
         : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
       const result = receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null;
@@ -217,20 +174,27 @@ export class PostgresExecutionStore implements ExecutionStore {
           [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
         );
       }
-      const sequenceResult = await client.query<{ last_sequence: string }>(
-        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
-      );
-      const sequence = Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1;
+      const operatorId=requestOperatorId(event);
       await client.query(
-        "UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5 WHERE id = $1",
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
+        "UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5 WHERE id=$1 AND tenant_id=$7",
+        [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
       );
-      await client.query(
-        `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [event.id, event.runId, sequence, event.type, event.occurredAt, event.stepId ?? null,
-          JSON.stringify(event.payload ?? {}), this.tenantId],
-      );
+      await this.eventWriter.append(client,this.tenantId,{
+        id:crypto.randomUUID(),runId:run.id,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
+        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+      });
+      if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
+        id:crypto.randomUUID(),runId:run.id,type:"slot.released",occurredAt:new Date().toISOString(),
+        actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
+        payload:{attempt:receiptUpdate.attempt,reason:"operator reconciliation"},
+      });
+      await this.eventWriter.append(client,this.tenantId,{
+        id:crypto.randomUUID(),runId:run.id,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
+        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+      });
+      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -249,6 +213,9 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       await client.query("BEGIN");
+      const locked = await client.query<{ updated_at: Date | string; status: RunRecord["status"] }>(
+        "SELECT updated_at,status FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [event.runId,this.tenantId],
+      );
       const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
         `SELECT capability_id,capability_version FROM ordinatio_execution_slots
          WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'`,
@@ -261,14 +228,16 @@ export class PostgresExecutionStore implements ExecutionStore {
           [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
         );
       }
-      const locked = await client.query<{ updated_at: Date | string; status: RunRecord["status"] }>(
-        "SELECT updated_at, status FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [event.runId],
-      );
       const run = locked.rows[0];
       if (!run || !["failed", "interrupted"].includes(run.status) ||
           new Date(run.updated_at).toISOString() !== receiptUpdate.expectedRunUpdatedAt) {
         throw new Error("Run changed or is not eligible for compensation reconciliation.");
       }
+      const activeLease = await client.query<{ run_id: string }>(
+        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+        [event.runId,this.tenantId],
+      );
+      if (activeLease.rows[0]) throw new Error("Cannot reconcile compensation while a worker lease is active.");
       const slotResult = await client.query<{ slot_id: string; state: string }>(
         `SELECT slot_id,state FROM ordinatio_execution_slots
          WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'
@@ -290,11 +259,6 @@ export class PostgresExecutionStore implements ExecutionStore {
             !(receiptUpdate.outcome === "retry" && receipt.status === "failed"))) {
         throw new Error("A matching reconcilable compensation receipt is required.");
       }
-      const activeLease = await client.query<{ run_id: string }>(
-        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id = $1 AND expires_at > NOW() FOR UPDATE",
-        [event.runId],
-      );
-      if (activeLease.rows[0]) throw new Error("Cannot reconcile compensation while a worker lease is active.");
       const status = receiptUpdate.outcome === "completed" ? "completed"
         : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
       await client.query(
@@ -311,15 +275,23 @@ export class PostgresExecutionStore implements ExecutionStore {
           [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
         );
       }
-      const sequenceResult = await client.query<{ last_sequence: string }>(
-        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [event.runId],
-      );
-      const sequence = Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1;
-      await client.query(
-        `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
-         VALUES ($1, $7, $2, $3, $4, $5, $6, $8::jsonb)`,
-        [event.id, event.runId, sequence, event.type, event.occurredAt, event.stepId ?? null, this.tenantId, JSON.stringify(event.payload ?? {})],
-      );
+      const operatorId=requestOperatorId(event);
+      await this.eventWriter.append(client,this.tenantId,{
+        id:crypto.randomUUID(),runId:event.runId,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
+        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+      });
+      if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
+        id:crypto.randomUUID(),runId:event.runId,type:"slot.released",occurredAt:new Date().toISOString(),
+        actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
+        payload:{attempt:receiptUpdate.attempt,reason:"operator compensation reconciliation"},
+      });
+      await this.eventWriter.append(client,this.tenantId,{
+        id:crypto.randomUUID(),runId:event.runId,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
+        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+      });
+      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -334,143 +306,181 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       await client.query("BEGIN");
-      // Create the lock row once. Concurrent first writers converge on the same row.
       await client.query(
-        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
-         VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6)
-         ON CONFLICT DO NOTHING`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
+        `INSERT INTO ordinatio_runs (id,tenant_id,status,objective_id,snapshot,snapshot_version,created_at,updated_at)
+         VALUES ($1,$7,$2,$3,$4::jsonb,$8,$5,$6) ON CONFLICT DO NOTHING`,
+        [run.id,run.status,run.objective.id,JSON.stringify(run),run.createdAt,run.updatedAt,this.tenantId,run.schemaVersion],
       );
-      await client.query("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
-      const sequenceResult = await client.query<{ last_sequence: string }>(
-        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1",
-        [run.id],
-      );
-      const expected = Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1;
-      if (event.sequence !== expected) {
-        throw new Error(`Invalid event sequence for run ${run.id}; expected ${expected}, received ${event.sequence}.`);
+      await client.query("SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[run.id,this.tenantId]);
+      const appended=await this.eventWriter.append(client,this.tenantId,event);
+      if (appended.event.sequence !== event.sequence) {
+        throw new Error(`Invalid event sequence for run ${run.id}; expected ${appended.event.sequence}, received ${event.sequence}.`);
       }
-      await client.query(
-        `UPDATE ordinatio_runs
-         SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5
-         WHERE id = $1`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
-      );
-      await client.query(
-        `INSERT INTO ordinatio_execution_events
-           (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [event.id, event.runId, event.sequence, event.type, event.occurredAt,
-          event.stepId ?? null, JSON.stringify(event.payload ?? {}), this.tenantId],
-      );
-      if (event.type === "run.approved" || event.type === "run.rejected") {
+      if (appended.inserted) {
         await client.query(
-          `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
-           VALUES ($1, $5, $2, $3, $4::jsonb)
-           ON CONFLICT (run_id) DO UPDATE SET decision = EXCLUDED.decision, decided_at = EXCLUDED.decided_at, payload = EXCLUDED.payload`,
-          [run.id, event.type === "run.approved" ? "approved" : "rejected",
-            event.occurredAt, JSON.stringify(event.payload ?? {}), this.tenantId],
+          `UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5
+           WHERE id=$1 AND tenant_id=$7`,
+          [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
         );
+        if (event.type === "run.approved" || event.type === "run.rejected") {
+          await client.query(
+            `INSERT INTO ordinatio_approval_decisions (run_id,tenant_id,decision,decided_at,payload)
+             VALUES ($1,$5,$2,$3,$4::jsonb)
+             ON CONFLICT (run_id) DO UPDATE SET decision=EXCLUDED.decision,decided_at=EXCLUDED.decided_at,payload=EXCLUDED.payload`,
+            [run.id,event.type === "run.approved" ? "approved" : "rejected",event.occurredAt,JSON.stringify(event.payload ?? {}),this.tenantId],
+          );
+        }
       }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
-    } finally {
-      client.release();
-    }
+    } finally { client.release(); }
   }
 
   async beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult> {
-    if (!key.trim() || !runId.trim() || !stepId.trim() || !payloadHash.trim() || !Number.isSafeInteger(attempt) || attempt < 1) throw new Error("Valid capability identity, payload hash, and positive attempt are required.");
-    const client = await this.connect();
+    if (!key.trim() || !runId.trim() || !stepId.trim() || !payloadHash.trim() || !Number.isSafeInteger(attempt) || attempt < 1) {
+      throw new Error("Valid capability identity, payload hash, and positive attempt are required.");
+    }
+    const client=await this.connect();
     try {
-      const inserted = await client.query(
-        `INSERT INTO ordinatio_capability_receipts (tenant_id, logical_key, attempt, run_id, step_id, payload_hash, status)
-         VALUES ($6, $1, $2, $3, $4, $5, 'started')
-         ON CONFLICT (tenant_id, logical_key, attempt) DO NOTHING
-         RETURNING logical_key`,
-        [key, attempt, runId, stepId, payloadHash, this.tenantId],
+      await client.query("BEGIN");
+      const run=await client.query<{id:string}>(
+        "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[runId,this.tenantId],
       );
-      const result = await client.query<{
-        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
-        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
-        created_at: Date; updated_at: Date;
-      }>(
-        "SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2",
-        [key, attempt],
+      if(!run.rows[0])throw new Error("Capability receipt run is not visible in the current tenant.");
+      const inserted=await client.query(
+        `INSERT INTO ordinatio_capability_receipts (tenant_id,logical_key,attempt,run_id,step_id,payload_hash,status)
+         VALUES ($6,$1,$2,$3,$4,$5,'started')
+         ON CONFLICT (tenant_id,logical_key,attempt) DO NOTHING RETURNING logical_key`,
+        [key,attempt,runId,stepId,payloadHash,this.tenantId],
       );
-      const row = result.rows[0];
-      if (!row) throw new Error("Capability receipt could not be read after insertion.");
-      if (row.payload_hash !== payloadHash || row.run_id !== runId || row.step_id !== stepId) throw new Error("Capability payload integrity mismatch for the same logical step and attempt.");
-      return { receipt: this.mapReceipt(row), created: inserted.rows.length === 1 };
-    } finally { client.release(); }
+      const result=await client.query<{
+        logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;
+        status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;
+        created_at:Date;updated_at:Date;
+      }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2",[key,attempt]);
+      const row=result.rows[0];
+      if(!row)throw new Error("Capability receipt could not be read after insertion.");
+      if(row.payload_hash!==payloadHash||row.run_id!==runId||row.step_id!==stepId) {
+        throw new Error("Capability payload integrity mismatch for the same logical step and attempt.");
+      }
+      if(inserted.rows.length===1) {
+        await this.eventWriter.append(client,this.tenantId,{
+          id:crypto.randomUUID(),runId,type:"receipt.started",occurredAt:new Date().toISOString(),
+          actor:{type:"runtime"},subject:{type:"receipt",id:key},stepId,
+          payload:{attempt},
+        });
+      }
+      await client.query("COMMIT");
+      return {receipt:this.mapReceipt(row),created:inserted.rows.length===1};
+    } catch(error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {client.release();}
   }
 
   async completeCapability(key: string, attempt: number, result: CapabilityResult, lease?: WorkerLease): Promise<CapabilityReceipt> {
-    const client = await this.connect();
+    const client=await this.connect();
     try {
       await client.query("BEGIN");
-      if (lease) {
-        const fenced = await client.query<{ run_id: string }>(
-          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id = (SELECT run_id FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2) AND worker_id = $3 AND lease_token = $4 AND expires_at > NOW() FOR UPDATE",
-          [key, attempt, lease.workerId, lease.token],
-        );
-        if (!fenced.rows[0]) throw new Error("Worker lease lost; stale capability completion rejected.");
-      }
-      const updated = await client.query<{
-        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
-        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
-        created_at: Date; updated_at: Date;
-      }>(
-        `UPDATE ordinatio_capability_receipts SET status = 'completed', result = $3::jsonb, error = NULL, updated_at = NOW()
-         WHERE logical_key = $1 AND attempt = $2 AND status = 'started' RETURNING *`,
-        [key, attempt, JSON.stringify(result)],
+      const identity=await client.query<{run_id:string;step_id:string}>(
+        "SELECT run_id,step_id FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2",[key,attempt],
       );
-      let row = updated.rows[0];
-      if (!row) {
-        const existing = await client.query<{
-          logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
-          status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
-          created_at: Date; updated_at: Date;
-        }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE", [key, attempt]);
-        row = existing.rows[0];
-        if (!row) throw new Error("Capability receipt not found.");
-        if (row.status !== "completed") throw new Error(`Cannot complete a capability receipt in ${row.status} state.`);
+      const receiptIdentity=identity.rows[0];
+      if(!receiptIdentity)throw new Error("Capability receipt not found.");
+      const run=await client.query<{id:string}>(
+        "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[receiptIdentity.run_id,this.tenantId],
+      );
+      if(!run.rows[0])throw new Error("Capability receipt run is not visible in the current tenant.");
+      if(lease) {
+        const fenced=await client.query<{run_id:string}>(
+          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND worker_id=$3 AND lease_token=$4 AND expires_at>NOW() FOR UPDATE",
+          [receiptIdentity.run_id,this.tenantId,lease.workerId,lease.token],
+        );
+        if(!fenced.rows[0])throw new Error("Worker lease lost; stale capability completion rejected.");
+      }
+      const updated=await client.query<{
+        logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;
+        status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;
+        created_at:Date;updated_at:Date;
+      }>(
+        `UPDATE ordinatio_capability_receipts SET status='completed',result=$3::jsonb,error=NULL,updated_at=NOW()
+         WHERE logical_key=$1 AND attempt=$2 AND status='started' RETURNING *`,
+        [key,attempt,JSON.stringify(result)],
+      );
+      let row=updated.rows[0];
+      if(!row) {
+        const existing=await client.query<{
+          logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;
+          status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;
+          created_at:Date;updated_at:Date;
+        }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2 FOR UPDATE",[key,attempt]);
+        row=existing.rows[0];
+        if(!row)throw new Error("Capability receipt not found.");
+        if(row.status!=="completed")throw new Error(`Cannot complete a capability receipt in ${row.status} state.`);
+      } else {
+        await this.eventWriter.append(client,this.tenantId,{
+          id:crypto.randomUUID(),runId:row.run_id,type:"receipt.completed",occurredAt:new Date().toISOString(),
+          actor:lease?{type:"worker",id:lease.workerId}:{type:"runtime"},
+          subject:{type:"receipt",id:row.logical_key},stepId:row.step_id,
+          payload:{attempt:row.attempt},
+        });
       }
       await client.query("COMMIT");
       return this.mapReceipt(row);
-    } catch (error) {
+    } catch(error) {
       await client.query("ROLLBACK");
       throw error;
-    } finally { client.release(); }
+    } finally {client.release();}
   }
 
   async markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt> {
-    const client = await this.connect();
+    const client=await this.connect();
     try {
-      const updated = await client.query<{
-        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
-        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
-        created_at: Date; updated_at: Date;
-      }>(
-        `UPDATE ordinatio_capability_receipts SET status = 'uncertain', error = $3, updated_at = NOW()
-         WHERE logical_key = $1 AND attempt = $2 AND status IN ('started', 'uncertain')
-         RETURNING *`,
-        [key, attempt, error],
+      await client.query("BEGIN");
+      const identity=await client.query<{run_id:string;step_id:string}>(
+        "SELECT run_id,step_id FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2",[key,attempt],
       );
-      if (updated.rows[0]) return this.mapReceipt(updated.rows[0]);
-      const existing = await client.query<{
-        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
-        status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null;
-        created_at: Date; updated_at: Date;
-      }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2", [key, attempt]);
-      const row = existing.rows[0];
-      if (!row) throw new Error("Capability receipt not found.");
-      if (row.status === "completed") throw new Error("A completed capability receipt cannot become uncertain.");
-      if (row.status !== "uncertain") throw new Error(`Cannot mark a capability receipt in ${row.status} state uncertain.`);
+      const receiptIdentity=identity.rows[0];
+      if(!receiptIdentity)throw new Error("Capability receipt not found.");
+      const run=await client.query<{id:string}>(
+        "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[receiptIdentity.run_id,this.tenantId],
+      );
+      if(!run.rows[0])throw new Error("Capability receipt run is not visible in the current tenant.");
+      const updated=await client.query<{
+        logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;
+        status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;
+        created_at:Date;updated_at:Date;
+      }>(
+        `UPDATE ordinatio_capability_receipts SET status='uncertain',error=$3,updated_at=NOW()
+         WHERE logical_key=$1 AND attempt=$2 AND status='started' RETURNING *`,
+        [key,attempt,error],
+      );
+      let row=updated.rows[0];
+      if(!row) {
+        const existing=await client.query<{
+          logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;
+          status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;
+          created_at:Date;updated_at:Date;
+        }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2 FOR UPDATE",[key,attempt]);
+        row=existing.rows[0];
+        if(!row)throw new Error("Capability receipt not found.");
+        if(row.status==="completed")throw new Error("A completed capability receipt cannot become uncertain.");
+        if(row.status!=="uncertain")throw new Error(`Cannot mark a capability receipt in ${row.status} state uncertain.`);
+      } else {
+        await this.eventWriter.append(client,this.tenantId,{
+          id:crypto.randomUUID(),runId:row.run_id,type:"receipt.uncertain",occurredAt:new Date().toISOString(),
+          actor:{type:"runtime"},subject:{type:"receipt",id:row.logical_key},stepId:row.step_id,
+          payload:{attempt},
+        });
+      }
+      await client.query("COMMIT");
       return this.mapReceipt(row);
-    } finally { client.release(); }
+    } catch(error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {client.release();}
   }
 
   async getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null> {
@@ -499,17 +509,33 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null> {
-    if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("workerId and a positive integer lease duration are required.");
-    const token = crypto.randomUUID();
-    const client = await this.connect();
+    if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs <= 0) {
+      throw new Error("workerId and a positive integer lease duration are required.");
+    }
+    const token=crypto.randomUUID();
+    const client=await this.connect();
     try {
-      const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
-        "INSERT INTO ordinatio_worker_leases (run_id, tenant_id, worker_id, lease_token, expires_at) VALUES ($1, $5, $2, $3, NOW() + ($4 * INTERVAL '1 millisecond')) ON CONFLICT (run_id) DO UPDATE SET worker_id = EXCLUDED.worker_id, lease_token = EXCLUDED.lease_token, expires_at = EXCLUDED.expires_at WHERE ordinatio_worker_leases.expires_at <= NOW() RETURNING run_id, worker_id, lease_token, expires_at",
-        [runId, workerId, token, leaseMs, this.tenantId],
+      await client.query("BEGIN");
+      const run=await client.query<{id:string}>(
+        "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[runId,this.tenantId],
       );
-      const row = result.rows[0];
-      return row ? { runId: row.run_id, workerId: row.worker_id, token: row.lease_token, expiresAt: row.expires_at.toISOString() } : null;
-    } finally { client.release(); }
+      if(!run.rows[0])throw new Error("Cannot acquire a worker lease for a run outside the current tenant.");
+      const result=await client.query<{run_id:string;worker_id:string;lease_token:string;expires_at:Date}>(
+        `INSERT INTO ordinatio_worker_leases (run_id,tenant_id,worker_id,lease_token,expires_at)
+         VALUES ($1,$5,$2,$3,NOW()+($4*INTERVAL '1 millisecond'))
+         ON CONFLICT (run_id) DO UPDATE SET worker_id=EXCLUDED.worker_id,lease_token=EXCLUDED.lease_token,
+           expires_at=EXCLUDED.expires_at
+         WHERE ordinatio_worker_leases.expires_at<=NOW()
+         RETURNING run_id,worker_id,lease_token,expires_at`,
+        [runId,workerId,token,leaseMs,this.tenantId],
+      );
+      await client.query("COMMIT");
+      const row=result.rows[0];
+      return row?{runId:row.run_id,workerId:row.worker_id,token:row.lease_token,expiresAt:row.expires_at.toISOString()}:null;
+    } catch(error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {client.release();}
   }
 
   async renewLease(lease: WorkerLease, leaseMs: number): Promise<WorkerLease | null> {
