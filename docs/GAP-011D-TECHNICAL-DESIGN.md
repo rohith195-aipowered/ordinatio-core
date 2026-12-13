@@ -96,24 +96,68 @@ The first version deliberately excludes generic arbitrary event append, direct r
 - `operator.action_rejected` is reserved for authenticated, tenant-authorized requests rejected by a domain invariant. Do not append a run event for an unauthenticated or cross-tenant request, because doing so would disclose resource existence or create a cross-tenant write path.
 - Audit DTO payloads use an explicit allowlist. Do not return raw `result`, provider response, receipt error, or arbitrary `reason` fields to broad audit readers.
 
-## 6. Concurrency, stale state, and idempotency
+## 6. Concurrency, stale state, and operator-action idempotency
 
-- Reconciliation continues to use optimistic run snapshot timestamps plus database row locks, active-lease checks, exact receipt attempt checks, and quarantined-slot checks.
-- A stale operator view must not authorize a mutation. The mutation re-reads authoritative state and fails if the run/step/attempt changed.
-- The API should accept a caller-generated `actionId` for tracing and request correlation. Before implementation, decide whether to add a durable tenant-scoped idempotency ledger in migration 016 or to rely on domain-state conflict rejection for this first slice. Do not claim exactly-once API semantics without a durable deduplication contract.
-- Repeated requests must never trigger provider invocation twice. Saga resumption relies on existing receipt identities and completed compensation receipt reuse.
+### 6.1 Client key and canonical request identity
+
+- Every consequential mutation requires a client-generated UUID `idempotencyKey`. The client creates one key per logical action and MUST reuse that key for transport retries of the same action. A genuinely new operator decision requires a new key.
+- The key is not derived from operator/action/run. Those fields are part of the request identity, not the key: one operator may legitimately perform multiple distinct actions of the same type against the same run.
+- The uniqueness scope is `(tenant_id, idempotency_key)`. The tenant comes exclusively from verified `OperatorContext`, never from request JSON.
+- Compute `request_hash` from a canonical, validated representation containing API/request schema version, tenant ID, authenticated principal ID, action type, target run/case/step identity, and all semantically meaningful normalized action parameters. Exclude transport headers, retry counters, request timestamps, and server-generated values. Canonicalization must be deterministic; reject unsupported values and unknown mutation fields rather than hashing ambiguous input.
+- Store the canonical request hash and the complete safe response envelope. The response is the public API DTO, not raw database rows, provider output, secrets, or unredacted errors. A replay of a completed request returns the stored response payload and original response status, not a newly reconstructed approximation.
+
+### 6.2 Retention and key reuse
+
+- The ledger is tenant-scoped and has no time-based TTL. A consequential action's key must never become reusable merely because 24, 72, or another number of hours elapsed.
+- Keep the idempotency identity/tombstone for at least as long as the associated operator action and its audit record are retained. If response payload retention is later shortened for privacy/compliance, retain the key, request hash, principal, action, target, terminal state, and a response-expired marker; do not permit key reuse.
+- Any future archival/deletion policy must be an explicit tenant-governed retention decision coordinated with audit retention, not an automatic TTL in the request path.
+
+### 6.3 Replay and conflict semantics
+
+For an authenticated and authorized request:
+
+1. No existing `(tenant_id, idempotency_key)`: atomically claim the key and proceed.
+2. Existing key with the same canonical request hash and a completed action: return the exact stored response status and payload; do not re-run the mutation or provider work.
+3. Existing key with the same hash and an action still in progress: return the stable action/operation receipt and current state reference; do not start a second execution. Long-running saga resumption must expose a stable operation handle so callers can query its current state without resubmitting work.
+4. Existing key with a different request hash: hard reject with a typed `IDEMPOTENCY_KEY_CONFLICT` (HTTP adapters should map this to 409 Conflict). Do not return the first response as if the changed request succeeded, and do not mutate either action.
+5. A terminal domain rejection may be replayed only if its safe response was durably recorded under the claimed key. Authentication/authorization failures and cross-tenant lookups are rejected before key disclosure or ledger lookup and must not create a ledger record.
+
+The service must never interpret a key conflict as permission to override or amend the original action. Correcting a fat-fingered request requires a new key and a new explicit authorization decision.
+
+### 6.4 Transaction and crash semantics
+
+- For forward and compensation reconciliation, claiming the key, validating the authoritative run/receipt/slot state, changing receipt/slot/run state, appending journal/outbox events, and storing the completed response must commit in one database transaction. Any failure rolls back all of them, including the key claim.
+- The idempotency ledger is a deduplication/control record, not a second audit history. The existing execution journal remains the audit-of-record; ledger rows reference the resulting event IDs/sequences.
+- Saga resumption is long-running and must not hold a database transaction open across provider calls. Its key claim and stable operation receipt are committed before work is dispatched/continued. The operation is fenced and recoverable; retries return the same operation handle and never start another saga attempt. Completion/failure response state is persisted with the resulting journal references. The operation handle is the stable replay response; callers query operation status for evolving execution state.
+- Reconciliation continues to use optimistic run snapshot timestamps plus database row locks, active-lease checks, exact receipt attempt checks, and quarantined-slot checks. A stale operator view never authorizes a mutation; the service re-reads authoritative state and fails if the run/step/attempt changed.
+- Existing capability receipt identities and completed compensation receipt reuse remain the provider-side replay barrier. Operator idempotency must not weaken those controls or claim exactly-once provider execution.
+
 
 ## 7. Persistence and migration plan
 
-Expected changes (subject to design approval):
+Migration 016 is required for the approved durable idempotency contract. The proposed `ordinatio_operator_action_idempotency` table contains:
+
+- `tenant_id`, `idempotency_key`: composite primary key; tenant identity is mandatory and RLS-forced.
+- `action_type`, `principal_id`, `target_run_id` (and optional target subject/case identity): immutable action identity.
+- `request_schema_version`, `request_hash`: canonical request identity used for strict conflict detection.
+- `state`: bounded lifecycle such as `accepted`, `in_progress`, `completed`, `rejected`, or `failed`; transitions are validated and fenced.
+- `response_status`, `response_payload`: complete safe response envelope for replay; no raw provider result, secret, or unrestricted error.
+- `operation_id`: stable handle for long-running saga resumption.
+- `result_event_ids` / event sequence references: pointers to the authoritative journal events, not a copied audit log.
+- `created_at`, `updated_at`, and lifecycle/fencing metadata needed to recover a claimed long-running action safely.
+
+The exact column constraints, indexes, foreign keys, state machine, and runtime grants must be finalized in the migration spec before migration 016 is written. Enforce forced tenant RLS and least-privilege runtime grants. Runtime code must not delete or rewrite immutable key/request identity. No automatic TTL or key reuse is permitted.
+
+Other expected changes:
 
 - Add `src/core/operator-recovery.ts` with context, authorization, DTO, cursor, and service contracts.
 - Extend `ExecutionStore` with bounded per-run event paging and implement it in memory and PostgreSQL adapters.
 - Extend `RecoveryProjectionStore` with bounded cursor-based open-escalation paging and implement it in memory and PostgreSQL adapters.
-- Add a small migration only if the approved idempotency decision requires durable action deduplication. Do not add a second audit table.
+- Add transaction-aware idempotency claim/complete operations so reconciliation state, journal/outbox writes, and stored response commit atomically.
+- Add a fenced durable operation lifecycle for long-running saga resumption; never hold a DB transaction across provider execution.
 - Update saga-resume event attribution so an operator-triggered `saga.started` records the operator actor; preserve worker attribution for automatic recovery.
 - Export the new service from the core and package entrypoints.
-- Add tests for tenant isolation, authorization denial, bounded pagination/cursor stability, payload redaction, audit append-only behavior, stale-state races, active-lease rejection, retry confirmation, operator actor attribution, and no provider replay.
+- Add tests for tenant isolation, authorization denial, same-key/same-request replay returning the full original response, same-key/different-request conflict, cross-principal conflict, no TTL/key reuse, transaction rollback, crash/reclaim behavior for in-progress saga operations, bounded pagination/cursor stability, payload redaction, audit append-only behavior, stale-state races, active-lease rejection, retry confirmation, operator actor attribution, and no provider replay.
 
 ## 8. Explicitly out of scope
 
@@ -135,8 +179,16 @@ Expected changes (subject to design approval):
 - All pagination is bounded and deterministic.
 - Typecheck, full unit tests, PostgreSQL 16 integration tests, and production build pass.
 
-## 10. Open design decision before implementation
+## 10. Approved design decisions
 
-**Action idempotency:** Should GAP-011D include a durable tenant-scoped operator-action idempotency ledger (migration 016), storing action ID, request hash, principal, target run, outcome, and resulting event sequence so network retries return the original result? Or should this milestone provide conflict-safe state transitions and correlation IDs, explicitly without exactly-once request semantics?
+The user approved the GAP-011D design and durable operator-action idempotency ledger with the following binding refinements:
 
-Recommendation: include the durable idempotency ledger for mutation APIs. Operator actions can be consequential and network retries are normal; the ledger should be committed in the same transaction as the associated journal events and state changes. It is an idempotency/control record, not a second audit log; the journal remains the audit source.
+1. **Client-generated key:** each logical consequential action uses a client-generated UUID reused unchanged across retries. The ledger stores the canonical request hash and complete safe original response envelope so completed retries recover the original result.
+2. **Tenant scope and retention:** key uniqueness is `(tenant_id, idempotency_key)`. There is no automatic TTL. The key/tombstone remains retained for at least the lifetime of the associated consequential action and its audit record; response payloads may only be shortened under an explicit retention policy while the key remains non-reusable.
+3. **Strict mismatch rejection:** same key and same canonical request replays the stored result; same key with a different request hash returns `IDEMPOTENCY_KEY_CONFLICT` (HTTP mapping: 409) and performs no mutation. A corrected/new decision requires a new key.
+
+The canonical request hash includes schema version, verified tenant, authenticated principal, action type, target identity, and all normalized semantically meaningful parameters. Authentication and authorization happen before ledger lookup. Unauthorized and cross-tenant requests do not reveal whether a key exists.
+
+For long-running saga resumption, the replay response is a stable operation receipt/handle. Repeated requests return that same handle and never start a second saga attempt; evolving status is read through the operation-status API. Reconciliation operations persist the complete terminal response atomically with receipt/slot/run changes and journal/outbox events.
+
+These decisions are part of the approved contract. They must be reflected in the migration 016 specification and tests before migration 016 is implemented. No TTL, key reuse, silent mismatch acceptance, or exactly-once provider-execution claim is permitted.
