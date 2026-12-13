@@ -220,6 +220,18 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
  async getRunProjection(runId:string):Promise<RecoveryProjectionState|null>{
   return this.tx.run(client=>this.load(client,runId));
  }
+ async listOpenEscalationsPage(after:{openedAt:string;escalationKey:string}|null,limit:number):Promise<import("../core/recovery-projection.js").RecoveryEscalationPage>{
+  if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error("limit must be between 1 and 100.");
+  return this.tx.run(async client=>{
+   const r=await client.query<EscalationRow>(`SELECT * FROM ordinatio_recovery_escalations
+    WHERE tenant_id=$1 AND state='open'
+      AND ($2::timestamptz IS NULL OR (opened_at,escalation_key)>($2::timestamptz,$3::text))
+    ORDER BY opened_at,escalation_key LIMIT $4`,
+    [this.tenantId,after?.openedAt??null,after?.escalationKey??null,limit+1]);
+   const hasMore=r.rows.length>limit,items=r.rows.slice(0,limit).map(mapEscalation),last=items.at(-1);
+   return {items,hasMore,nextCursor:hasMore&&last?{openedAt:last.openedAt,escalationKey:last.escalationKey}:null};
+  });
+ }
  async listOpenEscalations(limit=100):Promise<RecoveryEscalation[]>{
   if(!Number.isSafeInteger(limit)||limit<1||limit>1000)throw new Error("limit must be between 1 and 1000.");
   return this.tx.run(async client=>{
