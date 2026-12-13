@@ -181,8 +181,9 @@ integration("PostgresExecutionStore integration", () => {
         [runB.id,runB.status,runB.objective.id,JSON.stringify(runB),runB.schemaVersion,runB.createdAt,runB.updatedAt],
       );
       const ledgerB=new PostgresOperatorActionLedger("tenant-b");
+      const storeB=new PostgresExecutionStore(appPool,"tenant-b");
       const sameTenantScopedKey={...identity,targetRunId:runBId,requestHash:"d".repeat(64)};
-      expect(await store.withTransaction(client=>ledgerB.claim(client,sameTenantScopedKey))).toEqual({kind:"claimed"});
+      expect(await storeB.withTransaction(client=>ledgerB.claim(client,sameTenantScopedKey))).toEqual({kind:"claimed"});
       const sameKeyCount=await pool.query<{count:string}>(
         "SELECT COUNT(*)::text AS count FROM ordinatio_operator_action_idempotency WHERE idempotency_key=$1",[key]);
       expect(sameKeyCount.rows[0]?.count).toBe("2");
