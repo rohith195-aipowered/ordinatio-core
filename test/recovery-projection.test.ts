@@ -56,7 +56,7 @@ describe("recovery projection reducer",()=>{
   started.occurredAt="2026-01-01T00:00:00.000Z";
   started.recordedAt=started.occurredAt;
   await store.applyOutboxClaim(claim("tenant-a",started));
-  await store.evaluateEscalations(new Date("2026-01-01T00:00:01.000Z"));
+  await store.evaluateEscalations(new Date("2026-01-01T00:00:02.000Z"));
   expect(await store.listOpenEscalations()).toContainEqual(expect.objectContaining({signalKind:"incomplete_saga"}));
   const completed=event("saga-completed",2,"saga.completed","saga","saga",{sagaAttempt:1});
   completed.occurredAt="2026-01-01T00:00:02.000Z";
