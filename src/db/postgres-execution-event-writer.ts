@@ -26,8 +26,10 @@ interface EventRow {
  * after its execution-state locks have been acquired. It serializes per-run sequence,
  * appends the immutable journal row, and creates its outbox row atomically.
  */
+export interface AppendedExecutionEvent { event: ExecutionEvent; inserted: boolean; }
+
 export class PostgresExecutionEventWriter {
-  async append(client: TenantSqlClient, tenantId: string, event: Omit<ExecutionEvent, "sequence">): Promise<ExecutionEvent> {
+  async append(client: TenantSqlClient, tenantId: string, event: Omit<ExecutionEvent, "sequence">): Promise<AppendedExecutionEvent> {
     if (!tenantId.trim() || !event.runId.trim()) throw new Error("Tenant and run identity are required for journal append.");
     const normalized = normalizeExecutionEvent(event);
     const run = await client.query<{ id: string }>(
@@ -58,7 +60,7 @@ export class PostgresExecutionEventWriter {
         ...(row.payload !== null ? { payload: row.payload } : {}),
       };
       if (!sameExecutionEvent(existing, normalized)) throw new Error("Execution event ID collision: the same ID was submitted with different content.");
-      return existing;
+      return { event: existing, inserted: false };
     }
     const sequenceResult = await client.query<{ last_sequence: string }>(
       "SELECT COALESCE(MAX(sequence),0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id=$1",
@@ -87,6 +89,6 @@ export class PostgresExecutionEventWriter {
       [appended.id,tenantId,appended.runId,appended.sequence],
     );
     appended.recordedAt = inserted.rows[0] ? new Date(inserted.rows[0].recorded_at).toISOString() : new Date().toISOString();
-    return appended;
+    return { event: appended, inserted: true };
   }
 }
