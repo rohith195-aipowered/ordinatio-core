@@ -137,7 +137,7 @@ integration("PostgresExecutionStore integration", () => {
     await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-one`,runId:isolatedRunId,type:"run.created",occurredAt:new Date().toISOString()});
     await store.appendRunEvent({...isolatedRun,updatedAt:new Date(Date.now()+1).toISOString()},
       {id:`${isolatedRunId}-two`,runId:isolatedRunId,type:"run.started",occurredAt:new Date().toISOString()});
-    await store.appendRunEvent({...isolatedRun,updatedAt:new Date(Date.now()+2).toISOString()},
+    await store.appendRunEvent({...isolatedRun,updatedAt:new Date(Date.now()+2).toISOString(),status:"succeeded"},
       {id:`${isolatedRunId}-three`,runId:isolatedRunId,type:"run.succeeded",occurredAt:new Date().toISOString()});
     const first=await outbox.claimOutboxBatch("outbox-worker-a",10,30_000);
     expect(first).toHaveLength(1);
