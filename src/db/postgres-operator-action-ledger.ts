@@ -16,6 +16,7 @@ export interface OperatorSagaOperationRecord {
   principalId: string; targetRunId: string; targetSubjectId: string | null;
   state: "accepted" | "in_progress" | "completed" | "rejected" | "failed";
   responseStatus: number | null; responsePayload: Record<string, unknown> | null;
+  operationResultStatus: number | null; operationResultPayload: Record<string, unknown> | null;
   claimGeneration: number; resultEventIds: string[];
 }
 export type OperatorActionClaim =
@@ -110,10 +111,11 @@ export class PostgresOperatorActionLedger {
       operation_id:string;idempotency_key:string;action_type:OperatorActionType;principal_id:string;
       target_run_id:string;target_subject_id:string|null;state:OperatorSagaOperationRecord["state"];
       response_status:number|null;response_payload:Record<string,unknown>|null;
+      operation_result_status:number|null;operation_result_payload:Record<string,unknown>|null;
       claim_generation:number|string;result_event_ids:string[]|null;
     }>(
       `SELECT operation_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,state,
-              response_status,response_payload,claim_generation,result_event_ids
+              response_status,response_payload,operation_result_status,operation_result_payload,claim_generation,result_event_ids
        FROM ordinatio_operator_action_idempotency
        WHERE tenant_id=$1 AND operation_id=$2`,
       [this.tenantId,operationId],
@@ -123,6 +125,7 @@ export class PostgresOperatorActionLedger {
       operationId:row.operation_id,idempotencyKey:row.idempotency_key,actionType:row.action_type,
       principalId:row.principal_id,targetRunId:row.target_run_id,targetSubjectId:row.target_subject_id,
       state:row.state,responseStatus:row.response_status,responsePayload:row.response_payload,
+      operationResultStatus:row.operation_result_status,operationResultPayload:row.operation_result_payload,
       claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],
     } : null;
   }
@@ -194,7 +197,7 @@ export class PostgresOperatorActionLedger {
     }
     const result = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
-       SET state=$5,response_status=$6,response_payload=$7::jsonb,result_event_ids=result_event_ids || $8::jsonb,
+       SET state=$5,operation_result_status=$6,operation_result_payload=$7::jsonb,result_event_ids=result_event_ids || $8::jsonb,
            completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
          AND state='in_progress' AND lease_expires_at>NOW() AND response_redacted_at IS NULL
