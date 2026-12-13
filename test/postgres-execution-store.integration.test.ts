@@ -7,6 +7,7 @@ import { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capabilit
 import { PostgresExecutionOutboxStore } from "../src/db/postgres-execution-outbox-store.js";
 import { PostgresRecoveryProjectionStore } from "../src/db/postgres-recovery-projection-store.js";
 import { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
+import { createOperatorContext, OperatorRecoveryService } from "../src/core/operator-recovery.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -221,6 +222,46 @@ integration("PostgresExecutionStore integration", () => {
     } finally {
       await pool.query("DELETE FROM ordinatio_operator_action_idempotency WHERE target_run_id=$1",[isolatedRunId]);
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+    }
+  });
+
+  it("rolls back the idempotency claim and operator audit event when outbox append fails", async () => {
+    const runId=`operator-rollback-${crypto.randomUUID()}`;
+    const rollbackRun:RunRecord={...run,id:runId,status:"interrupted",objective:{...run.objective,id:`obj-${runId}`}};
+    await store.saveRun(rollbackRun,{id:`${runId}-created`,runId,sequence:1,type:"run.created",occurredAt:rollbackRun.createdAt});
+    const key=crypto.randomUUID();
+    const ledger=new PostgresOperatorActionLedger("tenant-a");
+    const context=createOperatorContext({subject:"operator-a",tenantIds:["tenant-a"]},"tenant-a");
+    const service=new OperatorRecoveryService(store,ledger,{authorize:async()=>true},"tenant-a");
+    await pool.query(`CREATE OR REPLACE FUNCTION gap011d_fail_operator_resume_outbox_fn()
+      RETURNS trigger LANGUAGE plpgsql AS $
+      BEGIN
+        IF EXISTS(SELECT 1 FROM ordinatio_execution_events WHERE id=NEW.event_id AND event_type='operator.saga_resume_requested') THEN
+          RAISE EXCEPTION 'injected operator saga resume outbox failure';
+        END IF;
+        RETURN NEW;
+      END $`);
+    await pool.query(`CREATE TRIGGER gap011d_fail_operator_resume_outbox
+      BEFORE INSERT ON ordinatio_execution_outbox FOR EACH ROW
+      EXECUTE FUNCTION gap011d_fail_operator_resume_outbox_fn()`);
+    try {
+      await expect(service.resumeSaga(context,{idempotencyKey:key,runId,reason:"atomicity test"}))
+        .rejects.toThrow(/injected operator saga resume outbox failure/i);
+      const ledgerRows=await pool.query("SELECT COUNT(*)::text AS count FROM ordinatio_operator_action_idempotency WHERE tenant_id=$1 AND idempotency_key=$2",["tenant-a",key]);
+      const auditRows=await pool.query("SELECT COUNT(*)::text AS count FROM ordinatio_execution_events WHERE tenant_id=$1 AND run_id=$2 AND event_type='operator.saga_resume_requested'",["tenant-a",runId]);
+      expect(ledgerRows.rows[0]?.count).toBe("0");
+      expect(auditRows.rows[0]?.count).toBe("0");
+    } finally {
+      await pool.query("DROP TRIGGER IF EXISTS gap011d_fail_operator_resume_outbox ON ordinatio_execution_outbox");
+      await pool.query("DROP FUNCTION IF EXISTS gap011d_fail_operator_resume_outbox_fn()");
+    }
+    try {
+      const accepted=await service.resumeSaga(context,{idempotencyKey:key,runId,reason:"atomicity test"});
+      expect(accepted.status).toBe(202);
+      expect(accepted.payload.state).toBe("accepted");
+    } finally {
+      await pool.query("DELETE FROM ordinatio_operator_action_idempotency WHERE target_run_id=$1",[runId]);
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[runId]);
     }
   });
 
