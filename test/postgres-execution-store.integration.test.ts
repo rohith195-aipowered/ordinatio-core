@@ -1419,4 +1419,55 @@ integration("PostgresExecutionStore integration", () => {
   });
 
 
+  it("evaluates tenant escalation thresholds without changing execution authority", async () => {
+    const projection = new PostgresRecoveryProjectionStore(appPool, "tenant-a");
+    const outbox = new PostgresExecutionOutboxStore(appPool, "tenant-a");
+    const isolatedRunId = `projection-escalation-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    await store.appendRunEvent(isolatedRun,{id:`created-${isolatedRunId}`,runId:isolatedRunId,type:"run.created",occurredAt:new Date().toISOString()});
+    await store.appendRunEvent(isolatedRun,{
+      id:`receipt-started-${isolatedRunId}`,runId:isolatedRunId,type:"receipt.started",occurredAt:new Date().toISOString(),
+      subject:{type:"receipt",id:"notify-receipt"},stepId:"notify",payload:{attempt:1},
+    });
+    await projection.setPolicy({startedReceiptAfterMs:1000});
+    const drainUntil = async (sequence:number) => {
+      for(let pass=0;pass<10;pass++){
+        const claims=await outbox.claimOutboxBatch(`projection-escalation-worker-${pass}`,500,30_000);
+        if(!claims.length)break;
+        for(const claim of claims){await projection.applyOutboxClaim(claim);await outbox.acknowledgeOutbox(claim);}
+        const current=await projection.getRunProjection(isolatedRunId);
+        if((current?.summary.lastEventSequence??0)>=sequence)return;
+      }
+      throw new Error(`Projection did not reach event sequence ${sequence}.`);
+    };
+    await drainUntil(2);
+    await projection.evaluateEscalations(new Date(Date.now()+2_000),1000);
+    expect((await projection.listOpenEscalations()).some(item=>item.runId===isolatedRunId&&item.signalKind==="started_receipt")).toBe(true);
+    const otherTenant = new PostgresRecoveryProjectionStore(appPool,"tenant-b");
+    expect(await otherTenant.getRunProjection(isolatedRunId)).toBeNull();
+
+    const client=await appPool.connect();
+    try{
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('ordinatio.tenant_id',$1,true)",["tenant-a"]);
+      await expect(client.query(
+        "UPDATE ordinatio_recovery_items SET item_key='mutated' WHERE tenant_id=$1 AND run_id=$2",
+        ["tenant-a",isolatedRunId],
+      )).rejects.toThrow(/identity is immutable/i);
+      await client.query("ROLLBACK");
+    } finally { client.release(); }
+
+    await store.appendRunEvent(isolatedRun,{
+      id:`receipt-completed-${isolatedRunId}`,runId:isolatedRunId,type:"receipt.completed",occurredAt:new Date().toISOString(),
+      subject:{type:"receipt",id:"notify-receipt"},stepId:"notify",payload:{attempt:1},
+    });
+    await drainUntil(3);
+    await projection.evaluateEscalations(new Date(Date.now()+3_000),1000);
+    expect((await projection.listOpenEscalations()).some(item=>item.runId===isolatedRunId)).toBe(false);
+    const slotState=await pool.query("SELECT state FROM ordinatio_execution_slots WHERE run_id=$1",[isolatedRunId]);
+    expect(slotState.rows).toHaveLength(0);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+  });
+
+
 });
