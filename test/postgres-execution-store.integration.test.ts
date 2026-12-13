@@ -173,6 +173,18 @@ integration("PostgresExecutionStore integration", () => {
       const replayAfterCompletion=await store.withTransaction(client=>ledger.claim(client,operationIdentity));
       expect(replayAfterCompletion).toMatchObject({kind:"replay",response:{status:202,payload:{state:"accepted",operationId}}});
 
+      const parkedKey=crypto.randomUUID(),parkedOperationId=crypto.randomUUID();
+      const parkedIdentity={...operationIdentity,idempotencyKey:parkedKey,requestHash:"e".repeat(64)};
+      await store.withTransaction(client=>ledger.claim(client,parkedIdentity));
+      await store.withTransaction(client=>ledger.acceptOperation(client,parkedKey,parkedOperationId,
+        {status:202,payload:{action:"resume_saga",operationId:parkedOperationId,runId:isolatedRunId,state:"accepted"}}));
+      const parkedGeneration=await store.withTransaction(client=>ledger.claimOperation(client,parkedKey,"worker-park",5000));
+      expect(parkedGeneration).not.toBeNull();
+      expect(await store.withTransaction(client=>ledger.blockOperation(client,parkedKey,"worker-park",parkedGeneration!))).toBe(true);
+      expect(await store.withTransaction(client=>ledger.listRunnableOperations(client))).not.toContain(parkedOperationId);
+      expect(await store.withTransaction(client=>ledger.wakeOperationsForRun(client,isolatedRunId))).toBe(1);
+      expect(await store.withTransaction(client=>ledger.listRunnableOperations(client))).toContain(parkedOperationId);
+
       const runBId=`operator-ledger-tenant-b-${crypto.randomUUID()}`;
       const runB:RunRecord={...isolatedRun,id:runBId,objective:{...isolatedRun.objective,id:`obj-${runBId}`,tenantId:"tenant-b"}};
       await pool.query(
