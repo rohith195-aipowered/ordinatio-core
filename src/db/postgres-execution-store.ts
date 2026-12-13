@@ -590,7 +590,7 @@ export class PostgresExecutionStore implements ExecutionStore {
 
   async getRunInTransaction(client: TenantSqlClient, runId: string): Promise<RunRecord | null> {
     const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
-      "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2",
+      "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
       [runId,this.tenantId],
     );
     const row = result.rows[0];
