@@ -42,7 +42,7 @@ describe("ExecutionStore and recovery", () => {
     });
     const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
-      createId: (() => { let n=0; return () => `event-${++n}`; })(),
+      createId: (() => { let n=0; return () => `recovery-event-${++n}`; })(),
     });
     expect(recovered).toHaveLength(1);
     expect(recovered[0]?.status).toBe("interrupted");
