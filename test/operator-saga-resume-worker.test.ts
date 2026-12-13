@@ -75,10 +75,10 @@ describe("OperatorSagaResumeWorker", () => {
     const operationId = "223e4567-e89b-42d3-a456-426614174000";
     const { worker, ledger, operation, resume } = setup([
       { id: "saga-start-event", runId: "run-a", sequence: 4, type: "saga.started", payload: { operationId } },
-      { id: "saga-completed-event", runId: "run-a", sequence: 5, type: "saga.completed", payload: { status: "compensated" } },
+      { id: "saga-completed-event", runId: "run-a", sequence: 5, type: "saga.completed", payload: { status: "compensated", compensatedStepIds: ["step-a"], skippedReadOnlyStepIds: ["read-only"] } },
     ]);
     const result = await worker.processOperation(operationId, "host-worker-b");
-    expect(result).toMatchObject({ state: "completed", operationId });
+    expect(result).toMatchObject({ state: "completed", operationId, result: { status: "compensated", compensatedStepIds: ["step-a"], skippedReadOnlyStepIds: ["read-only"] } });
     expect(resume).not.toHaveBeenCalled();
     expect(ledger.completeOperation).toHaveBeenCalled();
   });
