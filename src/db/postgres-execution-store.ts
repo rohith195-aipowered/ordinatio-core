@@ -618,6 +618,40 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally { client.release(); }
   }
 
+  async listEventsPage(runId: string, afterSequence: number, limit: number): Promise<import("../core/execution-store.js").ExecutionEventPage> {
+    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error("afterSequence must be non-negative and limit must be between 1 and 100.");
+    }
+    const client = await this.connect();
+    try {
+      const result = await client.query<{
+        id:string;run_id:string;sequence:string;event_type:ExecutionEvent["type"];occurred_at:Date;recorded_at:Date;
+        schema_version:number;correlation_id:string|null;causation_id:string|null;
+        actor_type:NonNullable<ExecutionEvent["actor"]>["type"];actor_id:string|null;
+        subject_type:NonNullable<ExecutionEvent["subject"]>["type"];subject_id:string;
+        fencing_context:ExecutionEvent["fencingContext"]|null;step_id:string|null;payload:Record<string,unknown>|null;
+      }>(
+        `SELECT id,run_id,sequence,event_type,occurred_at,recorded_at,schema_version,correlation_id,causation_id,
+                actor_type,actor_id,subject_type,subject_id,fencing_context,step_id,payload
+         FROM ordinatio_execution_events WHERE run_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3`,
+        [runId,afterSequence,limit+1],
+      );
+      const hasMore=result.rows.length>limit;
+      const rows=result.rows.slice(0,limit);
+      const events=rows.map(row=>({
+        id:row.id,runId:row.run_id,sequence:Number(row.sequence),type:row.event_type,
+        occurredAt:row.occurred_at.toISOString(),recordedAt:row.recorded_at.toISOString(),schemaVersion:1 as const,
+        ...(row.correlation_id!==null?{correlationId:row.correlation_id}:{}),
+        ...(row.causation_id!==null?{causationId:row.causation_id}:{}),
+        actor:{type:row.actor_type,...(row.actor_id?{id:row.actor_id}:{})},
+        subject:{type:row.subject_type,id:row.subject_id},
+        ...(row.fencing_context?{fencingContext:row.fencing_context}:{}),
+        ...(row.step_id?{stepId:row.step_id}:{}),...(row.payload?{payload:row.payload}:{}),
+      }));
+      return {events,hasMore,nextAfterSequence:hasMore?events.at(-1)?.sequence??null:null};
+    } finally { client.release(); }
+  }
+
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
     const client = await this.connect();
     try {
