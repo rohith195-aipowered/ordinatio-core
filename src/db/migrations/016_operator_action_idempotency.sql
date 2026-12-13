@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_operator_action_idempotency (
   claim_generation BIGINT NOT NULL DEFAULT 0 CHECK (claim_generation >= 0),
   lease_owner TEXT,
   lease_expires_at TIMESTAMPTZ,
+  available_at TIMESTAMPTZ DEFAULT NOW(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   completed_at TIMESTAMPTZ,
@@ -44,8 +45,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ordinatio_operator_action_operation_uidx
   ON ordinatio_operator_action_idempotency(tenant_id,operation_id)
   WHERE operation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ordinatio_operator_action_runnable_idx
-  ON ordinatio_operator_action_idempotency(tenant_id,updated_at,operation_id)
-  WHERE action_type='resume_saga' AND state='in_progress';
+  ON ordinatio_operator_action_idempotency(tenant_id,available_at,updated_at,operation_id)
+  WHERE action_type='resume_saga' AND state='in_progress' AND available_at IS NOT NULL;
 
 ALTER TABLE ordinatio_operator_action_idempotency ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ordinatio_operator_action_idempotency FORCE ROW LEVEL SECURITY;
@@ -106,7 +107,7 @@ BEGIN
     GRANT UPDATE (
       state,operation_id,response_status,response_payload,operation_result_status,
       operation_result_payload,result_event_ids,terminal_at,claim_generation,
-      lease_owner,lease_expires_at,updated_at,completed_at
+      lease_owner,lease_expires_at,available_at,updated_at,completed_at
     ) ON ordinatio_operator_action_idempotency TO ordinatio_app;
   END IF;
 END $$;
