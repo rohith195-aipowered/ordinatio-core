@@ -72,6 +72,7 @@ export async function recoverInterruptedSagas(
       current.updatedAt = new Date(Math.max(now().getTime(), Date.parse(current.updatedAt) + 1)).toISOString();
       await store.appendRunEvent(current, {
         id: createId(), runId: current.id, type, occurredAt: current.updatedAt, payload,
+        actor: { type: "worker", id: workerLease.workerId }, subject: { type: "run", id: current.id },
       }, workerLease);
     };
 
@@ -267,6 +268,8 @@ export async function recoverInterruptedRuns(
         runId: run.id,
         type: "run.recovered",
         occurredAt: timestamp,
+        actor: { type: "worker", id: lease.workerId },
+        subject: { type: "run", id: run.id },
         payload: { recoveredCompletedStepIds, interruptedStepIds, automaticRetry: false },
       };
       // Lease-fenced append persists the recovered snapshot and event atomically.
@@ -276,6 +279,8 @@ export async function recoverInterruptedRuns(
         id: createId(), runId: run.id,
         type: interruptedStepIds.length > 0 ? "recovery.blocked" : "recovery.completed",
         occurredAt: run.updatedAt,
+        actor: { type: "worker", id: lease.workerId },
+        subject: { type: "run", id: run.id },
         payload: { recoveryKind: "forward", recoveredCompletedStepIds, interruptedStepIds, automaticRetry: false },
       }, lease);
       recovered.push(run);
