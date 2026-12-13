@@ -90,7 +90,7 @@ export class PostgresExecutionStore implements ExecutionStore {
           actor: { type: row.actor_type, ...(row.actor_id ? { id: row.actor_id } : {}) },
           subject: { type: row.subject_type, id: row.subject_id },
           ...(row.fencing_context ? { fencingContext: row.fencing_context } : {}),
-          ...(row.step_id ? { stepId: row.step_id } : {}), ...(row.payload ? { payload: row.payload } : {}),
+          ...(row.step_id ? { stepId: row.step_id } : {}), ...(row.payload && Object.keys(row.payload).length > 0 ? { payload: row.payload } : {}),
         };
         if (!sameExecutionEvent(existing, event)) throw new Error("Execution event ID collision: the same ID was submitted with different content.");
         await client.query("COMMIT");
