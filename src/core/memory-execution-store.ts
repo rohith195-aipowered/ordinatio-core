@@ -2,6 +2,7 @@ import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconci
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 import type { WorkerLease } from "./execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "./snapshot.js";
+import { normalizeExecutionEvent, sameExecutionEvent } from "./execution-event.js";
 
 /** Development/test adapter. Data is intentionally lost when the process exits. */
 export class MemoryExecutionStore implements ExecutionStore {
@@ -14,7 +15,14 @@ export class MemoryExecutionStore implements ExecutionStore {
     if (lease && !(await this.isLeaseActive(lease))) throw new Error("Worker lease lost; stale worker write rejected.");
     assertCurrentRunSnapshot(run);
     const current = this.events.get(run.id) ?? [];
-    const appended: ExecutionEvent = { ...structuredClone(event), sequence: current.length + 1 };
+    const existing = [...this.events.values()].flat().find((item) => item.id === event.id);
+    if (existing) {
+      if (existing.runId !== run.id) throw new Error("Execution event ID is already assigned to another run.");
+      if (!sameExecutionEvent(existing, event)) throw new Error("Execution event ID collision: the same ID was submitted with different content.");
+      return structuredClone(existing);
+    }
+    const normalized = normalizeExecutionEvent(event);
+    const appended: ExecutionEvent = { ...normalized, sequence: current.length + 1 };
     await this.saveRun(run, appended);
     return structuredClone(appended);
   }

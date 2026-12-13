@@ -73,6 +73,8 @@ export interface OrchestratorDependencies {
   capabilityAvailability?: (tenantId: string, capability: Capability) => Promise<CapabilityAvailability>;
   now?: () => Date;
   createId?: () => string;
+  /** Independent unique IDs for journal events; separate from deterministic run-ID factories. */
+  createEventId?: () => string;
 }
 
 /** Objective -> plan -> approval -> capabilities -> evaluation, with optional durable journaling. */
@@ -80,6 +82,7 @@ export class Orchestrator {
   private readonly capabilities: Map<string, Capability>;
   private readonly now: () => Date;
   private readonly createId: () => string;
+  private readonly createEventId: () => string;
 
   constructor(private readonly dependencies: OrchestratorDependencies) {
     this.capabilities = new Map((dependencies.capabilities ?? []).map((capability) => [capability.id, capability]));
@@ -88,6 +91,7 @@ export class Orchestrator {
     }
     this.now = dependencies.now ?? (() => new Date());
     this.createId = dependencies.createId ?? (() => crypto.randomUUID());
+    this.createEventId = dependencies.createEventId ?? (() => crypto.randomUUID());
   }
 
   private resolveCapability(id: string, version?: string): Capability {
@@ -355,7 +359,7 @@ export class Orchestrator {
     ): Promise<void> => {
       run.updatedAt = new Date(Math.max(this.now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
       await store.appendRunEvent(run, {
-        id: this.createId(), runId: run.id, type, occurredAt: run.updatedAt, payload,
+        id: this.createEventId(), runId: run.id, type, occurredAt: run.updatedAt, payload,
       }, lease);
     };
 
@@ -367,7 +371,7 @@ export class Orchestrator {
         approvalGate: this.dependencies.approvalGate,
         store,
         now: this.now,
-        createId: this.createId,
+        createId: this.createEventId,
         ...(signal ? { signal } : {}),
         ...(lease ? { lease } : {}),
         ...(this.dependencies.capabilityAdmissionStore ? { capabilityAdmissionStore: this.dependencies.capabilityAdmissionStore } : {}),
@@ -992,7 +996,7 @@ export class Orchestrator {
     run.updatedAt = this.now().toISOString();
     if (!this.dependencies.store) return;
     const event: Omit<ExecutionEvent, "sequence"> = {
-      id: this.createId(), runId: run.id,
+      id: this.createEventId(), runId: run.id,
       type, occurredAt: run.updatedAt,
       ...(stepId ? { stepId } : {}),
       ...(payload ? { payload } : {}),

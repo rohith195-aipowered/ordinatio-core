@@ -23,6 +23,7 @@ integration("PostgresExecutionStore integration", () => {
   let appPool: Pool;
   let store: PostgresExecutionStore;
   const runId = `pg-integration-${crypto.randomUUID()}`;
+  const legacyRunId = `legacy-event-backfill-${crypto.randomUUID()}`;
   const run: RunRecord = {
     schemaVersion: 1,
     id: runId,
@@ -42,6 +43,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration7 = await readFile("src/db/migrations/007_reconciliation_receipts.sql", "utf8");
     const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");
     const migration12 = await readFile("src/db/migrations/012_capability_concurrency.sql", "utf8");
+    const migration13 = await readFile("src/db/migrations/013_durable_execution_event_journal.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -56,6 +58,22 @@ integration("PostgresExecutionStore integration", () => {
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await pool.query(migration12);
+    const legacyRun: RunRecord = {
+      ...run, id: legacyRunId,
+      objective: { ...run.objective, id: `obj-${legacyRunId}` },
+    };
+    await pool.query(
+      `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+      [legacyRun.id, "tenant-a", legacyRun.status, legacyRun.objective.id, JSON.stringify(legacyRun),
+        legacyRun.schemaVersion, legacyRun.createdAt, legacyRun.updatedAt],
+    );
+    await pool.query(
+      `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
+       VALUES ($1, $2, $3, 1, 'step.started', NOW(), 'legacy-step', NULL)`,
+      [`legacy-event-${legacyRunId}`, "tenant-a", legacyRunId],
+    );
+    await pool.query(migration13);
     const migration12Grants = await pool.query<{
       policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
       slots_select: boolean; slots_insert: boolean; slots_update: boolean; slots_delete: boolean;
@@ -74,6 +92,10 @@ integration("PostgresExecutionStore integration", () => {
       throw new Error("Migration 012 did not grant runtime-role privileges; provision ordinatio_app before applying the migration.");
     }
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ordinatio_app");
+    // Test fixture-wide grants must not accidentally undo the journal's append-only boundary.
+    await pool.query("REVOKE UPDATE, DELETE ON ordinatio_execution_events FROM ordinatio_app");
+    await pool.query("GRANT SELECT, INSERT ON ordinatio_execution_events TO ordinatio_app");
+    await pool.query("REVOKE DELETE ON ordinatio_runs FROM ordinatio_app");
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
     appUrl.password = "ordinatio_app";
@@ -83,6 +105,7 @@ integration("PostgresExecutionStore integration", () => {
 
   afterAll(async () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [runId]);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [legacyRunId]);
     if (appPool) await appPool.end();
     await pool.end();
   });
@@ -122,6 +145,58 @@ integration("PostgresExecutionStore integration", () => {
     );
     expect(result.rows[0]).toEqual({ snapshot_version: 1, embedded_version: 1 });
     expect((await store.getRun(runId))?.schemaVersion).toBe(1);
+  });
+
+  it("backfills legacy journal rows without changing event identity or sequence", async () => {
+    const result = await pool.query<{
+      id: string; sequence: string; schema_version: number; actor_type: string;
+      subject_type: string; subject_id: string; recorded_at: Date;
+    }>(
+      `SELECT id, sequence, schema_version, actor_type, subject_type, subject_id, recorded_at
+       FROM ordinatio_execution_events WHERE id = $1`,
+      [`legacy-event-${legacyRunId}`],
+    );
+    expect(result.rows[0]).toMatchObject({
+      id: `legacy-event-${legacyRunId}`, sequence: "1", schema_version: 1,
+      actor_type: "runtime", subject_type: "step", subject_id: "legacy-step",
+    });
+    expect(result.rows[0]?.recorded_at).toBeInstanceOf(Date);
+  });
+
+  it("makes event identity idempotent and rejects content collisions", async () => {
+    const isolatedRunId = `event-idempotency-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    const event = {
+      id: `${isolatedRunId}-event`, runId: isolatedRunId, type: "run.created" as const,
+      occurredAt: new Date().toISOString(), correlationId: "correlation-a",
+      actor: { type: "application" as const, id: "integration-test" },
+      subject: { type: "run" as const, id: isolatedRunId },
+    };
+    const first = await store.appendRunEvent(isolatedRun, event);
+    const duplicate = await store.appendRunEvent(isolatedRun, event);
+    expect(duplicate).toEqual(first);
+    expect((await store.listEvents(isolatedRunId)).map((item) => item.sequence)).toEqual([1]);
+    await expect(store.appendRunEvent(isolatedRun, { ...event, payload: { changed: true } })).rejects.toThrow(/event id collision/i);
+    expect((await store.listEvents(isolatedRunId)).map((item) => item.sequence)).toEqual([1]);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
+  it("enforces append-only journal permissions for the runtime role", async () => {
+    const isolatedRunId = `append-only-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    const eventId = `${isolatedRunId}-event`;
+    await store.appendRunEvent(isolatedRun, { id: eventId, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    const grants = await pool.query<{ event_update: boolean; event_delete: boolean; run_delete: boolean }>(
+      `SELECT
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_events', 'UPDATE') AS event_update,
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_events', 'DELETE') AS event_delete,
+        has_table_privilege('ordinatio_app', 'ordinatio_runs', 'DELETE') AS run_delete`,
+    );
+    expect(grants.rows[0]).toEqual({ event_update: false, event_delete: false, run_delete: false });
+    await expect(appPool.query("UPDATE ordinatio_execution_events SET event_type='run.failed' WHERE id=$1", [eventId])).rejects.toThrow();
+    await expect(appPool.query("DELETE FROM ordinatio_execution_events WHERE id=$1", [eventId])).rejects.toThrow();
+    await expect(appPool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId])).rejects.toThrow();
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
   it("serializes concurrent writes and rejects stale event sequence numbers", async () => {
