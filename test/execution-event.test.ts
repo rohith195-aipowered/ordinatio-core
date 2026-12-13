@@ -36,6 +36,14 @@ describe("execution event envelope", () => {
     expect(() => normalizeExecutionEvent({ ...base, schemaVersion: 2 as never })).toThrow(/schema version/i);
   });
 
+  it("omits undefined object properties when normalizing JSON payloads", () => {
+    const event = normalizeExecutionEvent({
+      id: "event-undefined-object-value", runId: "run-1", type: "run.created", occurredAt: new Date().toISOString(),
+      payload: { present: true, omitted: undefined },
+    });
+    expect(event.payload).toEqual({ present: true });
+  });
+
   it("makes memory appends idempotent, rejects collisions, and does not consume sequence on retry", async () => {
     const store = new MemoryExecutionStore();
     const run = createRun("run-memory-idempotency");
