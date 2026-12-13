@@ -167,6 +167,16 @@ export class PostgresOperatorActionLedger {
     return result.rows.length===1;
   }
 
+  async lockParkedOperationsForRun(client: TenantSqlClient,runId:string):Promise<void>{
+    await client.query(
+      `SELECT idempotency_key FROM ordinatio_operator_action_idempotency
+       WHERE tenant_id=$1 AND target_run_id=$2 AND action_type='resume_saga'
+         AND state='in_progress' AND available_at IS NULL AND lease_owner IS NULL
+       ORDER BY idempotency_key FOR UPDATE`,
+      [this.tenantId,runId],
+    );
+  }
+
   async wakeOperationsForRun(client: TenantSqlClient,runId:string):Promise<number>{
     const result=await client.query<{operation_id:string}>(
       `UPDATE ordinatio_operator_action_idempotency
