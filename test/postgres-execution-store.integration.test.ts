@@ -109,7 +109,7 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("REVOKE DELETE ON ordinatio_recovery_escalation_policies, ordinatio_recovery_run_projections, ordinatio_recovery_items, ordinatio_recovery_escalations FROM ordinatio_app");
     await pool.query("REVOKE UPDATE, DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app");
     await pool.query(`GRANT UPDATE (state,operation_id,response_status,response_payload,operation_result_status,
-      operation_result_payload,result_event_ids,terminal_at,claim_generation,lease_owner,lease_expires_at,updated_at,completed_at)
+      operation_result_payload,result_event_ids,terminal_at,claim_generation,lease_owner,lease_expires_at,available_at,updated_at,completed_at)
       ON ordinatio_operator_action_idempotency TO ordinatio_app`);
     await pool.query("REVOKE UPDATE (event_id,tenant_id,run_id,event_sequence,created_at) ON ordinatio_execution_outbox FROM ordinatio_app");
     const appUrl = new URL(connectionString!);
