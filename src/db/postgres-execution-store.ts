@@ -70,8 +70,8 @@ export class PostgresExecutionStore implements ExecutionStore {
       const duplicate = await client.query<{
         id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"];
         occurred_at: Date; recorded_at: Date; schema_version: number; correlation_id: string | null;
-        causation_id: string | null; actor_type: ExecutionEvent["actor"]["type"]; actor_id: string | null;
-        subject_type: ExecutionEvent["subject"]["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
+        causation_id: string | null; actor_type: NonNullable<ExecutionEvent["actor"]>["type"]; actor_id: string | null;
+        subject_type: NonNullable<ExecutionEvent["subject"]>["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
         step_id: string | null; payload: Record<string, unknown> | null;
       }>(
         `SELECT id, run_id, sequence, event_type, occurred_at, recorded_at, schema_version,
@@ -566,8 +566,8 @@ export class PostgresExecutionStore implements ExecutionStore {
       const result = await client.query<{
         id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"];
         occurred_at: Date; recorded_at: Date; schema_version: number; correlation_id: string | null;
-        causation_id: string | null; actor_type: ExecutionEvent["actor"]["type"]; actor_id: string | null;
-        subject_type: ExecutionEvent["subject"]["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
+        causation_id: string | null; actor_type: NonNullable<ExecutionEvent["actor"]>["type"]; actor_id: string | null;
+        subject_type: NonNullable<ExecutionEvent["subject"]>["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
         step_id: string | null; payload: Record<string, unknown> | null;
       }>(
         `SELECT id, run_id, sequence, event_type, occurred_at, recorded_at, schema_version,
