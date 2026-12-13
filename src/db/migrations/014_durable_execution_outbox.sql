@@ -15,8 +15,8 @@ CREATE TABLE IF NOT EXISTS ordinatio_execution_outbox (
   published_at TIMESTAMPTZ,
   last_error TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  FOREIGN KEY (event_id) REFERENCES ordinatio_execution_events(id) ON DELETE RESTRICT,
-  FOREIGN KEY (run_id, tenant_id) REFERENCES ordinatio_runs(id, tenant_id) ON DELETE RESTRICT,
+  FOREIGN KEY (event_id) REFERENCES ordinatio_execution_events(id) ON DELETE CASCADE,
+  FOREIGN KEY (run_id, tenant_id) REFERENCES ordinatio_runs(id, tenant_id) ON DELETE CASCADE,
   UNIQUE (tenant_id, run_id, event_sequence),
   CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL)),
   CHECK (published_at IS NULL OR (lease_owner IS NULL AND lease_expires_at IS NULL))
