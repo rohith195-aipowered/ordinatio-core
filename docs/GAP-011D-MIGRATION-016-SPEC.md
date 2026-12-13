@@ -40,6 +40,8 @@ The key is deliberately not derived from operator/action/run because the same op
 | `response_status` | nullable; stable transport-neutral status code |
 | `response_payload` | nullable JSONB; complete safe API response envelope until explicit policy-approved redaction |
 | `result_event_ids` | NOT NULL JSONB/text array; references existing journal event IDs, never copied event bodies |
+| `terminal_at` | nullable authoritative terminal-closure timestamp; set only after the action is durably settled |
+| `response_redacted_at` | nullable timestamp; marks same-row tombstone after explicit response-payload redaction |
 | `claim_generation` | NOT NULL non-negative fencing generation |
 | `lease_owner`, `lease_expires_at` | nullable paired fields for fenced long-running operation ownership |
 | `created_at`, `updated_at`, `completed_at` | database timestamps |
