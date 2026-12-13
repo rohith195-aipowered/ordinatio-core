@@ -73,7 +73,7 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
       if (visited++ >= batchSize) break;
       for (const item of state.items) {
         const signal = signalFor(item), threshold = signal ? thresholds[signal.kind] : null;
-        const age = item.firstUnresolvedAt ? now.getTime() - Date.parse(item.firstUnresolvedAt) : 0;
+        const age = item.conditionSinceAt ? Math.max(0,now.getTime() - Date.parse(item.conditionSinceAt)) : 0;
         const key = JSON.stringify([this.tenantId,item.runId,item.kind,item.key,signal?.kind]);
         const openPrior = state.escalations.find(x => x.runId===item.runId && x.itemKind===item.kind && x.itemKey===item.key && x.state==="open");
         const sameSignal = state.escalations.find(x => x.escalationKey===key);
@@ -83,7 +83,7 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
             if (openPrior) { openPrior.state="resolved"; openPrior.resolvedAt=now.toISOString(); }
             if (sameSignal) {
               sameSignal.state="open"; sameSignal.openedAt=now.toISOString();
-              sameSignal.thresholdAt=new Date(Date.parse(item.firstUnresolvedAt!)+threshold).toISOString();
+              sameSignal.thresholdAt=new Date(Date.parse(item.conditionSinceAt!)+threshold).toISOString();
               sameSignal.observedAgeMs=age; sameSignal.resolvedAt=null;
             } else {
               state.escalations.push({ tenantId:this.tenantId, escalationKey:key, runId:item.runId,
