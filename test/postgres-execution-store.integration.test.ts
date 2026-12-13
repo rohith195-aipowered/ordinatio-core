@@ -198,8 +198,13 @@ integration("PostgresExecutionStore integration", () => {
         {status:202,payload:{action:"resume_saga",operationId:parkedOperationId,runId:isolatedRunId,state:"accepted"}}));
       const parkedGeneration=await store.withTransaction(client=>ledger.claimOperation(client,parkedKey,"worker-park",5000));
       expect(parkedGeneration).not.toBeNull();
-      expect(await store.withTransaction(client=>ledger.blockOperation(client,parkedKey,"worker-park",parkedGeneration!))).toBe(true);
+      const beforeParkCheckpoint=await store.getJournalCheckpoint(isolatedRunId);
+      expect(await store.withTransaction(client=>ledger.blockOperation(client,parkedKey,"worker-park",parkedGeneration!,beforeParkCheckpoint.sequence))).toBe(true);
       expect(await store.withTransaction(client=>ledger.listRunnableOperations(client))).not.toContain(parkedOperationId);
+      await store.appendRunEvent(isolatedRun,{
+        id:`${isolatedRunId}-compensation-reconciled`,runId:isolatedRunId,type:"saga.compensation.retry_authorized",
+        occurredAt:new Date().toISOString(),subject:{type:"saga",id:isolatedRunId},payload:{operatorId:"operator-a",attempt:1},
+      });
       expect(await store.withTransaction(client=>ledger.wakeOperationsForRun(client,isolatedRunId))).toBe(1);
       expect(await store.withTransaction(client=>ledger.listRunnableOperations(client))).toContain(parkedOperationId);
 
