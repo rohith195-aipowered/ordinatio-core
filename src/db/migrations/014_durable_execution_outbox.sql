@@ -1,6 +1,8 @@
 -- GAP-011B: transactional publication records for the existing append-only execution journal.
 -- Historical journal rows are intentionally not backfilled: only transitions committed after
 -- this migration are eligible for outbox delivery.
+CREATE UNIQUE INDEX IF NOT EXISTS ordinatio_execution_events_id_tenant_uidx
+  ON ordinatio_execution_events (id, tenant_id);
 
 CREATE TABLE IF NOT EXISTS ordinatio_execution_outbox (
   event_id TEXT PRIMARY KEY,
@@ -15,7 +17,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_execution_outbox (
   published_at TIMESTAMPTZ,
   last_error TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  FOREIGN KEY (event_id) REFERENCES ordinatio_execution_events(id) ON DELETE CASCADE,
+  FOREIGN KEY (event_id, tenant_id) REFERENCES ordinatio_execution_events(id, tenant_id) ON DELETE CASCADE,
   FOREIGN KEY (run_id, tenant_id) REFERENCES ordinatio_runs(id, tenant_id) ON DELETE CASCADE,
   UNIQUE (tenant_id, run_id, event_sequence),
   CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL)),
