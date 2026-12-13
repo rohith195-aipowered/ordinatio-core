@@ -42,6 +42,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration7 = await readFile("src/db/migrations/007_reconciliation_receipts.sql", "utf8");
     const migration10 = await readFile("src/db/migrations/010_evidence_verification.sql", "utf8");
     const migration12 = await readFile("src/db/migrations/012_capability_concurrency.sql", "utf8");
+    const migration13 = await readFile("src/db/migrations/013_durable_execution_event_journal.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -56,6 +57,7 @@ integration("PostgresExecutionStore integration", () => {
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await pool.query(migration12);
+    await pool.query(migration13);
     const migration12Grants = await pool.query<{
       policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
       slots_select: boolean; slots_insert: boolean; slots_update: boolean; slots_delete: boolean;
@@ -74,6 +76,10 @@ integration("PostgresExecutionStore integration", () => {
       throw new Error("Migration 012 did not grant runtime-role privileges; provision ordinatio_app before applying the migration.");
     }
     await pool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ordinatio_app");
+    // Test fixture-wide grants must not accidentally undo the journal's append-only boundary.
+    await pool.query("REVOKE UPDATE, DELETE ON ordinatio_execution_events FROM ordinatio_app");
+    await pool.query("GRANT SELECT, INSERT ON ordinatio_execution_events TO ordinatio_app");
+    await pool.query("REVOKE DELETE ON ordinatio_runs FROM ordinatio_app");
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
     appUrl.password = "ordinatio_app";
