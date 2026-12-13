@@ -328,7 +328,7 @@ export class OperatorRecoveryService {
       const receipt = createReceipt(run, request.originalStepId, currentReceipt.attempt,
         request.resolution, expectedRunUpdatedAt, reason, true);
       const eventIds = await this.execution.reconcileCompensationReceiptInTransaction(client, event, receipt);
-      await this.ledger.wakeOperationsForRun(client, request.runId);
+      if (request.resolution.outcome !== "failed") await this.ledger.wakeOperationsForRun(client, request.runId);
       return { status: 200, payload: {
         action: "reconcile_compensation", runId: run.id, subjectId: request.originalStepId,
         outcome: request.resolution.outcome, eventIds, updatedAt: run.updatedAt,
