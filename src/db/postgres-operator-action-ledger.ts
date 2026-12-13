@@ -194,7 +194,7 @@ export class PostgresOperatorActionLedger {
     }
     const result = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
-       SET state=$5,response_status=$6,response_payload=$7::jsonb,result_event_ids=$8::jsonb,
+       SET state=$5,response_status=$6,response_payload=$7::jsonb,result_event_ids=result_event_ids || $8::jsonb,
            completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
          AND state='in_progress' AND lease_expires_at>NOW() AND response_redacted_at IS NULL
@@ -206,7 +206,7 @@ export class PostgresOperatorActionLedger {
   }
 
   async acceptOperation(client: TenantSqlClient, idempotencyKey: string, operationId: string,
-    response: OperatorActionResponse): Promise<void> {
+    response: OperatorActionResponse, eventIds: readonly string[] = []): Promise<void> {
     if (!operationId.trim() || !Number.isSafeInteger(response.status) || !response.payload) {
       throw new Error("A stable operation ID and accepted response are required.");
     }
