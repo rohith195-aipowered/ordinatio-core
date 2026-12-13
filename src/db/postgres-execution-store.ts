@@ -26,7 +26,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   private readonly eventWriter = new PostgresExecutionEventWriter();
   private readonly transactions: PostgresTenantTransactionRunner;
 
-  constructor(private readonly pool: SqlPool, private readonly tenantId: string) {
+  constructor(private readonly pool: SqlPool, readonly tenantId: string) {
     if (!tenantId.trim()) throw new Error("A trusted tenantId is required for PostgreSQL execution storage.");
     this.transactions = new PostgresTenantTransactionRunner(pool as TenantSqlPool, tenantId);
   }
@@ -577,6 +577,24 @@ export class PostgresExecutionStore implements ExecutionStore {
       const result = await client.query("SELECT 1 FROM ordinatio_worker_leases WHERE run_id = $1 AND lease_token = $2 AND expires_at > NOW()", [lease.runId, lease.token]);
       return result.rows.length === 1;
     } finally { client.release(); }
+  }
+
+  async getRunInTransaction(client: TenantSqlClient, runId: string): Promise<RunRecord | null> {
+    const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
+      "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2",
+      [runId,this.tenantId],
+    );
+    const row = result.rows[0];
+    return row ? upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version)) : null;
+  }
+
+  async getCapabilityReceiptInTransaction(client: TenantSqlClient, key: string, attempt?: number): Promise<CapabilityReceipt | null> {
+    const result = attempt === undefined
+      ? await client.query<{ logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;created_at:Date;updated_at:Date }>(
+          "SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 ORDER BY attempt DESC LIMIT 1",[key])
+      : await client.query<{ logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;created_at:Date;updated_at:Date }>(
+          "SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2",[key,attempt]);
+    return result.rows[0] ? this.mapReceipt(result.rows[0]) : null;
   }
 
   async getRun(runId: string): Promise<RunRecord | null> {
