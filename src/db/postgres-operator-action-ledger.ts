@@ -11,6 +11,13 @@ export interface OperatorActionIdentity {
   requestHash: string;
 }
 export interface OperatorActionResponse { status: number; payload: Record<string, unknown>; }
+export interface OperatorSagaOperationRecord {
+  operationId: string; idempotencyKey: string; actionType: OperatorActionType;
+  principalId: string; targetRunId: string; targetSubjectId: string | null;
+  state: "accepted" | "in_progress" | "completed" | "rejected" | "failed";
+  responseStatus: number | null; responsePayload: Record<string, unknown> | null;
+  claimGeneration: number; resultEventIds: string[];
+}
 export type OperatorActionClaim =
   | { kind: "claimed" }
   | { kind: "replay"; response: OperatorActionResponse }
@@ -98,6 +105,52 @@ export class PostgresOperatorActionLedger {
     if (updated.rows.length !== 1) throw new Error("Operator action could not be completed under its claimed idempotency key.");
   }
 
+  async getOperation(client: TenantSqlClient, operationId: string): Promise<OperatorSagaOperationRecord | null> {
+    const result = await client.query<{
+      operation_id:string;idempotency_key:string;action_type:OperatorActionType;principal_id:string;
+      target_run_id:string;target_subject_id:string|null;state:OperatorSagaOperationRecord["state"];
+      response_status:number|null;response_payload:Record<string,unknown>|null;
+      claim_generation:number|string;result_event_ids:string[]|null;
+    }>(
+      `SELECT operation_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,state,
+              response_status,response_payload,claim_generation,result_event_ids
+       FROM ordinatio_operator_action_idempotency
+       WHERE tenant_id=$1 AND operation_id=$2`,
+      [this.tenantId,operationId],
+    );
+    const row=result.rows[0];
+    return row ? {
+      operationId:row.operation_id,idempotencyKey:row.idempotency_key,actionType:row.action_type,
+      principalId:row.principal_id,targetRunId:row.target_run_id,targetSubjectId:row.target_subject_id,
+      state:row.state,responseStatus:row.response_status,responsePayload:row.response_payload,
+      claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],
+    } : null;
+  }
+
+  async listRunnableOperations(client: TenantSqlClient, limit=50): Promise<string[]> {
+    if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error("Operation batch limit must be between 1 and 100.");
+    const result=await client.query<{operation_id:string}>(
+      `SELECT operation_id FROM ordinatio_operator_action_idempotency
+       WHERE tenant_id=$1 AND action_type='resume_saga' AND state='in_progress'
+         AND operation_id IS NOT NULL AND (lease_expires_at IS NULL OR lease_expires_at<=NOW())
+       ORDER BY updated_at,operation_id LIMIT $2`,
+      [this.tenantId,limit],
+    );
+    return result.rows.map(row=>row.operation_id);
+  }
+
+  async releaseOperationLease(client: TenantSqlClient,idempotencyKey:string,workerId:string,claimGeneration:number):Promise<boolean>{
+    const result=await client.query(
+      `UPDATE ordinatio_operator_action_idempotency
+       SET lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
+         AND state='in_progress'
+       RETURNING idempotency_key`,
+      [this.tenantId,idempotencyKey,workerId,claimGeneration],
+    );
+    return result.rows.length===1;
+  }
+
   async claimOperation(client: TenantSqlClient, idempotencyKey: string, workerId: string, leaseMs: number): Promise<number | null> {
     if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 600000) {
       throw new Error("A worker identity and lease duration between 1000 and 600000 milliseconds are required.");
@@ -164,7 +217,7 @@ export class PostgresOperatorActionLedger {
        WHERE tenant_id=$1 AND idempotency_key=$2 AND state='accepted'
          AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
-      [this.tenantId,idempotencyKey,operationId,response.status,JSON.stringify(response.payload)],
+      [this.tenantId,idempotencyKey,operationId,response.status,JSON.stringify(response.payload),JSON.stringify(eventIds)],
     );
     if (updated.rows.length !== 1) throw new Error("Operator saga operation could not be durably accepted.");
   }
