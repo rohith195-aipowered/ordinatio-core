@@ -1608,8 +1608,19 @@ integration("PostgresExecutionStore integration", () => {
       throw new Error(`Projection did not reach event sequence ${sequence}.`);
     };
     await drainUntil(2);
+    await store.appendRunEvent(isolatedRun,{
+      id:`receipt-started-second-${isolatedRunId}`,runId:isolatedRunId,type:"receipt.started",occurredAt:new Date().toISOString(),
+      subject:{type:"receipt",id:"notify-receipt-second"},stepId:"notify-second",payload:{attempt:1},
+    });
+    await drainUntil(3);
     await projection.evaluateEscalations(new Date(Date.now()+2_000),1000);
-    expect((await projection.listOpenEscalations()).some(item=>item.runId===isolatedRunId&&item.signalKind==="started_receipt")).toBe(true);
+    expect((await projection.listOpenEscalations()).filter(item=>item.runId===isolatedRunId&&item.signalKind==="started_receipt")).toHaveLength(2);
+    const queuePage1=await projection.listOpenEscalationsPage(null,1);
+    expect(queuePage1.items).toHaveLength(1);
+    expect(queuePage1.hasMore).toBe(true);
+    const queuePage2=await projection.listOpenEscalationsPage(queuePage1.nextCursor,1);
+    expect(queuePage2.items).toHaveLength(1);
+    expect(queuePage2.hasMore).toBe(false);
     const otherTenant = new PostgresRecoveryProjectionStore(appPool,"tenant-b");
     expect(await otherTenant.getRunProjection(isolatedRunId)).toBeNull();
 
@@ -1628,7 +1639,11 @@ integration("PostgresExecutionStore integration", () => {
       id:`receipt-completed-${isolatedRunId}`,runId:isolatedRunId,type:"receipt.completed",occurredAt:new Date().toISOString(),
       subject:{type:"receipt",id:"notify-receipt"},stepId:"notify",payload:{attempt:1},
     });
-    await drainUntil(3);
+    await store.appendRunEvent(isolatedRun,{
+      id:`receipt-completed-second-${isolatedRunId}`,runId:isolatedRunId,type:"receipt.completed",occurredAt:new Date().toISOString(),
+      subject:{type:"receipt",id:"notify-receipt-second"},stepId:"notify-second",payload:{attempt:1},
+    });
+    await drainUntil(5);
     await projection.evaluateEscalations(new Date(Date.now()+3_000),1000);
     expect((await projection.listOpenEscalations()).some(item=>item.runId===isolatedRunId)).toBe(false);
     const slotState=await pool.query("SELECT state FROM ordinatio_execution_slots WHERE run_id=$1",[isolatedRunId]);
