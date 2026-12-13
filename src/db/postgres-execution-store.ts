@@ -509,17 +509,33 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null> {
-    if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("workerId and a positive integer lease duration are required.");
-    const token = crypto.randomUUID();
-    const client = await this.connect();
+    if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs <= 0) {
+      throw new Error("workerId and a positive integer lease duration are required.");
+    }
+    const token=crypto.randomUUID();
+    const client=await this.connect();
     try {
-      const result = await client.query<{ run_id: string; worker_id: string; lease_token: string; expires_at: Date }>(
-        "INSERT INTO ordinatio_worker_leases (run_id, tenant_id, worker_id, lease_token, expires_at) VALUES ($1, $5, $2, $3, NOW() + ($4 * INTERVAL '1 millisecond')) ON CONFLICT (run_id) DO UPDATE SET worker_id = EXCLUDED.worker_id, lease_token = EXCLUDED.lease_token, expires_at = EXCLUDED.expires_at WHERE ordinatio_worker_leases.expires_at <= NOW() RETURNING run_id, worker_id, lease_token, expires_at",
-        [runId, workerId, token, leaseMs, this.tenantId],
+      await client.query("BEGIN");
+      const run=await client.query<{id:string}>(
+        "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[runId,this.tenantId],
       );
-      const row = result.rows[0];
-      return row ? { runId: row.run_id, workerId: row.worker_id, token: row.lease_token, expiresAt: row.expires_at.toISOString() } : null;
-    } finally { client.release(); }
+      if(!run.rows[0])throw new Error("Cannot acquire a worker lease for a run outside the current tenant.");
+      const result=await client.query<{run_id:string;worker_id:string;lease_token:string;expires_at:Date}>(
+        `INSERT INTO ordinatio_worker_leases (run_id,tenant_id,worker_id,lease_token,expires_at)
+         VALUES ($1,$5,$2,$3,NOW()+($4*INTERVAL '1 millisecond'))
+         ON CONFLICT (run_id) DO UPDATE SET worker_id=EXCLUDED.worker_id,lease_token=EXCLUDED.lease_token,
+           expires_at=EXCLUDED.expires_at
+         WHERE ordinatio_worker_leases.expires_at<=NOW()
+         RETURNING run_id,worker_id,lease_token,expires_at`,
+        [runId,workerId,token,leaseMs,this.tenantId],
+      );
+      await client.query("COMMIT");
+      const row=result.rows[0];
+      return row?{runId:row.run_id,workerId:row.worker_id,token:row.lease_token,expiresAt:row.expires_at.toISOString()}:null;
+    } catch(error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {client.release();}
   }
 
   async renewLease(lease: WorkerLease, leaseMs: number): Promise<WorkerLease | null> {
