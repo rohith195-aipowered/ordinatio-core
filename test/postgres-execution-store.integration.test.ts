@@ -1425,6 +1425,7 @@ integration("PostgresExecutionStore integration", () => {
       await projection.applyOutboxClaim(item);
       await outbox.acknowledgeOutbox(item);
     }
+    await projection.rebuildRunProjection(isolatedRunId);
     expect(await projection.applyOutboxClaim(claim)).toBe("duplicate");
     const state=await projection.getRunProjection(isolatedRunId);
     expect(state?.summary).toMatchObject({lastEventSequence:2,unresolvedSteps:1});
