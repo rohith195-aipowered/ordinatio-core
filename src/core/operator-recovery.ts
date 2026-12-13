@@ -31,6 +31,7 @@ export interface OperatorActionResult {
   };
 }
 export interface OperatorAuditPageRequest { afterSequence?: number; limit?: number; }
+export interface OperatorRecoveryQueuePageRequest { cursor?: string; limit?: number; }
 export interface OperatorAuditEntry {
   id: string; sequence: number; type: ExecutionEvent["type"]; occurredAt: string; recordedAt?: string;
   actor?: ExecutionEvent["actor"]; subject?: ExecutionEvent["subject"]; stepId?: string;
@@ -98,6 +99,35 @@ export class OperatorRecoveryService {
     if (!tenantId.trim() || execution.tenantId !== tenantId || ledger.tenantId !== tenantId) {
       throw new Error("Operator service, execution store, and ledger must share one trusted tenant.");
     }
+  }
+
+  async listRecoveryQueue(context: OperatorContext, page: OperatorRecoveryQueuePageRequest = {}): Promise<{
+    items: NonNullable<Awaited<ReturnType<RecoveryProjectionStore["getRunProjection"]>>>["escalations"];
+    hasMore: boolean; nextCursor: string | null;
+  }> {
+    assertContext(context, this.tenantId);
+    if (!(await this.authorizer.authorize(context, "recovery.read", {}))) {
+      throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to read the recovery queue.", 403);
+    }
+    if (!this.recovery) throw new Error("Recovery projection store is required for recovery queue reads.");
+    const limit = page.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Recovery queue limit must be between 1 and 100.");
+    let after: { openedAt: string; escalationKey: string } | null = null;
+    if (page.cursor) {
+      try {
+        const decoded = JSON.parse(Buffer.from(page.cursor, "base64url").toString("utf8")) as { openedAt?: unknown; escalationKey?: unknown };
+        if (typeof decoded.openedAt !== "string" || !Number.isFinite(Date.parse(decoded.openedAt)) ||
+            typeof decoded.escalationKey !== "string" || !decoded.escalationKey) throw new Error("invalid cursor");
+        after = { openedAt: new Date(decoded.openedAt).toISOString(), escalationKey: decoded.escalationKey };
+      } catch {
+        throw new Error("Recovery queue cursor is invalid.");
+      }
+    }
+    const result = await this.recovery.listOpenEscalationsPage(after, limit);
+    return {
+      items: result.items, hasMore: result.hasMore,
+      nextCursor: result.nextCursor ? Buffer.from(JSON.stringify(result.nextCursor)).toString("base64url") : null,
+    };
   }
 
   async getRecoveryCase(context: OperatorContext, runId: string): Promise<{
