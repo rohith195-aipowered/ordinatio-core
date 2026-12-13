@@ -6,6 +6,7 @@ import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
 import { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capability-concurrency-store.js";
 import { PostgresExecutionOutboxStore } from "../src/db/postgres-execution-outbox-store.js";
 import { PostgresRecoveryProjectionStore } from "../src/db/postgres-recovery-projection-store.js";
+import { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -48,6 +49,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration13 = await readFile("src/db/migrations/013_durable_execution_event_journal.sql", "utf8");
     const migration14 = await readFile("src/db/migrations/014_durable_execution_outbox.sql", "utf8");
     const migration15 = await readFile("src/db/migrations/015_recovery_projections.sql", "utf8");
+    const migration16 = await readFile("src/db/migrations/016_operator_action_idempotency.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -80,6 +82,7 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration13);
     await pool.query(migration14);
     await pool.query(migration15);
+    await pool.query(migration16);
     const migration12Grants = await pool.query<{
       policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
       slots_select: boolean; slots_insert: boolean; slots_update: boolean; slots_delete: boolean;
@@ -104,6 +107,10 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("REVOKE DELETE ON ordinatio_runs FROM ordinatio_app");
     await pool.query("REVOKE DELETE ON ordinatio_execution_outbox FROM ordinatio_app");
     await pool.query("REVOKE DELETE ON ordinatio_recovery_escalation_policies, ordinatio_recovery_run_projections, ordinatio_recovery_items, ordinatio_recovery_escalations FROM ordinatio_app");
+    await pool.query("REVOKE UPDATE, DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app");
+    await pool.query(`GRANT UPDATE (state,operation_id,response_status,response_payload,operation_result_status,
+      operation_result_payload,result_event_ids,terminal_at,claim_generation,lease_owner,lease_expires_at,updated_at,completed_at)
+      ON ordinatio_operator_action_idempotency TO ordinatio_app`);
     await pool.query("REVOKE UPDATE (event_id,tenant_id,run_id,event_sequence,created_at) ON ordinatio_execution_outbox FROM ordinatio_app");
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
@@ -121,6 +128,79 @@ integration("PostgresExecutionStore integration", () => {
 
   const event = (sequence: number, type: ExecutionEvent["type"], id: string): ExecutionEvent => ({
     id, runId, sequence, type, occurredAt: new Date().toISOString(),
+  });
+
+
+  it("enforces idempotency replay, redaction precedence, tenant-scoped keys, and fenced operation reclaim", async () => {
+    const isolatedRunId=`operator-ledger-${crypto.randomUUID()}`;
+    const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
+    await store.saveRun(isolatedRun,{id:`${isolatedRunId}-created`,runId:isolatedRunId,sequence:1,type:"run.created",occurredAt:isolatedRun.createdAt});
+    const ledger=new PostgresOperatorActionLedger("tenant-a");
+    const key=crypto.randomUUID();
+    const identity={idempotencyKey:key,actionType:"reconcile_forward_step" as const,principalId:"operator-a",
+      targetRunId:isolatedRunId,targetSubjectId:"step-a",requestSchemaVersion:1,requestHash:"a".repeat(64)};
+    try {
+      const first=await store.withTransaction(client=>ledger.claim(client,identity));
+      expect(first).toEqual({kind:"claimed"});
+      await store.withTransaction(client=>ledger.complete(client,key,{status:200,payload:{ok:true,runId:isolatedRunId}},[]));
+      const replay=await store.withTransaction(client=>ledger.claim(client,identity));
+      expect(replay).toEqual({kind:"replay",response:{status:200,payload:{ok:true,runId:isolatedRunId}}});
+      const mismatch=await store.withTransaction(client=>ledger.claim(client,{...identity,requestHash:"b".repeat(64)}));
+      expect(mismatch).toEqual({kind:"conflict"});
+      await pool.query("UPDATE ordinatio_operator_action_idempotency SET response_payload=NULL,response_redacted_at=NOW() WHERE tenant_id=$1 AND idempotency_key=$2",["tenant-a",key]);
+      const expired=await store.withTransaction(client=>ledger.claim(client,{...identity,requestHash:"b".repeat(64)}));
+      expect(expired).toEqual({kind:"response_expired"});
+
+      const operationKey=crypto.randomUUID(),operationId=crypto.randomUUID();
+      const operationIdentity={...identity,idempotencyKey:operationKey,actionType:"resume_saga" as const,targetSubjectId:undefined,requestHash:"c".repeat(64)};
+      expect(await store.withTransaction(client=>ledger.claim(client,operationIdentity))).toEqual({kind:"claimed"});
+      await store.withTransaction(client=>ledger.acceptOperation(client,operationKey,operationId,
+        {status:202,payload:{action:"resume_saga",operationId,runId:isolatedRunId,state:"accepted"}}));
+      const firstGeneration=await store.withTransaction(client=>ledger.claimOperation(client,operationKey,"worker-a",5000));
+      expect(firstGeneration).not.toBeNull();
+      await pool.query("UPDATE ordinatio_operator_action_idempotency SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE tenant_id=$1 AND idempotency_key=$2",["tenant-a",operationKey]);
+      const reclaimedGeneration=await store.withTransaction(client=>ledger.claimOperation(client,operationKey,"worker-b",5000));
+      expect(reclaimedGeneration).toBeGreaterThan(firstGeneration!);
+      const staleCompletion=await store.withTransaction(client=>ledger.completeOperation(client,operationKey,"worker-a",firstGeneration!,
+        {status:200,payload:{state:"completed"}},[]));
+      expect(staleCompletion).toBe(false);
+      const completed=await store.withTransaction(client=>ledger.completeOperation(client,operationKey,"worker-b",reclaimedGeneration!,
+        {status:200,payload:{state:"completed",operationId}},[]));
+      expect(completed).toBe(true);
+      const operation=await store.withTransaction(client=>ledger.getOperation(client,operationId));
+      expect(operation).toMatchObject({state:"completed",responseStatus:202,responsePayload:{state:"accepted"},
+        operationResultStatus:200,operationResultPayload:{state:"completed",operationId}});
+      const replayAfterCompletion=await store.withTransaction(client=>ledger.claim(client,operationIdentity));
+      expect(replayAfterCompletion).toMatchObject({kind:"replay",response:{status:202,payload:{state:"accepted",operationId}}});
+
+      const runBId=`operator-ledger-tenant-b-${crypto.randomUUID()}`;
+      const runB:RunRecord={...isolatedRun,id:runBId,objective:{...isolatedRun.objective,id:`obj-${runBId}`,tenantId:"tenant-b"}};
+      await pool.query(
+        `INSERT INTO ordinatio_runs(id,tenant_id,status,objective_id,snapshot,snapshot_version,created_at,updated_at)
+         VALUES($1,'tenant-b',$2,$3,$4::jsonb,$5,$6,$7)`,
+        [runB.id,runB.status,runB.objective.id,JSON.stringify(runB),runB.schemaVersion,runB.createdAt,runB.updatedAt],
+      );
+      const ledgerB=new PostgresOperatorActionLedger("tenant-b");
+      const sameTenantScopedKey={...identity,targetRunId:runBId,requestHash:"d".repeat(64)};
+      expect(await store.withTransaction(client=>ledgerB.claim(client,sameTenantScopedKey))).toEqual({kind:"claimed"});
+      const sameKeyCount=await pool.query<{count:string}>(
+        "SELECT COUNT(*)::text AS count FROM ordinatio_operator_action_idempotency WHERE idempotency_key=$1",[key]);
+      expect(sameKeyCount.rows[0]?.count).toBe("2");
+      await pool.query("DELETE FROM ordinatio_operator_action_idempotency WHERE target_run_id=$1",[runBId]);
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[runBId]);
+    } finally {
+      await pool.query("DELETE FROM ordinatio_operator_action_idempotency WHERE target_run_id=$1",[isolatedRunId]);
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+    }
+  });
+
+  it("forces tenant RLS and prevents runtime deletion or identity mutation of operator idempotency rows", async () => {
+    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean;canUpdateHash:boolean}>(
+      `SELECT c.relrowsecurity AS rls,c.relforcerowsecurity AS forced,
+        has_table_privilege('ordinatio_app',c.oid,'DELETE') AS "canDelete",
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','request_hash','UPDATE') AS "canUpdateHash"
+       FROM pg_class c WHERE c.relname='ordinatio_operator_action_idempotency'`);
+    expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false,canUpdateHash:false});
   });
 
   it("enforces tenant isolation in PostgreSQL for a non-superuser application role", async () => {
