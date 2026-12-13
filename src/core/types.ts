@@ -100,7 +100,7 @@ export type ExecutionEventType =
   | "receipt.started" | "receipt.completed" | "receipt.uncertain" | "receipt.reconciled"
   | "slot.reserved" | "slot.activated" | "slot.quarantined" | "slot.released"
   | "recovery.started" | "recovery.blocked" | "recovery.completed"
-  | "operator.reconciliation_recorded" | "operator.action_rejected";
+  | "operator.reconciliation_recorded" | "operator.action_rejected" | "operator.saga_resume_requested";
 
 export type ExecutionActorType = "runtime" | "worker" | "provider_adapter" | "operator" | "application";
 export type ExecutionSubjectType = "run" | "step" | "receipt" | "slot" | "saga";
