@@ -1387,6 +1387,19 @@ integration("PostgresExecutionStore integration", () => {
 
   it("bootstraps projection from pre-outbox journal history and safely replays after acknowledgement loss", async () => {
     const projection = new PostgresRecoveryProjectionStore(appPool, "tenant-a");
+    const projectionPrivileges = await pool.query(`SELECT
+      has_table_privilege('ordinatio_app','ordinatio_recovery_items','SELECT') AS can_select,
+      has_table_privilege('ordinatio_app','ordinatio_recovery_items','INSERT') AS can_insert,
+      has_table_privilege('ordinatio_app','ordinatio_recovery_items','UPDATE') AS can_update,
+      has_table_privilege('ordinatio_app','ordinatio_recovery_items','DELETE') AS can_delete`);
+    expect(projectionPrivileges.rows[0]).toEqual({can_select:true,can_insert:true,can_update:true,can_delete:false});
+    const projectionRls = await pool.query(`SELECT relrowsecurity,relforcerowsecurity FROM pg_class
+      WHERE relname=ANY($1::text[])`,[[
+        "ordinatio_recovery_escalation_policies","ordinatio_recovery_run_projections",
+        "ordinatio_recovery_items","ordinatio_recovery_escalations",
+      ]]);
+    expect(projectionRls.rows).toHaveLength(4);
+    expect(projectionRls.rows.every(row=>row.relrowsecurity&&row.relforcerowsecurity)).toBe(true);
     const outbox = new PostgresExecutionOutboxStore(appPool, "tenant-a");
     const isolatedRunId = `projection-bootstrap-${crypto.randomUUID()}`;
     const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
