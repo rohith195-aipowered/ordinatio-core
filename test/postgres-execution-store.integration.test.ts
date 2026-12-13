@@ -5,6 +5,7 @@ import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
 import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
 import { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capability-concurrency-store.js";
 import { PostgresExecutionOutboxStore } from "../src/db/postgres-execution-outbox-store.js";
+import { PostgresRecoveryProjectionStore } from "../src/db/postgres-recovery-projection-store.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
@@ -46,6 +47,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration12 = await readFile("src/db/migrations/012_capability_concurrency.sql", "utf8");
     const migration13 = await readFile("src/db/migrations/013_durable_execution_event_journal.sql", "utf8");
     const migration14 = await readFile("src/db/migrations/014_durable_execution_outbox.sql", "utf8");
+    const migration15 = await readFile("src/db/migrations/015_recovery_projections.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -77,6 +79,7 @@ integration("PostgresExecutionStore integration", () => {
     );
     await pool.query(migration13);
     await pool.query(migration14);
+    await pool.query(migration15);
     const migration12Grants = await pool.query<{
       policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
       slots_select: boolean; slots_insert: boolean; slots_update: boolean; slots_delete: boolean;
@@ -1378,5 +1381,38 @@ integration("PostgresExecutionStore integration", () => {
     })).status).toBe("limited");
     await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [[isolatedRunId, nextRunId]]);
   });
+
+  it("bootstraps projection from pre-outbox journal history and safely replays after acknowledgement loss", async () => {
+    const projection = new PostgresRecoveryProjectionStore(appPool, "tenant-a");
+    const outbox = new PostgresExecutionOutboxStore(appPool, "tenant-a");
+    const isolatedRunId = `projection-bootstrap-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    await pool.query(
+      `INSERT INTO ordinatio_runs (id,tenant_id,status,objective_id,snapshot,snapshot_version,created_at,updated_at)
+       VALUES($1,'tenant-a','running',$2,$3::jsonb,1,$4,$5)`,
+      [isolatedRunId,isolatedRun.objective.id,JSON.stringify(isolatedRun),isolatedRun.createdAt,isolatedRun.updatedAt],
+    );
+    await pool.query(
+      `INSERT INTO ordinatio_execution_events (id,tenant_id,run_id,sequence,event_type,occurred_at,step_id,payload)
+       VALUES($1,'tenant-a',$2,1,'step.started',NOW(),'bootstrap-step',NULL)`,
+      [`legacy-${isolatedRunId}`,isolatedRunId],
+    );
+    await store.appendRunEvent(isolatedRun,{
+      id:`current-${isolatedRunId}`,runId:isolatedRunId,type:"step.interrupted",stepId:"bootstrap-step",
+      occurredAt:new Date().toISOString(),payload:{automaticRetry:false},
+    });
+    const claims=await outbox.claimOutboxBatch("projection-worker",500,30_000);
+    const claim=claims.find(item=>item.event.runId===isolatedRunId);
+    if(!claim)throw new Error("Expected the new outbox event for the bootstrap fixture.");
+    expect(claim.event.sequence).toBe(2);
+    expect(await projection.applyOutboxClaim(claim)).toBe("applied");
+    const state=await projection.getRunProjection(isolatedRunId);
+    expect(state?.summary).toMatchObject({lastEventSequence:2,unresolvedSteps:1});
+    expect(state?.items).toContainEqual(expect.objectContaining({kind:"step",key:"bootstrap-step",state:"interrupted"}));
+    expect(await projection.applyOutboxClaim(claim)).toBe("duplicate");
+    await outbox.acknowledgeOutbox(claim);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+  });
+
 
 });
