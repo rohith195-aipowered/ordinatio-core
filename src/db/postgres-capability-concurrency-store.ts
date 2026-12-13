@@ -340,7 +340,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
         fencingContext,actor});
       await this.appendTransition(client,{runId:slot.run_id,type:"slot.released",subjectType:"slot",
         subjectId:slot.slot_id,stepId:slot.step_id,payload:{attempt:slot.attempt,reason:reason ?? error ?? "terminal outcome confirmed"},
-        fencingContext,actor:reconciled?{type:"operator",id:operatorId}:{type:"runtime"}});
+        fencingContext,actor});
       if (reconciled) await this.appendTransition(client,{runId:slot.run_id,type:"operator.reconciliation_recorded",
         subjectType:"receipt",subjectId:slot.receipt_key,stepId:slot.step_id,
         payload:{attempt:slot.attempt,outcome:outcome.status,reason},fencingContext,actor});
