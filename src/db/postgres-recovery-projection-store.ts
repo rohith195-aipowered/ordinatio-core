@@ -87,8 +87,7 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,CASE WHEN $7::timestamptz IS NULL THEN $8 ELSE NULL END)
     ON CONFLICT(tenant_id,run_id,item_kind,item_key) DO UPDATE SET state=EXCLUDED.state,attempt=EXCLUDED.attempt,
      first_unresolved_at=EXCLUDED.first_unresolved_at,last_transition_at=EXCLUDED.last_transition_at,
-     last_event_sequence=EXCLUDED.last_event_sequence,metadata=EXCLUDED.metadata,resolved_at=EXCLUDED.resolved_at
-    WHERE ordinatio_recovery_items.last_event_sequence<=EXCLUDED.last_event_sequence`,
+     last_event_sequence=EXCLUDED.last_event_sequence,metadata=EXCLUDED.metadata,resolved_at=EXCLUDED.resolved_at`,
     [this.tenantId,item.runId,item.kind,item.key,item.state,item.attempt??null,item.firstUnresolvedAt,item.lastTransitionAt,
      item.lastEventSequence,JSON.stringify(item.metadata)]);
   }
@@ -175,8 +174,9 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
     const r=await client.query(`INSERT INTO ordinatio_recovery_escalations
      (tenant_id,escalation_key,run_id,item_kind,item_key,signal_kind,opened_at,threshold_at,observed_age_ms,state)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'open')
-     ON CONFLICT(tenant_id,escalation_key) DO UPDATE SET observed_age_ms=EXCLUDED.observed_age_ms
-     WHERE ordinatio_recovery_escalations.state='open' RETURNING escalation_key`,
+     ON CONFLICT(tenant_id,escalation_key) DO UPDATE SET observed_age_ms=EXCLUDED.observed_age_ms,
+      state='open',opened_at=CASE WHEN ordinatio_recovery_escalations.state='resolved' THEN EXCLUDED.opened_at ELSE ordinatio_recovery_escalations.opened_at END,
+      threshold_at=EXCLUDED.threshold_at,resolved_at=NULL RETURNING escalation_key`,
      [this.tenantId,key,item.runId,item.kind,item.key,signal.kind,now.toISOString(),
       new Date(Date.parse(item.firstUnresolvedAt!)+ms).toISOString(),age]);
     if(r.rows.length)changed++;
