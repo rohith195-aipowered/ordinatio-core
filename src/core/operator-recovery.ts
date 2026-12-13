@@ -307,6 +307,7 @@ export class OperatorRecoveryService {
       idempotencyKey: request.idempotencyKey, actionType: "reconcile_compensation",
       targetRunId: request.runId, targetSubjectId: request.originalStepId, requestHash,
     }, async (client) => {
+      await this.ledger.lockParkedOperationsForRun(client, request.runId);
       const run = await this.execution.getRunInTransaction(client, request.runId);
       if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
       if (run.objective.tenantId !== context.tenantId || !["failed", "interrupted"].includes(run.status)) {
