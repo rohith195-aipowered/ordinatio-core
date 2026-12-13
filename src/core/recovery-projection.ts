@@ -38,8 +38,6 @@ export interface RecoveryProjectionStore {
 }
 
 const signalFor = (item: RecoveryItem): { kind: RecoverySignalKind; threshold: number | null } | null => {
-  const threshold = (key: keyof RecoveryEscalationPolicy) => null; // thresholds are resolved by the store policy.
-  void threshold;
   if (item.kind === "receipt" && item.state === "started") return { kind: "started_receipt", threshold: null };
   if (item.kind === "receipt" && item.state === "uncertain") return { kind: "uncertain_receipt", threshold: null };
   if (item.kind === "slot" && item.state === "quarantined") return { kind: "quarantined_slot", threshold: null };
@@ -74,8 +72,9 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
   }
   const at = event.recordedAt ?? event.occurredAt;
   const metadata = safeMetadata(event);
-  const key = event.subject?.id ?? event.stepId ?? event.runId;
+  const baseKey = event.subject?.id ?? event.stepId ?? event.runId;
   const kind = event.subject?.type;
+  const key = (kind === "receipt" || kind === "step") && attempt !== undefined ? `${baseKey}#${attempt}` : baseKey;
   const find = (itemKind: RecoveryItemKind, itemKey: string) => state.items.findIndex(x => x.kind === itemKind && x.key === itemKey);
   const upsert = (itemKind: RecoveryItemKind, itemKey: string, next: string, unresolved: boolean, attempt?: number) => {
     const i = find(itemKind, itemKey);
