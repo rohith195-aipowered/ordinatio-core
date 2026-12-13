@@ -135,6 +135,14 @@ integration("PostgresExecutionStore integration", () => {
     const isolatedRunId=`operator-ledger-${crypto.randomUUID()}`;
     const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
     await store.saveRun(isolatedRun,{id:`${isolatedRunId}-created`,runId:isolatedRunId,sequence:1,type:"run.created",occurredAt:isolatedRun.createdAt});
+    await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-event-2`,runId:isolatedRunId,type:"run.started",occurredAt:isolatedRun.updatedAt});
+    await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-event-3`,runId:isolatedRunId,type:"run.interrupted",occurredAt:isolatedRun.updatedAt});
+    const auditPage1=await store.listEventsPage(isolatedRunId,0,2);
+    expect(auditPage1.events.map(event=>event.sequence)).toEqual([1,2]);
+    expect(auditPage1).toMatchObject({hasMore:true,nextAfterSequence:2});
+    const auditPage2=await store.listEventsPage(isolatedRunId,auditPage1.nextAfterSequence!,2);
+    expect(auditPage2.events.map(event=>event.sequence)).toEqual([3]);
+    expect(auditPage2).toMatchObject({hasMore:false,nextAfterSequence:null});
     const ledger=new PostgresOperatorActionLedger("tenant-a");
     const key=crypto.randomUUID();
     const identity={idempotencyKey:key,actionType:"reconcile_forward_step" as const,principalId:"operator-a",
