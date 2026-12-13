@@ -10,7 +10,14 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
     if (!tenantId.trim()) throw new Error("A trusted tenantId is required.");
   }
   private key(runId: string): string { return JSON.stringify([this.tenantId, runId]); }
-  setPolicy(policy: RecoveryEscalationPolicy): void { this.policies.set(this.tenantId, { ...policy }); }
+  setPolicy(policy: RecoveryEscalationPolicy): void {
+    for (const value of [policy.startedReceiptAfterMs,policy.uncertainReceiptAfterMs,policy.quarantinedSlotAfterMs,
+      policy.incompleteSagaAfterMs,policy.recoveryBlockedAfterMs]) {
+      if (value !== undefined && value !== null && (!Number.isSafeInteger(value) || value < 1000 || value > 2592000000))
+        throw new Error("Escalation thresholds must be null or between 1000 and 2592000000 milliseconds.");
+    }
+    this.policies.set(this.tenantId, { ...policy });
+  }
   seedJournal(runId: string, events: ExecutionEvent[]): void {
     const sorted = [...events].sort((a,b) => a.sequence-b.sequence);
     this.journals.set(this.key(runId), structuredClone(sorted));
@@ -18,15 +25,28 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
   async applyOutboxClaim(claim: ExecutionOutboxClaim): Promise<"applied" | "duplicate"> {
     if (claim.tenantId !== this.tenantId) throw new Error("Recovery projection tenant mismatch.");
     const key = this.key(claim.event.runId);
-    const current = this.runs.get(key) ?? emptyRecoveryProjection(this.tenantId, claim.event.runId);
-    if (claim.event.sequence <= current.summary.lastEventSequence) {
-      if (claim.event.sequence === current.summary.lastEventSequence && claim.event.id === current.summary.lastEventId) return "duplicate";
+    const current = this.runs.get(key);
+    const journal = this.journals.get(key) ?? [];
+    const prior = journal.find(e => e.id === claim.event.id && e.sequence === claim.event.sequence);
+    if (prior) return "duplicate";
+    if (current && claim.event.sequence <= current.summary.lastEventSequence) {
       throw new Error("Stale or conflicting projection event.");
     }
-    const journal = this.journals.get(key) ?? [];
-    const next = reduceRecoveryEvent(structuredClone(current), claim.event, this.tenantId);
-    this.runs.set(key, next);
-    this.journals.set(key, [...journal.filter(e => e.id !== claim.event.id), structuredClone(claim.event)]);
+    let next: RecoveryProjectionState;
+    if (!current || claim.event.sequence !== current.summary.lastEventSequence + 1) {
+      next = emptyRecoveryProjection(this.tenantId, claim.event.runId);
+      const prefix = [...journal.filter(e => e.sequence < claim.event.sequence), structuredClone(claim.event)]
+        .sort((a,b) => a.sequence-b.sequence);
+      for (const event of prefix) reduceRecoveryEvent(next,event,this.tenantId);
+      if (next.summary.lastEventSequence !== claim.event.sequence || next.summary.lastEventId !== claim.event.id)
+        throw new Error("Journal bootstrap did not reach the claimed outbox event.");
+      next.escalations = current?.escalations ?? [];
+    } else {
+      next = reduceRecoveryEvent(structuredClone(current), claim.event, this.tenantId);
+      next.escalations = current.escalations;
+    }
+    this.runs.set(key,next);
+    this.journals.set(key,[...journal.filter(e=>e.id!==claim.event.id),structuredClone(claim.event)]);
     return "applied";
   }
   async rebuildRunProjection(runId: string): Promise<RecoveryRunProjection> {
