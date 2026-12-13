@@ -3,6 +3,7 @@ import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.
 import type { WorkerLease } from "../core/execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "../core/snapshot.js";
 import { PostgresExecutionEventWriter } from "./postgres-execution-event-writer.js";
+import { PostgresTenantTransactionRunner, type TenantSqlClient, type TenantSqlPool } from "./postgres-tenant-transaction.js";
 
 function requestOperatorId(event: Omit<ExecutionEvent, "sequence">): string {
   const operatorId = event.payload?.operatorId;
@@ -23,9 +24,16 @@ interface SqlPool { connect(): Promise<SqlClient>; }
  */
 export class PostgresExecutionStore implements ExecutionStore {
   private readonly eventWriter = new PostgresExecutionEventWriter();
+  private readonly transactions: PostgresTenantTransactionRunner;
 
   constructor(private readonly pool: SqlPool, private readonly tenantId: string) {
     if (!tenantId.trim()) throw new Error("A trusted tenantId is required for PostgreSQL execution storage.");
+    this.transactions = new PostgresTenantTransactionRunner(pool as TenantSqlPool, tenantId);
+  }
+
+  /** Run operator work on the same transaction/tenant context used by the execution store. */
+  withTransaction<T>(operation: (client: TenantSqlClient) => Promise<T>): Promise<T> {
+    return this.transactions.run(operation);
   }
 
   /** Bind tenant context to one checked-out connection and clear it before returning it to the pool. */
@@ -96,6 +104,11 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   async reconcileInterruptedStep(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+    await this.transactions.run((client) => this.reconcileInterruptedStepInTransaction(client, run, event, receiptUpdate));
+  }
+
+  /** Execute inside a caller-owned tenant transaction; does not commit or release the connection. */
+  async reconcileInterruptedStepInTransaction(client: TenantSqlClient, run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id ||
         (receiptUpdate.outcome === "retry" ? event.type !== "step.retry_authorized" : event.type !== "step.reconciled")) {
@@ -105,104 +118,101 @@ export class PostgresExecutionStore implements ExecutionStore {
     if (run.status !== "interrupted" || receiptUpdate.key !== `${run.id}:${receiptUpdate.stepId}`) {
       throw new Error("Reconciliation must preserve an interrupted run and use its canonical receipt key.");
     }
-    const client = await this.connect();
-    try {
-      await client.query("BEGIN");
-      const lockedRun = await client.query<{ snapshot: unknown; snapshot_version: number }>(
-        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [run.id,this.tenantId],
+    const lockedRun = await client.query<{ snapshot: unknown; snapshot_version: number }>(
+      "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [run.id,this.tenantId],
+    );
+    const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
+      `SELECT capability_id,capability_version FROM ordinatio_execution_slots
+       WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'`,
+      [this.tenantId,run.id,receiptUpdate.stepId,receiptUpdate.attempt],
+    );
+    if (slotCandidate.rows[0]) {
+      await client.query(
+        `SELECT 1 FROM ordinatio_capability_concurrency_policies
+         WHERE tenant_id=$1 AND capability_id=$2 AND capability_version=$3 FOR UPDATE`,
+        [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
       );
-      const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
-        `SELECT capability_id,capability_version FROM ordinatio_execution_slots
-         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'`,
-        [this.tenantId,run.id,receiptUpdate.stepId,receiptUpdate.attempt],
-      );
-      if (slotCandidate.rows[0]) {
-        await client.query(
-          `SELECT 1 FROM ordinatio_capability_concurrency_policies
-           WHERE tenant_id=$1 AND capability_id=$2 AND capability_version=$3 FOR UPDATE`,
-          [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
-        );
-      }
-      const stored = lockedRun.rows[0];
-      if (!stored) throw new Error("Persisted run not found for reconciliation.");
-      const activeLease = await client.query<{ run_id: string }>(
-        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
-        [run.id,this.tenantId],
-      );
-      if (activeLease.rows[0]) throw new Error("Cannot reconcile a forward invocation while a worker lease is active.");
-      const current = upgradeRunSnapshot(stored.snapshot, Number(stored.snapshot_version));
-      const currentStep = current.steps.find((item) => item.step.id === receiptUpdate.stepId);
-      if (current.status !== "interrupted" || current.updatedAt !== receiptUpdate.expectedRunUpdatedAt ||
-          !currentStep || currentStep.status !== "interrupted" || (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
-        throw new Error("Persisted step is no longer interrupted at the requested attempt.");
-      }
-      const slotResult = await client.query<{ slot_id: string; state: string }>(
-        `SELECT slot_id,state FROM ordinatio_execution_slots
-         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'
-         FOR UPDATE`,
-        [this.tenantId,run.id,receiptUpdate.stepId,receiptUpdate.attempt],
-      );
-      if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
-        throw new Error("A concurrency-governed invocation must be quarantined before operator reconciliation.");
-      }
-      const receiptResult = await client.query<{
-        logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
-        status: CapabilityReceipt["status"];
-      }>(
-        "SELECT logical_key, attempt, run_id, step_id, payload_hash, status FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE",
-        [receiptUpdate.key, receiptUpdate.attempt],
-      );
-      const receipt = receiptResult.rows[0];
-      if (!receipt || receipt.run_id !== run.id || receipt.step_id !== receiptUpdate.stepId ||
-          !["started", "uncertain"].includes(receipt.status)) {
-        throw new Error("A matching started or uncertain capability receipt is required for reconciliation.");
-      }
+    }
+    const stored = lockedRun.rows[0];
+    if (!stored) throw new Error("Persisted run not found for reconciliation.");
+    const activeLease = await client.query<{ run_id: string }>(
+      "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+      [run.id,this.tenantId],
+    );
+    if (activeLease.rows[0]) throw new Error("Cannot reconcile a forward invocation while a worker lease is active.");
+    const current = upgradeRunSnapshot(stored.snapshot, Number(stored.snapshot_version));
+    const currentStep = current.steps.find((item) => item.step.id === receiptUpdate.stepId);
+    if (current.status !== "interrupted" || current.updatedAt !== receiptUpdate.expectedRunUpdatedAt ||
+        !currentStep || currentStep.status !== "interrupted" || (currentStep.attempt ?? 1) !== receiptUpdate.attempt) {
+      throw new Error("Persisted step is no longer interrupted at the requested attempt.");
+    }
+    const slotResult = await client.query<{ slot_id: string; state: string }>(
+      `SELECT slot_id,state FROM ordinatio_execution_slots
+       WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='forward'
+       FOR UPDATE`,
+      [this.tenantId,run.id,receiptUpdate.stepId,receiptUpdate.attempt],
+    );
+    if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
+      throw new Error("A concurrency-governed invocation must be quarantined before operator reconciliation.");
+    }
+    const receiptResult = await client.query<{
+      logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string;
+      status: CapabilityReceipt["status"];
+    }>(
+      "SELECT logical_key, attempt, run_id, step_id, payload_hash, status FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE",
+      [receiptUpdate.key, receiptUpdate.attempt],
+    );
+    const receipt = receiptResult.rows[0];
+    if (!receipt || receipt.run_id !== run.id || receipt.step_id !== receiptUpdate.stepId ||
+        !["started", "uncertain"].includes(receipt.status)) {
+      throw new Error("A matching started or uncertain capability receipt is required for reconciliation.");
+    }
 
-      const status = receiptUpdate.outcome === "completed" ? "completed"
-        : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
-      const result = receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null;
+    const status = receiptUpdate.outcome === "completed" ? "completed"
+      : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
+    const result = receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null;
+    await client.query(
+      "UPDATE ordinatio_capability_receipts SET status = $3, result = $4::jsonb, error = $5, updated_at = NOW() WHERE logical_key = $1 AND attempt = $2",
+      [receiptUpdate.key, receiptUpdate.attempt, status, result,
+        receiptUpdate.outcome === "completed" ? null : receiptUpdate.error],
+    );
+    if (slotResult.rows[0]) {
       await client.query(
-        "UPDATE ordinatio_capability_receipts SET status = $3, result = $4::jsonb, error = $5, updated_at = NOW() WHERE logical_key = $1 AND attempt = $2",
-        [receiptUpdate.key, receiptUpdate.attempt, status, result,
-          receiptUpdate.outcome === "completed" ? null : receiptUpdate.error],
+        `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$3,
+           reconciled_by=$4,reconciled_at=NOW()
+         WHERE slot_id=$1 AND tenant_id=$2 AND state='quarantined'`,
+        [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
       );
-      if (slotResult.rows[0]) {
-        await client.query(
-          `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$3,
-             reconciled_by=$4,reconciled_at=NOW()
-           WHERE slot_id=$1 AND tenant_id=$2 AND state='quarantined'`,
-          [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
-        );
-      }
-      const operatorId=requestOperatorId(event);
-      await client.query(
-        "UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5 WHERE id=$1 AND tenant_id=$7",
-        [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
-      );
-      await this.eventWriter.append(client,this.tenantId,{
-        id:crypto.randomUUID(),runId:run.id,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
-        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
-        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
-      });
-      if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
-        id:crypto.randomUUID(),runId:run.id,type:"slot.released",occurredAt:new Date().toISOString(),
-        actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
-        payload:{attempt:receiptUpdate.attempt,reason:"operator reconciliation"},
-      });
-      await this.eventWriter.append(client,this.tenantId,{
-        id:crypto.randomUUID(),runId:run.id,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
-        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
-        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
-      });
-      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally { client.release(); }
+    }
+    const operatorId=requestOperatorId(event);
+    await client.query(
+      "UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5 WHERE id=$1 AND tenant_id=$7",
+      [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
+    );
+    await this.eventWriter.append(client,this.tenantId,{
+      id:crypto.randomUUID(),runId:run.id,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
+      actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+      payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+    });
+    if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
+      id:crypto.randomUUID(),runId:run.id,type:"slot.released",occurredAt:new Date().toISOString(),
+      actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
+      payload:{attempt:receiptUpdate.attempt,reason:"operator reconciliation"},
+    });
+    await this.eventWriter.append(client,this.tenantId,{
+      id:crypto.randomUUID(),runId:run.id,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
+      actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+      payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+    });
+    await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
   }
 
   async reconcileCompensationReceipt(event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+    await this.transactions.run((client) => this.reconcileCompensationReceiptInTransaction(client, event, receiptUpdate));
+  }
+
+  /** Execute inside a caller-owned tenant transaction; does not commit or release the connection. */
+  async reconcileCompensationReceiptInTransaction(client: TenantSqlClient, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
     if (!event.runId || receiptUpdate.runId !== event.runId || !event.stepId ||
         !receiptUpdate.stepId.endsWith("::compensation") ||
         (receiptUpdate.outcome === "retry" ? event.type !== "saga.compensation.retry_authorized" : event.type !== "saga.compensation.reconciled") ||
@@ -210,93 +220,85 @@ export class PostgresExecutionStore implements ExecutionStore {
         receiptUpdate.key !== `${event.runId}:${event.stepId}:compensation`) {
       throw new Error("Compensation reconciliation identities and event type are invalid.");
     }
-    const client = await this.connect();
-    try {
-      await client.query("BEGIN");
-      const locked = await client.query<{ updated_at: Date | string; status: RunRecord["status"] }>(
-        "SELECT updated_at,status FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [event.runId,this.tenantId],
-      );
-      const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
-        `SELECT capability_id,capability_version FROM ordinatio_execution_slots
-         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'`,
-        [this.tenantId,event.runId,receiptUpdate.stepId,receiptUpdate.attempt],
-      );
-      if (slotCandidate.rows[0]) {
-        await client.query(
-          `SELECT 1 FROM ordinatio_capability_concurrency_policies
-           WHERE tenant_id=$1 AND capability_id=$2 AND capability_version=$3 FOR UPDATE`,
-          [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
-        );
-      }
-      const run = locked.rows[0];
-      if (!run || !["failed", "interrupted"].includes(run.status) ||
-          new Date(run.updated_at).toISOString() !== receiptUpdate.expectedRunUpdatedAt) {
-        throw new Error("Run changed or is not eligible for compensation reconciliation.");
-      }
-      const activeLease = await client.query<{ run_id: string }>(
-        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
-        [event.runId,this.tenantId],
-      );
-      if (activeLease.rows[0]) throw new Error("Cannot reconcile compensation while a worker lease is active.");
-      const slotResult = await client.query<{ slot_id: string; state: string }>(
-        `SELECT slot_id,state FROM ordinatio_execution_slots
-         WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'
-         FOR UPDATE`,
-        [this.tenantId,event.runId,receiptUpdate.stepId,receiptUpdate.attempt],
-      );
-      if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
-        throw new Error("A concurrency-governed compensation must be quarantined before operator reconciliation.");
-      }
-      const receiptResult = await client.query<{
-        run_id: string; step_id: string; status: CapabilityReceipt["status"];
-      }>(
-        "SELECT run_id, step_id, status FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE",
-        [receiptUpdate.key, receiptUpdate.attempt],
-      );
-      const receipt = receiptResult.rows[0];
-      if (!receipt || receipt.run_id !== event.runId || receipt.step_id !== receiptUpdate.stepId ||
-          (!["started", "uncertain"].includes(receipt.status) &&
-            !(receiptUpdate.outcome === "retry" && receipt.status === "failed"))) {
-        throw new Error("A matching reconcilable compensation receipt is required.");
-      }
-      const status = receiptUpdate.outcome === "completed" ? "completed"
-        : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
+    const locked = await client.query<{ updated_at: Date | string; status: RunRecord["status"] }>(
+      "SELECT updated_at,status FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [event.runId,this.tenantId],
+    );
+    const slotCandidate = await client.query<{ capability_id: string; capability_version: string }>(
+      `SELECT capability_id,capability_version FROM ordinatio_execution_slots
+       WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'`,
+      [this.tenantId,event.runId,receiptUpdate.stepId,receiptUpdate.attempt],
+    );
+    if (slotCandidate.rows[0]) {
       await client.query(
-        "UPDATE ordinatio_capability_receipts SET status = $3, result = $4::jsonb, error = $5, updated_at = NOW() WHERE logical_key = $1 AND attempt = $2",
-        [receiptUpdate.key, receiptUpdate.attempt, status,
-          receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null,
-          receiptUpdate.outcome === "completed" ? null : receiptUpdate.error],
+        `SELECT 1 FROM ordinatio_capability_concurrency_policies
+         WHERE tenant_id=$1 AND capability_id=$2 AND capability_version=$3 FOR UPDATE`,
+        [this.tenantId,slotCandidate.rows[0].capability_id,slotCandidate.rows[0].capability_version],
       );
-      if (slotResult.rows[0]) {
-        await client.query(
-          `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$3,
-             reconciled_by=$4,reconciled_at=NOW()
-           WHERE slot_id=$1 AND tenant_id=$2 AND state='quarantined'`,
-          [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
-        );
-      }
-      const operatorId=requestOperatorId(event);
-      await this.eventWriter.append(client,this.tenantId,{
-        id:crypto.randomUUID(),runId:event.runId,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
-        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
-        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
-      });
-      if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
-        id:crypto.randomUUID(),runId:event.runId,type:"slot.released",occurredAt:new Date().toISOString(),
-        actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
-        payload:{attempt:receiptUpdate.attempt,reason:"operator compensation reconciliation"},
-      });
-      await this.eventWriter.append(client,this.tenantId,{
-        id:crypto.randomUUID(),runId:event.runId,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
-        actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
-        payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
-      });
-      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally { client.release(); }
+    }
+    const run = locked.rows[0];
+    if (!run || !["failed", "interrupted"].includes(run.status) ||
+        new Date(run.updated_at).toISOString() !== receiptUpdate.expectedRunUpdatedAt) {
+      throw new Error("Run changed or is not eligible for compensation reconciliation.");
+    }
+    const activeLease = await client.query<{ run_id: string }>(
+      "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+      [event.runId,this.tenantId],
+    );
+    if (activeLease.rows[0]) throw new Error("Cannot reconcile compensation while a worker lease is active.");
+    const slotResult = await client.query<{ slot_id: string; state: string }>(
+      `SELECT slot_id,state FROM ordinatio_execution_slots
+       WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'
+       FOR UPDATE`,
+      [this.tenantId,event.runId,receiptUpdate.stepId,receiptUpdate.attempt],
+    );
+    if (slotResult.rows[0] && slotResult.rows[0].state !== "quarantined") {
+      throw new Error("A concurrency-governed compensation must be quarantined before operator reconciliation.");
+    }
+    const receiptResult = await client.query<{
+      run_id: string; step_id: string; status: CapabilityReceipt["status"];
+    }>(
+      "SELECT run_id, step_id, status FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2 FOR UPDATE",
+      [receiptUpdate.key, receiptUpdate.attempt],
+    );
+    const receipt = receiptResult.rows[0];
+    if (!receipt || receipt.run_id !== event.runId || receipt.step_id !== receiptUpdate.stepId ||
+        (!["started", "uncertain"].includes(receipt.status) &&
+          !(receiptUpdate.outcome === "retry" && receipt.status === "failed"))) {
+      throw new Error("A matching reconcilable compensation receipt is required.");
+    }
+    const status = receiptUpdate.outcome === "completed" ? "completed"
+      : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
+    await client.query(
+      "UPDATE ordinatio_capability_receipts SET status = $3, result = $4::jsonb, error = $5, updated_at = NOW() WHERE logical_key = $1 AND attempt = $2",
+      [receiptUpdate.key, receiptUpdate.attempt, status,
+        receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null,
+        receiptUpdate.outcome === "completed" ? null : receiptUpdate.error],
+    );
+    if (slotResult.rows[0]) {
+      await client.query(
+        `UPDATE ordinatio_execution_slots SET state='released',released_at=NOW(),terminal_reason=$3,
+           reconciled_by=$4,reconciled_at=NOW()
+         WHERE slot_id=$1 AND tenant_id=$2 AND state='quarantined'`,
+        [slotResult.rows[0].slot_id,this.tenantId,(receiptUpdate.outcome === "completed" ? "operator confirmed completion" : receiptUpdate.error),requestOperatorId(event)],
+      );
+    }
+    const operatorId=requestOperatorId(event);
+    await this.eventWriter.append(client,this.tenantId,{
+      id:crypto.randomUUID(),runId:event.runId,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
+      actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+      payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+    });
+    if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
+      id:crypto.randomUUID(),runId:event.runId,type:"slot.released",occurredAt:new Date().toISOString(),
+      actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
+      payload:{attempt:receiptUpdate.attempt,reason:"operator compensation reconciliation"},
+    });
+    await this.eventWriter.append(client,this.tenantId,{
+      id:crypto.randomUUID(),runId:event.runId,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
+      actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
+      payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
+    });
+    await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
   }
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
