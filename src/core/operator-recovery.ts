@@ -245,7 +245,7 @@ export class OperatorRecoveryService {
       return {operationId:operation.operationId,runId:operation.targetRunId,
         state:operation.state as "in_progress"|"completed"|"rejected"|"failed",
         acceptedResponseStatus:operation.responseStatus,acceptedResponsePayload:operation.responsePayload,
-        resultStatus:operation.operationResultStatus,resultPayload:operation.operationResultPayload,eventIds:operation.resultEventIds,blocked:operation.availableAt===null};
+        resultStatus:operation.operationResultStatus,resultPayload:operation.operationResultPayload,eventIds:operation.resultEventIds,blocked:operation.state==="in_progress"&&operation.availableAt===null};
     });
   }
 
