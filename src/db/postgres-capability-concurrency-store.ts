@@ -294,10 +294,11 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       // Select the oldest expired batch, then acquire multiple policy locks in a
       // deterministic key order. Renewals can change expiry ordering between
       // concurrent reapers; locking by expiry order could otherwise deadlock.
+      const compareText = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
       const orderedCandidates = [...candidates.rows].sort((a, b) =>
-        a.capability_id.localeCompare(b.capability_id) ||
-        a.capability_version.localeCompare(b.capability_version) ||
-        a.slot_id.localeCompare(b.slot_id),
+        compareText(a.capability_id, b.capability_id) ||
+        compareText(a.capability_version, b.capability_version) ||
+        compareText(a.slot_id, b.slot_id),
       );
       for (const candidate of orderedCandidates) {
         await this.lockPolicy(client,{tenantId:this.tenantId,capabilityId:candidate.capability_id,capabilityVersion:candidate.capability_version});
