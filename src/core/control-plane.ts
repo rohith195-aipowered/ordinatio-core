@@ -244,9 +244,11 @@ export async function resumeSagaCompensation(
     resumeFromStepId = blockedOriginal.step.id;
   }
   if (!admissionBlockedResume) {
-    const reconciliationBoundary = recoveringInitialSaga || recoveringSagaFailure
+    const reconciliationBoundary = recoveringInitialSaga
       ? (lastLifecycle?.sequence ?? 0)
-      : (lastInterrupted?.sequence ?? 0);
+      : recoveringSagaFailure && lastLifecycle?.payload?.orchestrationError !== true
+        ? (lastLifecycle?.sequence ?? 0)
+        : (lastInterrupted?.sequence ?? 0);
     const reconciliation = events.filter((event) =>
       (event.type === "saga.compensation.reconciled" || event.type === "saga.compensation.retry_authorized") &&
       event.sequence > reconciliationBoundary,
