@@ -109,7 +109,7 @@ The first version deliberately excludes generic arbitrary event append, direct r
 ### 6.2 Retention and key reuse
 
 - The ledger is tenant-scoped and has no time-based TTL. A consequential action's key must never become reusable merely because 24, 72, or another number of hours elapsed.
-- Keep the idempotency identity/tombstone for at least as long as the associated operator action and its audit record are retained. If response payload retention is later shortened for privacy/compliance, retain the key, request hash, principal, action, target, terminal state, and a response-expired marker; do not permit key reuse.
+- Use a same-row tombstone: after explicit policy-approved response redaction, null `response_payload` and set `response_redacted_at` while retaining the primary key, request hash, principal, action, target, terminal state, `terminal_at`, response status, operation ID, and journal references. Replay returns `IDEMPOTENCY_RESPONSE_EXPIRED`; the key never becomes reusable.
 - Any future archival/deletion policy must be an explicit tenant-governed retention decision coordinated with audit retention, not an automatic TTL in the request path.
 
 ### 6.3 Replay and conflict semantics
@@ -153,7 +153,7 @@ Other expected changes:
 - Add `src/core/operator-recovery.ts` with context, authorization, DTO, cursor, and service contracts.
 - Extend `ExecutionStore` with bounded per-run event paging and implement it in memory and PostgreSQL adapters.
 - Extend `RecoveryProjectionStore` with bounded cursor-based open-escalation paging and implement it in memory and PostgreSQL adapters.
-- Add transaction-aware idempotency claim/complete operations so reconciliation state, journal/outbox writes, and stored response commit atomically.
+- Reuse `PostgresTenantTransactionRunner` as the transaction owner. `PostgresExecutionStore.withTransaction()` exposes its tenant-scoped unit of work, while `reconcileInterruptedStepInTransaction()` and `reconcileCompensationReceiptInTransaction()` accept the caller-owned `TenantSqlClient` and never commit/release it. The operator handler must use this same connection for ledger claim, reconciliation, journal/outbox writes, and response persistence.
 - Add a fenced durable operation lifecycle for long-running saga resumption; never hold a DB transaction across provider execution.
 - Update saga-resume event attribution so an operator-triggered `saga.started` records the operator actor; preserve worker attribution for automatic recovery.
 - Export the new service from the core and package entrypoints.
@@ -192,3 +192,10 @@ The canonical request hash includes schema version, verified tenant, authenticat
 For long-running saga resumption, the replay response is a stable operation receipt/handle. Repeated requests return that same handle and never start a second saga attempt; evolving status is read through the operation-status API. Reconciliation operations persist the complete terminal response atomically with receipt/slot/run changes and journal/outbox events.
 
 These decisions are part of the approved contract. They must be reflected in the migration 016 specification and tests before migration 016 is implemented. No TTL, key reuse, silent mismatch acceptance, or exactly-once provider-execution claim is permitted.
+
+
+## 11. Transaction boundary and tombstone refinement
+
+The implementation reuses the existing `PostgresTenantTransactionRunner` convention rather than introducing a second unit-of-work abstraction. `PostgresExecutionStore.withTransaction()` owns a transaction-scoped connection and transaction-local tenant RLS context. Its transaction-aware reconciliation methods accept the caller's `TenantSqlClient`; they do not begin/commit/rollback or release it. This lets a future operator handler claim the idempotency key, reconcile the authoritative run/receipt/slot state, append journal/outbox events, and persist the exact safe response in one commit.
+
+The ledger's future tombstone is the **same row** with a redacted response payload, not a separate table. Migration 016 reserves `terminal_at` and `response_redacted_at`; the immutable key/request identity and event references survive response redaction. The first implementation has no pruning worker and no default retention interval. A future explicit policy can define the duration from terminal closure.
