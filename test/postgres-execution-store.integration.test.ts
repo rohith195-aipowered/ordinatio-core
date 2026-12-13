@@ -196,12 +196,13 @@ integration("PostgresExecutionStore integration", () => {
   });
 
   it("forces tenant RLS and prevents runtime deletion or identity mutation of operator idempotency rows", async () => {
-    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean;canUpdateHash:boolean}>(
+    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean;canUpdateHash:boolean;canUpdateAvailableAt:boolean}>(
       `SELECT c.relrowsecurity AS rls,c.relforcerowsecurity AS forced,
         has_table_privilege('ordinatio_app',c.oid,'DELETE') AS "canDelete",
-        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','request_hash','UPDATE') AS "canUpdateHash"
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','request_hash','UPDATE') AS "canUpdateHash",
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','available_at','UPDATE') AS "canUpdateAvailableAt"
        FROM pg_class c WHERE c.relname='ordinatio_operator_action_idempotency'`);
-    expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false,canUpdateHash:false});
+    expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false,canUpdateHash:false,canUpdateAvailableAt:true});
   });
 
   it("enforces tenant isolation in PostgreSQL for a non-superuser application role", async () => {
