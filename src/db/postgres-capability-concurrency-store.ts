@@ -297,6 +297,8 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
   }
 
   private async finish(reservation: CapabilitySlotReservation, outcome: CapabilityTerminalOutcome, reconciled=false, operatorId?: string, reason?: string): Promise<void> {
+    if(reconciled && !operatorId?.trim()) throw new Error("Authenticated operator identity is required for reconciliation.");
+    const actor: ExecutionEvent["actor"] = reconciled ? {type:"operator",id:operatorId!} : {type:"runtime"};
     await this.transactions.run(async client => {
       await this.lockRun(client,reservation.runId);
       if(reconciled) {
@@ -335,13 +337,13 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       await this.appendTransition(client,{runId:slot.run_id,type:reconciled ? "receipt.reconciled" : "receipt.completed",
         subjectType:"receipt",subjectId:slot.receipt_key,stepId:slot.step_id,
         payload:{attempt:slot.attempt,outcome:outcome.status,...(reconciled?{operatorId,reason}:{})},
-        fencingContext,actor:reconciled?{type:"operator",id:operatorId}:{type:"runtime"}});
+        fencingContext,actor});
       await this.appendTransition(client,{runId:slot.run_id,type:"slot.released",subjectType:"slot",
         subjectId:slot.slot_id,stepId:slot.step_id,payload:{attempt:slot.attempt,reason:reason ?? error ?? "terminal outcome confirmed"},
         fencingContext,actor:reconciled?{type:"operator",id:operatorId}:{type:"runtime"}});
       if (reconciled) await this.appendTransition(client,{runId:slot.run_id,type:"operator.reconciliation_recorded",
         subjectType:"receipt",subjectId:slot.receipt_key,stepId:slot.step_id,
-        payload:{attempt:slot.attempt,outcome:outcome.status,reason},fencingContext,actor:{type:"operator",id:operatorId}});
+        payload:{attempt:slot.attempt,outcome:outcome.status,reason},fencingContext,actor});
     });
   }
 
