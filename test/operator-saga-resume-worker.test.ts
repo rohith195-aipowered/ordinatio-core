@@ -37,8 +37,10 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
       payload: { operationId: request.operationId, trigger: "operator_reconciliation" },
     });
     events.push({
-      id: "saga-completed-event", runId: "run-a", sequence: events.length + 1, type: "saga.completed",
-      payload: { status: "compensated" },
+      id: result.status === "compensated" ? "saga-completed-event" : "saga-interrupted-event",
+      runId: "run-a", sequence: events.length + 1,
+      type: result.status === "compensated" ? "saga.completed" : "saga.interrupted",
+      payload: { status: result.status },
     });
     return result;
   });
@@ -79,6 +81,19 @@ describe("OperatorSagaResumeWorker", () => {
     expect(result).toMatchObject({ state: "completed", operationId });
     expect(resume).not.toHaveBeenCalled();
     expect(ledger.completeOperation).toHaveBeenCalled();
+  });
+
+  it("re-enters an unfinished operation with the same durable operation ID after a worker crash", async () => {
+    const operationId = "223e4567-e89b-42d3-a456-426614174000";
+    const { worker, operation, resume } = setup([
+      { id: "saga-start-event", runId: "run-a", sequence: 4, type: "saga.started",
+        payload: { operationId, trigger: "operator_reconciliation" } },
+    ]);
+    const result = await worker.processOperation(operationId, "host-worker-recovery");
+    expect(result).toMatchObject({ state: "completed", operationId });
+    expect(resume).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      runId: operation.targetRunId, operationId,
+    }), {});
   });
 
   it("parks nonterminal saga outcomes until an operator reconciliation wakes the operation", async () => {
