@@ -158,6 +158,34 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
   });
 
+  it("rolls back execution snapshot and journal when the outbox insert fails", async () => {
+    const isolatedRunId=`outbox-atomicity-${crypto.randomUUID()}`;
+    const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
+    await store.appendRunEvent(isolatedRun,{id:`${isolatedRunId}-created`,runId:isolatedRunId,type:"run.created",occurredAt:isolatedRun.createdAt});
+    const trigger="gap011b_fail_outbox_insert";
+    const fn="gap011b_fail_outbox_insert_fn";
+    await pool.query(`CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'injected outbox insert failure'; END $`);
+    await pool.query(`CREATE TRIGGER ${trigger} BEFORE INSERT ON ordinatio_execution_outbox FOR EACH ROW EXECUTE FUNCTION ${fn}()`);
+    const nextRun={...isolatedRun,updatedAt:new Date(Date.now()+1000).toISOString(),status:"succeeded" as const};
+    try {
+      await expect(store.appendRunEvent(nextRun,{
+        id:`${isolatedRunId}-succeeded`,runId:isolatedRunId,type:"run.succeeded",occurredAt:nextRun.updatedAt,
+      })).rejects.toThrow(/injected outbox insert failure/i);
+    } finally {
+      await pool.query(`DROP TRIGGER IF EXISTS ${trigger} ON ordinatio_execution_outbox`);
+      await pool.query(`DROP FUNCTION IF EXISTS ${fn}()`);
+    }
+    const persisted=await store.getRun(isolatedRunId);
+    expect(persisted?.status).toBe("running");
+    expect((await store.listEvents(isolatedRunId)).map(item=>item.type)).toEqual(["run.created"]);
+    const counts=await pool.query<{journal:number;outbox:number}>(
+      `SELECT
+        (SELECT COUNT(*)::integer FROM ordinatio_execution_events WHERE run_id=$1) AS journal,
+        (SELECT COUNT(*)::integer FROM ordinatio_execution_outbox WHERE run_id=$1) AS outbox`,[isolatedRunId]);
+    expect(counts.rows[0]).toEqual({journal:1,outbox:1});
+    await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
+  });
+
   it("enforces tenant RLS and immutable outbox identity for the runtime role", async () => {
     const isolatedRunId=`outbox-rls-${crypto.randomUUID()}`;
     const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
