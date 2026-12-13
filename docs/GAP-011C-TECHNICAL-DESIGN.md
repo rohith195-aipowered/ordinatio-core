@@ -148,7 +148,7 @@ Provide a deterministic tenant-scoped memory projection adapter for reducer and 
 
 Escalation evaluation is a separate scheduled/batch operation; it is not coupled to event append transactions.
 
-- Use the first unresolved timestamp for each item as the age origin.
+- Use the current condition's entry timestamp as the escalation age origin; retain the first unresolved timestamp separately for continuous unresolved age. A receipt transition from started to uncertain resets condition age, while a saga's started-to-interrupted transition preserves the original saga lifecycle age.
 - Compare against the tenant's explicit threshold.
 - Upsert a stable escalation signal once the threshold is crossed.
 - Resolve the signal only when the underlying item reaches an authoritative resolved state.
