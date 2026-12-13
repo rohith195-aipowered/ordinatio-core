@@ -75,19 +75,19 @@ function createEvent(run: RunRecord, type: ExecutionEvent["type"], stepId: strin
 }
 function createReceipt(run: RunRecord, stepId: string, attempt: number, resolution: OperatorResolution,
   expectedRunUpdatedAt: string, reason: string, compensation = false): CapabilityReceiptReconciliation {
-  const key = compensation ? \`\${run.id}:\${stepId}:compensation\` : \`\${run.id}:\${stepId}\`;
-  const receiptStepId = compensation ? \`\${stepId}::compensation\` : stepId;
+  const key = compensation ? `\${run.id}:\${stepId}:compensation` : `\${run.id}:\${stepId}`;
+  const receiptStepId = compensation ? `\${stepId}::compensation` : stepId;
   if (resolution.outcome === "completed") return {
     key, runId: run.id, stepId: receiptStepId, attempt, expectedRunUpdatedAt,
     outcome: "completed", result: resolution.result,
   };
   if (resolution.outcome === "failed") return {
     key, runId: run.id, stepId: receiptStepId, attempt, expectedRunUpdatedAt,
-    outcome: "failed", error: \`Operator confirmed failure: \${reason}\`,
+    outcome: "failed", error: `Operator confirmed failure: \${reason}`,
   };
   return {
     key, runId: run.id, stepId: receiptStepId, attempt, expectedRunUpdatedAt,
-    outcome: "retry", error: \`Operator authorized retry after confirming no external effect: \${reason}\`,
+    outcome: "retry", error: `Operator authorized retry after confirming no external effect: \${reason}`,
   };
 }
 
@@ -251,10 +251,10 @@ export class OperatorRecoveryService {
       }
       const original = run.steps.find((item) => item.step.id === request.originalStepId);
       if (!original || original.status !== "succeeded") throw new Error("The original forward step must be persisted as successful.");
-      const key = \`\${run.id}:\${request.originalStepId}:compensation\`;
+      const key = `\${run.id}:\${request.originalStepId}:compensation`;
       const currentReceipt = await this.execution.getCapabilityReceiptInTransaction(client, key);
       const retryingKnownFailure = request.resolution.outcome === "retry" && currentReceipt?.status === "failed";
-      if (!currentReceipt || currentReceipt.stepId !== \`\${request.originalStepId}::compensation\` ||
+      if (!currentReceipt || currentReceipt.stepId !== `\${request.originalStepId}::compensation` ||
           (!["started", "uncertain"].includes(currentReceipt.status) && !retryingKnownFailure)) {
         throw new Error("No reconcilable compensation receipt exists for this forward step.");
       }
