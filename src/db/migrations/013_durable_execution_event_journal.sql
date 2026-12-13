@@ -24,7 +24,7 @@ ALTER TABLE ordinatio_execution_events
 -- Older write paths (saveRun and atomic operator reconciliation) intentionally keep
 -- their legacy INSERT column list. Fill subject provenance for those inserts here.
 CREATE OR REPLACE FUNCTION ordinatio_execution_event_subject_defaults()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $function$
 BEGIN
   IF NEW.subject_id IS NULL THEN
     IF NEW.step_id IS NOT NULL THEN
@@ -37,7 +37,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$function$;
 
 DROP TRIGGER IF EXISTS ordinatio_execution_event_subject_defaults_trigger ON ordinatio_execution_events;
 CREATE TRIGGER ordinatio_execution_event_subject_defaults_trigger
