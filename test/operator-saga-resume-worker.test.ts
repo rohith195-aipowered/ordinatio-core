@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OperatorSagaResumeWorker } from "../src/core/operator-saga-resume-worker.js";
 import type { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
 import type { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
@@ -82,7 +82,7 @@ describe("OperatorSagaResumeWorker", () => {
   });
 
   it("parks nonterminal saga outcomes until an operator reconciliation wakes the operation", async () => {
-    const { worker, ledger, operation, resume } = setup([], {
+    const { worker, ledger, operation } = setup([], {
       status: "interrupted", compensatedStepIds: [], skippedReadOnlyStepIds: [],
     });
     const result = await worker.processOperation(operation.operationId, "host-worker-c");
