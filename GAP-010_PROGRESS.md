@@ -4,7 +4,7 @@
 **Implementation PR:** https://github.com/rohith195-aipowered/ordinatio-core/pull/17  
 **Branch:** `feat/gap-010-concurrency-governance`  
 **Base:** `main` at `10b92e312cc42adad324e093faa9972922fcea42` (GAP-009 merge).  
-**Current branch head at this handoff:** `cf3945f7668d86b1d2935132ddddd4ecf6b4bd2f`.
+**Latest code head validated by CI:** `1bf60945df1e88cf199e504a4a716dc93dd66b8a` (reaper policy-lock ordering hardening).
 
 ## Approved design contract
 
@@ -67,12 +67,13 @@ A concurrent PostgreSQL completion/recovery test for an expired active slot veri
 
 - **CI #475** — run ID `49014367185`, commit `40e31b91b303b934840b5a56081cb197b383fd5d`: passed typecheck, full suite (27 files / 177 tests), PostgreSQL 16 integration, and production build.
 - **CI #476** — run ID `49014395079`, commit `8c68672c523115e50aeeb0b9af6e966b986e47c7`: passed all workflow steps; 27 files / 177 tests; typecheck, PostgreSQL 16 integration, and production build. This is the full code-hardening validation.
-- **CI #477** — run ID `49014563688`, commit `cf3945f7668d86b1d2935132ddddd4ecf6b4bd2f`: passed all workflow steps, including typecheck, tests, PostgreSQL service setup, and production build. This validates the then-current documentation-only branch head.
+- **CI #477** — run ID `49014563688`, commit `cf3945f7668d86b1d2935132ddddd4ecf6b4bd2f`: passed all workflow steps, including typecheck, tests, PostgreSQL service setup, and production build.
+- **CI #480** — run ID `49083675477`, commit `1bf60945df1e88cf199e504a4a716dc93dd66b8a`: passed all workflow steps, including dependency installation, typecheck, full test suite, PostgreSQL 16 integration service, and production build. This validates the deterministic reaper policy-lock ordering fix.
 - **CI #468** — run ID `48972495387`, commit `47b9f6f2e50c0e964a481cb9e0512325e1ef5e42`: pre-hardening baseline only; not relied on for the hardening sign-off.
 
 ## Final review findings and remaining follow-ups
 
-The implementation review confirms the central safety contract: policy-row serialization, consistent lock ordering, tenant-bound transactions, atomic receipt/slot transitions, conservative expiry handling, and the tested completion/reaper race.
+The implementation review confirms the central safety contract: policy-row serialization, deterministic cross-policy reaper lock ordering, tenant-bound transactions, atomic receipt/slot transitions, conservative expiry handling, and the tested completion/reaper race.
 
 The following are explicit follow-ups, not permission to weaken quarantine:
 
@@ -93,4 +94,4 @@ The following are explicit follow-ups, not permission to weaken quarantine:
 
 ## Review and merge status
 
-PR #17 is open and mergeable, with no submitted reviews or unresolved inline review threads at the latest check. CI #477 passed on the current branch head. No merge has been performed. Keep the PR open until the user completes the final review and explicitly approves merge.
+PR #17 is open and mergeable, with no submitted reviews or unresolved inline review threads at the latest check. CI #480 passed on code head `1bf60945df1e88cf199e504a4a716dc93dd66b8a`. No merge has been performed. Keep the PR open until the user completes the final review and explicitly approves merge.
