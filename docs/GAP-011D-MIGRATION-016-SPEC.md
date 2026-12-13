@@ -1,6 +1,6 @@
 # GAP-011D Migration 016 — Operator Action Idempotency Ledger Specification
 
-**Status:** Design specification; implementation pending review of the GAP-011D API contracts  
+**Status:** Implemented on the GAP-011D branch; PostgreSQL CI verification pending  
 **Parent design:** [GAP-011D Technical Design](./GAP-011D-TECHNICAL-DESIGN.md)
 
 ## 1. Purpose and boundary
@@ -160,7 +160,7 @@ Crash recovery must reclaim an expired operation lease without changing the idem
 
 ## 10. Implementation gate
 
-Do not land migration 016 until the API request/response DTOs and the saga operation lifecycle implement this specification. In particular, do not add a table that stores only a status code, do not use a 24–72 hour TTL, and do not accept a mismatched request body under an existing key.
+Migration 016 and the first API/worker lifecycle implementation now exist on the GAP-011D branch. Acceptance remains gated on PostgreSQL 16 integration, forced-RLS and least-privilege checks, crash/reclaim tests, typecheck, full unit tests, and production build. In particular, do not add a table that stores only a status code, do not use a 24–72 hour TTL, and do not accept a mismatched request body under an existing key.
 
 
 ## 11. Terminal closure and tombstone shape
