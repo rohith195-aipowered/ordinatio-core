@@ -2,7 +2,7 @@ import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconci
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.js";
 import type { WorkerLease } from "../core/execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "../core/snapshot.js";
-import { normalizeExecutionEvent, sameExecutionEvent } from "../core/execution-event.js";
+import { PostgresExecutionEventWriter } from "./postgres-execution-event-writer.js";
 
 function requestOperatorId(event: Omit<ExecutionEvent, "sequence">): string {
   const operatorId = event.payload?.operatorId;
@@ -22,6 +22,8 @@ interface SqlPool { connect(): Promise<SqlClient>; }
  * A per-run row lock serializes snapshot/event writes and allocates event sequence numbers safely.
  */
 export class PostgresExecutionStore implements ExecutionStore {
+  private readonly eventWriter = new PostgresExecutionEventWriter();
+
   constructor(private readonly pool: SqlPool, private readonly tenantId: string) {
     if (!tenantId.trim()) throw new Error("A trusted tenantId is required for PostgreSQL execution storage.");
   }
@@ -49,7 +51,6 @@ export class PostgresExecutionStore implements ExecutionStore {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
-    const normalized = normalizeExecutionEvent(event);
     const client = await this.connect();
     try {
       await client.query("BEGIN");
@@ -58,80 +59,36 @@ export class PostgresExecutionStore implements ExecutionStore {
          VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6) ON CONFLICT DO NOTHING`,
         [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
       );
-      const locked = await client.query<{ id: string }>("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
+      const locked = await client.query<{ id: string }>(
+        "SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE", [run.id,this.tenantId],
+      );
       if (!locked.rows[0]) throw new Error("Run does not exist in the current tenant context.");
       if (lease) {
-        const fenced = await client.query<{ active: boolean }>(
-          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id = $1 AND worker_id = $2 AND lease_token = $3 AND expires_at > NOW() FOR UPDATE",
-          [run.id, lease.workerId, lease.token],
+        const fenced = await client.query<{ run_id: string }>(
+          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND worker_id=$3 AND lease_token=$4 AND expires_at>NOW() FOR UPDATE",
+          [run.id,this.tenantId,lease.workerId,lease.token],
         );
         if (!fenced.rows[0]) throw new Error("Worker lease lost; stale worker write rejected.");
       }
-      const duplicate = await client.query<{
-        id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"];
-        occurred_at: Date; recorded_at: Date; schema_version: number; correlation_id: string | null;
-        causation_id: string | null; actor_type: NonNullable<ExecutionEvent["actor"]>["type"]; actor_id: string | null;
-        subject_type: NonNullable<ExecutionEvent["subject"]>["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
-        step_id: string | null; payload: Record<string, unknown> | null;
-      }>(
-        `SELECT id, run_id, sequence, event_type, occurred_at, recorded_at, schema_version,
-                correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id,
-                fencing_context, step_id, payload
-         FROM ordinatio_execution_events WHERE id = $1`,
-        [normalized.id],
-      );
-      if (duplicate.rows[0]) {
-        const row = duplicate.rows[0];
-        if (row.run_id !== run.id) throw new Error("Execution event ID is already assigned to another run.");
-        const existing: ExecutionEvent = {
-          id: row.id, runId: row.run_id, sequence: Number(row.sequence), type: row.event_type,
-          occurredAt: row.occurred_at.toISOString(), recordedAt: row.recorded_at.toISOString(),
-          schemaVersion: 1,
-          ...(row.correlation_id !== null ? { correlationId: row.correlation_id } : {}),
-          ...(row.causation_id !== null ? { causationId: row.causation_id } : {}),
-          actor: { type: row.actor_type, ...(row.actor_id ? { id: row.actor_id } : {}) },
-          subject: { type: row.subject_type, id: row.subject_id },
-          ...(row.fencing_context ? { fencingContext: row.fencing_context } : {}),
-          ...(row.step_id ? { stepId: row.step_id } : {}), ...(row.payload && Object.keys(row.payload).length > 0 ? { payload: row.payload } : {}),
-        };
-        if (!sameExecutionEvent(existing, event)) throw new Error("Execution event ID collision: the same ID was submitted with different content.");
-        await client.query("COMMIT");
-        return existing;
-      }
-      const sequenceResult = await client.query<{ last_sequence: string }>(
-        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
-      );
-      const appended: ExecutionEvent = { ...normalized, sequence: Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1 };
-      await client.query(
-        `UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5 WHERE id = $1`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
-      );
-      await client.query(
-        `INSERT INTO ordinatio_execution_events
-          (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload, schema_version,
-           correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id, fencing_context)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb, 1, $9, $10, $11, $12, $13, $14, $15::jsonb)`,
-        [appended.id, appended.runId, appended.sequence, appended.type, appended.occurredAt,
-          appended.stepId ?? null, appended.payload === undefined ? null : JSON.stringify(appended.payload), this.tenantId,
-          appended.correlationId ?? null, appended.causationId ?? null, appended.actor?.type ?? "runtime",
-          appended.actor?.id ?? null, appended.subject?.type ?? (appended.stepId ? "step" : "run"),
-          appended.subject?.id ?? appended.stepId ?? appended.runId,
-          appended.fencingContext ? JSON.stringify(appended.fencingContext) : null],
-      );
-      if (appended.type === "run.approved" || appended.type === "run.rejected") {
+      const appended = await this.eventWriter.append(client,this.tenantId,event);
+      if (appended.inserted) {
         await client.query(
-          `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
-           VALUES ($1, $5, $2, $3, $4::jsonb) ON CONFLICT (run_id) DO UPDATE SET decision = EXCLUDED.decision, decided_at = EXCLUDED.decided_at, payload = EXCLUDED.payload`,
-          [run.id, appended.type === "run.approved" ? "approved" : "rejected", appended.occurredAt,
-            JSON.stringify(appended.payload ?? {}), this.tenantId],
+          `UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5
+           WHERE id=$1 AND tenant_id=$7`,
+          [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
         );
+        if (appended.event.type === "run.approved" || appended.event.type === "run.rejected") {
+          await client.query(
+            `INSERT INTO ordinatio_approval_decisions (run_id,tenant_id,decision,decided_at,payload)
+             VALUES ($1,$5,$2,$3,$4::jsonb)
+             ON CONFLICT (run_id) DO UPDATE SET decision=EXCLUDED.decision,decided_at=EXCLUDED.decided_at,payload=EXCLUDED.payload`,
+            [run.id,appended.event.type === "run.approved" ? "approved" : "rejected",
+              appended.event.occurredAt,JSON.stringify(appended.event.payload ?? {}),this.tenantId],
+          );
+        }
       }
-      const recorded = await client.query<{ recorded_at: Date }>(
-        "SELECT recorded_at FROM ordinatio_execution_events WHERE id = $1", [appended.id],
-      );
-      appended.recordedAt = recorded.rows[0]?.recorded_at.toISOString() ?? new Date().toISOString();
       await client.query("COMMIT");
-      return appended;
+      return appended.event;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -334,51 +291,36 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       await client.query("BEGIN");
-      // Create the lock row once. Concurrent first writers converge on the same row.
       await client.query(
-        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
-         VALUES ($1, $7, $2, $3, $4::jsonb, $8, $5, $6)
-         ON CONFLICT DO NOTHING`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.createdAt, run.updatedAt, this.tenantId, run.schemaVersion],
+        `INSERT INTO ordinatio_runs (id,tenant_id,status,objective_id,snapshot,snapshot_version,created_at,updated_at)
+         VALUES ($1,$7,$2,$3,$4::jsonb,$8,$5,$6) ON CONFLICT DO NOTHING`,
+        [run.id,run.status,run.objective.id,JSON.stringify(run),run.createdAt,run.updatedAt,this.tenantId,run.schemaVersion],
       );
-      await client.query("SELECT id FROM ordinatio_runs WHERE id = $1 FOR UPDATE", [run.id]);
-      const sequenceResult = await client.query<{ last_sequence: string }>(
-        "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1",
-        [run.id],
-      );
-      const expected = Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1;
-      if (event.sequence !== expected) {
-        throw new Error(`Invalid event sequence for run ${run.id}; expected ${expected}, received ${event.sequence}.`);
+      await client.query("SELECT id FROM ordinatio_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE",[run.id,this.tenantId]);
+      const appended=await this.eventWriter.append(client,this.tenantId,event);
+      if (appended.event.sequence !== event.sequence) {
+        throw new Error(`Invalid event sequence for run ${run.id}; expected ${appended.event.sequence}, received ${event.sequence}.`);
       }
-      await client.query(
-        `UPDATE ordinatio_runs
-         SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5
-         WHERE id = $1`,
-        [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
-      );
-      await client.query(
-        `INSERT INTO ordinatio_execution_events
-           (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [event.id, event.runId, event.sequence, event.type, event.occurredAt,
-          event.stepId ?? null, JSON.stringify(event.payload ?? {}), this.tenantId],
-      );
-      if (event.type === "run.approved" || event.type === "run.rejected") {
+      if (appended.inserted) {
         await client.query(
-          `INSERT INTO ordinatio_approval_decisions (run_id, tenant_id, decision, decided_at, payload)
-           VALUES ($1, $5, $2, $3, $4::jsonb)
-           ON CONFLICT (run_id) DO UPDATE SET decision = EXCLUDED.decision, decided_at = EXCLUDED.decided_at, payload = EXCLUDED.payload`,
-          [run.id, event.type === "run.approved" ? "approved" : "rejected",
-            event.occurredAt, JSON.stringify(event.payload ?? {}), this.tenantId],
+          `UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5
+           WHERE id=$1 AND tenant_id=$7`,
+          [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
         );
+        if (event.type === "run.approved" || event.type === "run.rejected") {
+          await client.query(
+            `INSERT INTO ordinatio_approval_decisions (run_id,tenant_id,decision,decided_at,payload)
+             VALUES ($1,$5,$2,$3,$4::jsonb)
+             ON CONFLICT (run_id) DO UPDATE SET decision=EXCLUDED.decision,decided_at=EXCLUDED.decided_at,payload=EXCLUDED.payload`,
+            [run.id,event.type === "run.approved" ? "approved" : "rejected",event.occurredAt,JSON.stringify(event.payload ?? {}),this.tenantId],
+          );
+        }
       }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
-    } finally {
-      client.release();
-    }
+    } finally { client.release(); }
   }
 
   async beginCapability(key: string, runId: string, stepId: string, payloadHash: string, attempt: number): Promise<BeginCapabilityResult> {
