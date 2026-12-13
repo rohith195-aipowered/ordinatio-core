@@ -46,6 +46,7 @@ The key is deliberately not derived from operator/action/run because the same op
 | `claim_generation` | NOT NULL non-negative fencing generation |
 | `lease_owner`, `lease_expires_at` | nullable paired fields for fenced long-running operation ownership |
 | `available_at` | nullable dispatch/recovery time; null parks an operation pending explicit operator reconciliation; an expired lease remains reclaimable |
+| `blocked_after_event_sequence` | journal checkpoint captured when a worker parks an operation; only a later operator resume request or compensation reconciliation may wake it |
 | `created_at`, `updated_at`, `completed_at` | database timestamps |
 
 Constraints and indexes:
