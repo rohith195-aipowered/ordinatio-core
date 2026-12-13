@@ -115,7 +115,7 @@ export class PostgresOperatorActionLedger {
       claim_generation:number|string;result_event_ids:string[]|null;available_at:Date|string|null;
     }>(
       `SELECT operation_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,state,
-              response_status,response_payload,operation_result_status,operation_result_payload,claim_generation,result_event_ids
+              response_status,response_payload,operation_result_status,operation_result_payload,claim_generation,result_event_ids,available_at
        FROM ordinatio_operator_action_idempotency
        WHERE tenant_id=$1 AND operation_id=$2`,
       [this.tenantId,operationId],
@@ -126,7 +126,7 @@ export class PostgresOperatorActionLedger {
       principalId:row.principal_id,targetRunId:row.target_run_id,targetSubjectId:row.target_subject_id,
       state:row.state,responseStatus:row.response_status,responsePayload:row.response_payload,
       operationResultStatus:row.operation_result_status,operationResultPayload:row.operation_result_payload,
-      claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],\n      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),
+      claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],\n      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),\n      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),
     } : null;
   }
 
@@ -145,7 +145,7 @@ export class PostgresOperatorActionLedger {
   async releaseOperationLease(client: TenantSqlClient,idempotencyKey:string,workerId:string,claimGeneration:number):Promise<boolean>{
     const result=await client.query(
       `UPDATE ordinatio_operator_action_idempotency
-       SET lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
+       SET lease_owner=NULL,lease_expires_at=NULL,available_at=NOW(),updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
          AND state='in_progress'
        RETURNING idempotency_key`,
@@ -186,7 +186,7 @@ export class PostgresOperatorActionLedger {
       `UPDATE ordinatio_operator_action_idempotency
        SET claim_generation=claim_generation+1,lease_owner=$3,
            lease_expires_at=NOW()+($4*INTERVAL '1 millisecond'),updated_at=NOW()
-       WHERE tenant_id=$1 AND idempotency_key=$2 AND state='in_progress'
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND state='in_progress' AND available_at IS NOT NULL AND available_at<=NOW()
          AND (lease_expires_at IS NULL OR lease_expires_at<=NOW())
        RETURNING claim_generation`,
       [this.tenantId,idempotencyKey,workerId,leaseMs],
