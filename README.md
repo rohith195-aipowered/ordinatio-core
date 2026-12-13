@@ -376,7 +376,7 @@ The PostgreSQL adapter uses tenant RLS and transactional row locks to serialize 
 
 ## Recovery projections and escalation (GAP-011C)
 
-Recovery projections are tenant-scoped operational read models derived from the existing execution journal. They summarize unresolved steps, started/uncertain receipts, quarantined capability slots, incomplete sagas, and blocked recovery attempts. They never authorize execution, replay a provider call, release a slot, or mutate a receipt.
+Recovery projections are tenant-scoped operational read models derived from the existing execution journal. They summarize unresolved steps, started/uncertain receipts, quarantined capability slots, incomplete sagas, and blocked recovery attempts, including the earliest unresolved timestamp for each escalation condition family. They never authorize execution, replay a provider call, release a slot, or mutate a receipt.
 
 Apply migration `015_recovery_projections.sql` after migrations 001–014. It creates forced-RLS projection, item, escalation-policy, and escalation tables. The runtime database role receives SELECT/INSERT/UPDATE but no DELETE; projection and escalation identity columns are protected by database triggers. Provision `ordinatio_app` before applying the migration or grant the equivalent privileges manually.
 
