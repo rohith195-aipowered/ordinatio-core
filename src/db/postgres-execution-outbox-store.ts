@@ -61,8 +61,8 @@ export class PostgresExecutionOutboxStore implements ExecutionOutboxStore {
                  AND earlier.event_sequence<o.event_sequence AND earlier.published_at IS NULL
              )
            ORDER BY o.created_at,o.run_id,o.event_sequence
-           FOR UPDATE OF o SKIP LOCKED
            LIMIT $2
+           FOR UPDATE OF o SKIP LOCKED
          ), claimed AS (
            UPDATE ordinatio_execution_outbox o
            SET lease_owner=$3, lease_expires_at=NOW()+($4*INTERVAL '1 millisecond'),
