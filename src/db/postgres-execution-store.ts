@@ -2,6 +2,7 @@ import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconci
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.js";
 import type { WorkerLease } from "../core/execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "../core/snapshot.js";
+import { normalizeExecutionEvent, sameExecutionEvent } from "../core/execution-event.js";
 
 function requestOperatorId(event: Omit<ExecutionEvent, "sequence">): string {
   const operatorId = event.payload?.operatorId;
@@ -48,6 +49,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id) throw new Error("Event runId must match the run snapshot.");
     if (run.objective.tenantId !== this.tenantId) throw new Error("Run tenantId does not match the PostgreSQL store tenant.");
+    const normalized = normalizeExecutionEvent(event);
     const client = await this.connect();
     try {
       await client.query("BEGIN");
@@ -65,19 +67,54 @@ export class PostgresExecutionStore implements ExecutionStore {
         );
         if (!fenced.rows[0]) throw new Error("Worker lease lost; stale worker write rejected.");
       }
+      const duplicate = await client.query<{
+        id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"];
+        occurred_at: Date; recorded_at: Date; schema_version: number; correlation_id: string | null;
+        causation_id: string | null; actor_type: ExecutionEvent["actor"]["type"]; actor_id: string | null;
+        subject_type: ExecutionEvent["subject"]["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
+        step_id: string | null; payload: Record<string, unknown> | null;
+      }>(
+        `SELECT id, run_id, sequence, event_type, occurred_at, recorded_at, schema_version,
+                correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id,
+                fencing_context, step_id, payload
+         FROM ordinatio_execution_events WHERE id = $1`,
+        [normalized.id],
+      );
+      if (duplicate.rows[0]) {
+        const row = duplicate.rows[0];
+        if (row.run_id !== run.id) throw new Error("Execution event ID is already assigned to another run.");
+        const existing: ExecutionEvent = {
+          id: row.id, runId: row.run_id, sequence: Number(row.sequence), type: row.event_type,
+          occurredAt: row.occurred_at.toISOString(), recordedAt: row.recorded_at.toISOString(),
+          schemaVersion: 1, correlationId: row.correlation_id ?? undefined, causationId: row.causation_id ?? undefined,
+          actor: { type: row.actor_type, ...(row.actor_id ? { id: row.actor_id } : {}) },
+          subject: { type: row.subject_type, id: row.subject_id },
+          ...(row.fencing_context ? { fencingContext: row.fencing_context } : {}),
+          ...(row.step_id ? { stepId: row.step_id } : {}), ...(row.payload ? { payload: row.payload } : {}),
+        };
+        if (!sameExecutionEvent(existing, event)) throw new Error("Execution event ID collision: the same ID was submitted with different content.");
+        await client.query("COMMIT");
+        return existing;
+      }
       const sequenceResult = await client.query<{ last_sequence: string }>(
         "SELECT COALESCE(MAX(sequence), 0)::text AS last_sequence FROM ordinatio_execution_events WHERE run_id = $1", [run.id],
       );
-      const appended: ExecutionEvent = { ...event, sequence: Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1 };
+      const appended: ExecutionEvent = { ...normalized, sequence: Number(sequenceResult.rows[0]?.last_sequence ?? "0") + 1 };
       await client.query(
         `UPDATE ordinatio_runs SET status = $2, objective_id = $3, snapshot = $4::jsonb, snapshot_version = $6, updated_at = $5 WHERE id = $1`,
         [run.id, run.status, run.objective.id, JSON.stringify(run), run.updatedAt, run.schemaVersion],
       );
       await client.query(
-        `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb)`,
+        `INSERT INTO ordinatio_execution_events
+          (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload, schema_version,
+           correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id, fencing_context)
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb, 1, $9, $10, $11, $12, $13, $14, $15::jsonb)`,
         [appended.id, appended.runId, appended.sequence, appended.type, appended.occurredAt,
-          appended.stepId ?? null, JSON.stringify(appended.payload ?? {}), this.tenantId],
+          appended.stepId ?? null, JSON.stringify(appended.payload ?? {}), this.tenantId,
+          appended.correlationId ?? null, appended.causationId ?? null, appended.actor?.type ?? "runtime",
+          appended.actor?.id ?? null, appended.subject?.type ?? (appended.stepId ? "step" : "run"),
+          appended.subject?.id ?? appended.stepId ?? appended.runId,
+          appended.fencingContext ? JSON.stringify(appended.fencingContext) : null],
       );
       if (appended.type === "run.approved" || appended.type === "run.rejected") {
         await client.query(
@@ -87,6 +124,10 @@ export class PostgresExecutionStore implements ExecutionStore {
             JSON.stringify(appended.payload ?? {}), this.tenantId],
         );
       }
+      const recorded = await client.query<{ recorded_at: Date }>(
+        "SELECT recorded_at FROM ordinatio_execution_events WHERE id = $1", [appended.id],
+      );
+      appended.recordedAt = recorded.rows[0]?.recorded_at.toISOString() ?? normalized.recordedAt;
       await client.query("COMMIT");
       return appended;
     } catch (error) {
@@ -522,15 +563,28 @@ export class PostgresExecutionStore implements ExecutionStore {
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
     const client = await this.connect();
     try {
-      const result = await client.query<{ id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"]; occurred_at: Date; step_id: string | null; payload: Record<string, unknown> | null }>(
-        "SELECT id, run_id, sequence, event_type, occurred_at, step_id, payload FROM ordinatio_execution_events WHERE run_id = $1 ORDER BY sequence",
+      const result = await client.query<{
+        id: string; run_id: string; sequence: string; event_type: ExecutionEvent["type"];
+        occurred_at: Date; recorded_at: Date; schema_version: number; correlation_id: string | null;
+        causation_id: string | null; actor_type: ExecutionEvent["actor"]["type"]; actor_id: string | null;
+        subject_type: ExecutionEvent["subject"]["type"]; subject_id: string; fencing_context: ExecutionEvent["fencingContext"] | null;
+        step_id: string | null; payload: Record<string, unknown> | null;
+      }>(
+        `SELECT id, run_id, sequence, event_type, occurred_at, recorded_at, schema_version,
+                correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id,
+                fencing_context, step_id, payload
+         FROM ordinatio_execution_events WHERE run_id = $1 ORDER BY sequence`,
         [runId],
       );
       return result.rows.map((row) => ({
         id: row.id, runId: row.run_id, sequence: Number(row.sequence), type: row.event_type,
-        occurredAt: row.occurred_at.toISOString(), ...(row.step_id ? { stepId: row.step_id } : {}),
-        ...(row.payload ? { payload: row.payload } : {}),
+        occurredAt: row.occurred_at.toISOString(), recordedAt: row.recorded_at.toISOString(),
+        schemaVersion: 1, correlationId: row.correlation_id ?? undefined, causationId: row.causation_id ?? undefined,
+        actor: { type: row.actor_type, ...(row.actor_id ? { id: row.actor_id } : {}) },
+        subject: { type: row.subject_type, id: row.subject_id },
+        ...(row.fencing_context ? { fencingContext: row.fencing_context } : {}),
+        ...(row.step_id ? { stepId: row.step_id } : {}), ...(row.payload ? { payload: row.payload } : {}),
       }));
     } finally { client.release(); }
   }
-}
+}}
