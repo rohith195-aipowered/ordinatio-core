@@ -75,6 +75,22 @@ describe("recovery projection reducer",()=>{
   expect(await store.applyOutboxClaim(claim("tenant-a",e))).toBe("duplicate");
   await expect(store.applyOutboxClaim(claim("tenant-b",e))).rejects.toThrow(/tenant mismatch/i);
  });
+ it("replays an older outbox event as duplicate after a full projection rebuild",async()=>{
+  const store=new MemoryRecoveryProjectionStore("tenant-a");
+  const first=event("first",1,"run.created");
+  const second=event("second",2,"run.started");
+  store.seedJournal("run-1",[first,second]);
+  await store.rebuildRunProjection("run-1");
+  expect(await store.applyOutboxClaim(claim("tenant-a",first))).toBe("duplicate");
+ });
+ it("bootstraps from seeded history when the projection has not yet been materialized",async()=>{
+  const store=new MemoryRecoveryProjectionStore("tenant-a");
+  const first=event("first",1,"run.created");
+  const second=event("second",2,"receipt.started","receipt","receipt-1",{attempt:1});
+  store.seedJournal("run-1",[first]);
+  expect(await store.applyOutboxClaim(claim("tenant-a",second))).toBe("applied");
+  expect((await store.getRunProjection("run-1"))?.summary.lastEventSequence).toBe(2);
+ });
  it("opens one escalation at threshold and resolves only after the subject resolves",async()=>{
   const store=new MemoryRecoveryProjectionStore("tenant-a");
   store.setPolicy({startedReceiptAfterMs:1000});
