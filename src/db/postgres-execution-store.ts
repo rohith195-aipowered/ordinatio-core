@@ -424,7 +424,7 @@ export class PostgresExecutionStore implements ExecutionStore {
           id:crypto.randomUUID(),runId:row.run_id,type:"receipt.completed",occurredAt:new Date().toISOString(),
           actor:lease?{type:"worker",id:lease.workerId}:{type:"runtime"},
           subject:{type:"receipt",id:row.logical_key},stepId:row.step_id,
-          payload:{attempt:row.attempt,resultSummary:result.summary},
+          payload:{attempt:row.attempt},
         });
       }
       await client.query("COMMIT");
@@ -472,7 +472,7 @@ export class PostgresExecutionStore implements ExecutionStore {
         await this.eventWriter.append(client,this.tenantId,{
           id:crypto.randomUUID(),runId:row.run_id,type:"receipt.uncertain",occurredAt:new Date().toISOString(),
           actor:{type:"runtime"},subject:{type:"receipt",id:row.logical_key},stepId:row.step_id,
-          payload:{attempt,error},
+          payload:{attempt},
         });
       }
       await client.query("COMMIT");
