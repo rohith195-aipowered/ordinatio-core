@@ -1,14 +1,18 @@
 import type { CapabilityReceiptReconciliation } from "./execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
 import { hashCapabilityPayload } from "./idempotency.js";
-import type { TenantContext } from "./tenant-identity.js";
+import { resolveTenantContext, type TenantContext, type VerifiedIdentity } from "./tenant-identity.js";
 import type { PostgresExecutionStore } from "../db/postgres-execution-store.js";
 import type { PostgresOperatorActionLedger, OperatorActionResponse } from "../db/postgres-operator-action-ledger.js";
 import type { TenantSqlClient } from "../db/postgres-tenant-transaction.js";
 import type { RecoveryProjectionStore } from "./recovery-projection.js";
 
 export type OperatorAction = "run.read" | "audit.read" | "recovery.read" | "recovery.reconcile" | "saga.resume";
-export interface OperatorContext extends TenantContext { readonly verified: true; }
+const OPERATOR_CONTEXT_BRAND: unique symbol = Symbol("OperatorContext");
+export interface OperatorContext extends TenantContext { readonly [OPERATOR_CONTEXT_BRAND]: true; }
+export function createOperatorContext(identity: VerifiedIdentity, tenantId: string): OperatorContext {
+  return { ...resolveTenantContext(identity, tenantId), [OPERATOR_CONTEXT_BRAND]: true };
+}
 export interface OperatorAuthorizer {
   authorize(context: OperatorContext, action: OperatorAction, resource: { runId?: string }): Promise<boolean>;
 }
@@ -43,7 +47,7 @@ export class OperatorActionError extends Error {
     message: string, readonly status: number) { super(message); this.name = "OperatorActionError"; }
 }
 function assertContext(context: OperatorContext, tenantId: string): void {
-  if (context.verified !== true || !context.principalId.trim() || context.tenantId !== tenantId) {
+  if (context[OPERATOR_CONTEXT_BRAND] !== true || !context.principalId.trim() || context.tenantId !== tenantId) {
     throw new OperatorActionError("FORBIDDEN", "Verified operator context is required.", 403);
   }
 }
