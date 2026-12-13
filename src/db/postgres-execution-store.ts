@@ -618,6 +618,17 @@ export class PostgresExecutionStore implements ExecutionStore {
     } finally { client.release(); }
   }
 
+  async getJournalCheckpoint(runId: string): Promise<{ sequence: number; eventId: string | null }> {
+    const client = await this.connect();
+    try {
+      const result = await client.query<{ sequence: string | null; event_id: string | null }>(
+        "SELECT MAX(sequence)::text AS sequence,(ARRAY_AGG(id ORDER BY sequence DESC))[1] AS event_id FROM ordinatio_execution_events WHERE run_id=$1",
+        [runId],
+      );
+      return { sequence: Number(result.rows[0]?.sequence ?? 0), eventId: result.rows[0]?.event_id ?? null };
+    } finally { client.release(); }
+  }
+
   async listEventsPage(runId: string, afterSequence: number, limit: number): Promise<import("../core/execution-store.js").ExecutionEventPage> {
     if (!Number.isSafeInteger(afterSequence) || afterSequence < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw new Error("afterSequence must be non-negative and limit must be between 1 and 100.");
