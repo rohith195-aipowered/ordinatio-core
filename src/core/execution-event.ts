@@ -49,7 +49,7 @@ function stable(value: unknown): string {
     const object = value as Record<string, unknown>;
     return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${stable(object[key])}`).join(",")}}`;
   }
-  return JSON.stringify(value);
+  return JSON.stringify(value) ?? "undefined";
 }
 
 /** Compare caller-supplied content without generated sequence/recording time. */
