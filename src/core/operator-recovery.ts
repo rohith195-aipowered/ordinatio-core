@@ -188,6 +188,66 @@ export class OperatorRecoveryService {
     return { runId, entries, hasMore:result.hasMore, nextAfterSequence:result.nextAfterSequence };
   }
 
+  async resumeSaga(context: OperatorContext, request: {
+    idempotencyKey: string; runId: string; reason: string;
+  }): Promise<{ status: number; payload: { action: "resume_saga"; operationId: string; runId: string; state: "accepted" } }> {
+    assertContext(context, this.tenantId);
+    if (!(await this.authorizer.authorize(context, "saga.resume", { runId: request.runId }))) {
+      throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to resume this saga.", 403);
+    }
+    assertReason(request.reason);
+    const reason=request.reason.trim();
+    const requestHash=hashCapabilityPayload({
+      requestSchemaVersion:1,tenantId:context.tenantId,principalId:context.principalId,
+      actionType:"resume_saga",targetRunId:request.runId,targetSubjectId:null,reason,
+    });
+    return this.execution.withTransaction(async client=>{
+      const claim=await this.ledger.claim(client,{
+        idempotencyKey:request.idempotencyKey,actionType:"resume_saga",principalId:context.principalId,
+        targetRunId:request.runId,requestSchemaVersion:1,requestHash,
+      });
+      if(claim.kind==="response_expired")throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED","The original response was redacted; this action will not be repeated.",410);
+      if(claim.kind==="conflict")throw new OperatorActionError("IDEMPOTENCY_KEY_CONFLICT","This idempotency key belongs to a different operator action.",409);
+      if(claim.kind==="replay"||claim.kind==="in_progress")return fromStoredResponse(claim.response) as {
+        status:number;payload:{action:"resume_saga";operationId:string;runId:string;state:"accepted"};
+      };
+      const run=await this.execution.getRunInTransaction(client,request.runId);
+      if(!run)throw new OperatorActionError("NOT_FOUND","Run not found.",404);
+      if(run.objective.tenantId!==context.tenantId||!["failed","interrupted"].includes(run.status)){
+        throw new Error("Only a failed or interrupted tenant-owned run can accept a saga resume operation.");
+      }
+      const operationId=crypto.randomUUID();
+      const event=await this.execution.appendOperatorActionEventInTransaction(client,{
+        id:crypto.randomUUID(),runId:run.id,type:"operator.saga_resume_requested",occurredAt:new Date().toISOString(),
+        actor:{type:"operator",id:context.principalId},subject:{type:"saga",id:run.id},
+        payload:{operatorId:context.principalId,operationId,reasonCode:"operator_requested_saga_resume"},
+      });
+      const response={status:202,payload:{action:"resume_saga" as const,operationId,runId:run.id,state:"accepted" as const}};
+      await this.ledger.acceptOperation(client,request.idempotencyKey,operationId,
+        {status:response.status,payload:response.payload as unknown as Record<string,unknown>},[event.id]);
+      return response;
+    });
+  }
+
+  async getSagaResumeOperationStatus(context: OperatorContext, operationId: string): Promise<{
+    operationId:string;runId:string;state:"in_progress"|"completed"|"rejected"|"failed";
+    responseStatus:number|null;responsePayload:Record<string,unknown>|null;eventIds:string[];
+  }> {
+    assertContext(context,this.tenantId);
+    if(!(await this.authorizer.authorize(context,"saga.resume",{}))){
+      throw new OperatorActionError("FORBIDDEN","Operator is not authorized to read saga operation status.",403);
+    }
+    return this.execution.withTransaction(async client=>{
+      const operation=await this.ledger.getOperation(client,operationId);
+      if(!operation||operation.actionType!=="resume_saga")throw new OperatorActionError("NOT_FOUND","Saga operation not found.",404);
+      if(operation.state==="accepted")throw new Error("Saga operation acceptance was not durably completed.");
+      if(operation.responsePayload===null)throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED","The operation response was redacted.",410);
+      return {operationId:operation.operationId,runId:operation.targetRunId,
+        state:operation.state as "in_progress"|"completed"|"rejected"|"failed",
+        responseStatus:operation.responseStatus,responsePayload:operation.responsePayload,eventIds:operation.resultEventIds};
+    });
+  }
+
   async reconcileForwardStep(context: OperatorContext, request: OperatorReconciliationRequest): Promise<OperatorActionResult> {
     assertContext(context, this.tenantId);
     if (!(await this.authorizer.authorize(context, "recovery.reconcile", { runId: request.runId }))) {
