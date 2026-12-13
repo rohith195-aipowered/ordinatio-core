@@ -159,7 +159,7 @@ export class PostgresOperatorActionLedger {
     claimGeneration:number,attemptStartSequence:number):Promise<boolean>{
     if(!Number.isSafeInteger(attemptStartSequence)||attemptStartSequence<0)throw new Error("A valid saga attempt journal checkpoint is required.");
     const result=await client.query(
-      \`UPDATE ordinatio_operator_action_idempotency AS action
+      `UPDATE ordinatio_operator_action_idempotency AS action
        SET lease_owner=NULL,lease_expires_at=NULL,
            available_at=CASE WHEN EXISTS(
              SELECT 1 FROM ordinatio_execution_events event
@@ -176,7 +176,7 @@ export class PostgresOperatorActionLedger {
            updated_at=NOW()
        WHERE action.tenant_id=$1 AND action.idempotency_key=$2 AND action.lease_owner=$3
          AND action.claim_generation=$4 AND action.state='in_progress'
-       RETURNING action.idempotency_key\`,
+       RETURNING action.idempotency_key`,
       [this.tenantId,idempotencyKey,workerId,claimGeneration,attemptStartSequence],
     );
     return result.rows.length===1;
@@ -184,17 +184,17 @@ export class PostgresOperatorActionLedger {
 
   async lockParkedOperationsForRun(client: TenantSqlClient,runId:string):Promise<void>{
     await client.query(
-      \`SELECT idempotency_key FROM ordinatio_operator_action_idempotency
+      `SELECT idempotency_key FROM ordinatio_operator_action_idempotency
        WHERE tenant_id=$1 AND target_run_id=$2 AND action_type='resume_saga'
          AND state='in_progress' AND available_at IS NULL AND lease_owner IS NULL
-       ORDER BY idempotency_key FOR UPDATE\`,
+       ORDER BY idempotency_key FOR UPDATE`,
       [this.tenantId,runId],
     );
   }
 
   async wakeOperationsForRun(client: TenantSqlClient,runId:string):Promise<number>{
     const result=await client.query<{operation_id:string}>(
-      \`UPDATE ordinatio_operator_action_idempotency AS action
+      `UPDATE ordinatio_operator_action_idempotency AS action
        SET available_at=NOW(),blocked_after_event_sequence=NULL,updated_at=NOW()
        WHERE action.tenant_id=$1 AND action.target_run_id=$2 AND action.action_type='resume_saga'
          AND action.state='in_progress' AND action.lease_owner IS NULL AND action.available_at IS NULL
@@ -204,7 +204,7 @@ export class PostgresOperatorActionLedger {
              AND event.sequence>action.blocked_after_event_sequence
              AND event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized')
          )
-       RETURNING action.operation_id\`,
+       RETURNING action.operation_id`,
       [this.tenantId,runId],
     );
     return result.rows.length;
