@@ -54,7 +54,8 @@ export function normalizeExecutionEvent(event: EventInput): Omit<ExecutionEvent,
   if (event.payload !== undefined) {
     if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) throw new Error("Execution event payload must be a JSON object.");
     validateJson(event.payload, "payload");
-    if (JSON.stringify(event.payload).length > 64 * 1024) throw new Error("Execution event payload exceeds the 64 KiB limit.");
+    const serializedPayload = JSON.stringify(event.payload);
+    if (serializedPayload === undefined || serializedPayload.length > 64 * 1024) throw new Error("Execution event payload exceeds the 64 KiB limit.");
   }
   const actor: ExecutionEventActor = event.actor ?? { type: "runtime" };
   if (!actorTypes.has(actor.type)) throw new Error("Execution event actor type is invalid.");
