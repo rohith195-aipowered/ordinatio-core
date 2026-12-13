@@ -2,6 +2,7 @@ export * from "./errors.js";
 export * from "./capability-registry.js";
 export * from "./execution-store.js";
 export * from "./operator-recovery.js";
+export * from "./operator-saga-resume-worker.js";
 
 export * from "./memory-execution-store.js";
 export * from "./orchestrator.js";
