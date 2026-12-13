@@ -60,6 +60,7 @@ export class OperatorSagaResumeWorker {
     const generation = claim.generation;
     let leaseLost = false;
     let renewalPending = false;
+    let attemptStartSequence: number | null = null;
     const heartbeat = setInterval(() => {
       if (renewalPending || leaseLost) return;
       renewalPending = true;
@@ -72,6 +73,7 @@ export class OperatorSagaResumeWorker {
 
     try {
       const priorEvents = await this.execution.listEvents(operation.targetRunId);
+      attemptStartSequence = priorEvents.reduce((max, event) => Math.max(max, event.sequence), 0);
       const priorStart = priorEvents.find((event) =>
         event.type === "saga.started" && event.payload?.operationId === operationId,
       );
@@ -118,7 +120,7 @@ export class OperatorSagaResumeWorker {
         : operation.resultEventIds;
       if (result.status !== "compensated") {
         await this.execution.withTransaction((client) =>
-          this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation),
+          this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation, attemptStartSequence ?? 0),
         );
         return { state: "awaiting_recovery", operationId, sagaStatus: result.status };
       }
