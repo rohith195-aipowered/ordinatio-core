@@ -102,7 +102,7 @@ A key lookup must not be available until authentication, tenant resolution, and 
 | present, same hash, response intact | equal | Return the complete stored safe response and original status |
 | present, other principal | necessarily different | Same conflict behavior; do not disclose original principal or payload |
 
-**Required lookup precedence:** key lookup → if absent, claim; if present, compare the canonical request hash first and return `IDEMPOTENCY_KEY_CONFLICT` on mismatch; only for a matching hash inspect redaction and return `IDEMPOTENCY_RESPONSE_EXPIRED` before any replay path; replay the stored response only when the hash matches and the response is intact. A redacted row is never treated as a cache miss.
+**Required lookup precedence:** key lookup → if absent, claim; if present and `response_redacted_at` is set (or the response payload is absent due to recorded redaction), return `IDEMPOTENCY_RESPONSE_EXPIRED` immediately, regardless of the supplied request hash; otherwise compare the canonical request hash and return `IDEMPOTENCY_KEY_CONFLICT` on mismatch; replay the stored response only when the response is intact and the hash matches. A redacted row is never treated as a cache miss.
 
 A client correcting a mistaken action must generate a new key and submit a new independently authorized action. The API must not allow mutation of an existing ledger request or reinterpretation of its original key.
 
