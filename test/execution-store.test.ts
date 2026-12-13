@@ -42,13 +42,15 @@ describe("ExecutionStore and recovery", () => {
     });
     const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
-      createId: () => "event-2",
+      createId: (() => { let n=0; return () => `event-${++n}`; })(),
     });
     expect(recovered).toHaveLength(1);
     expect(recovered[0]?.status).toBe("interrupted");
     expect(recovered[0]?.steps[0]?.status).toBe("interrupted");
     expect(recovered[0]?.steps[0]?.error).toMatch(/reconcile/i);
-    expect((await store.listEvents(run.id)).at(-1)?.type).toBe("run.recovered");
+    const history = await store.listEvents(run.id);
+    expect(history.some(event => event.type === "run.recovered")).toBe(true);
+    expect(history.at(-1)?.type).toBe("recovery.blocked");
   });
 
   it("recovers a completed capability receipt after a crash before step success is journaled", async () => {
@@ -64,7 +66,7 @@ describe("ExecutionStore and recovery", () => {
     await store.completeCapability(key, 1, result);
     const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
-      createId: () => "event-recovered",
+      createId: (() => { let n=0; return () => `event-recovered-${++n}`; })(),
     });
     expect(recovered).toHaveLength(1);
     expect(recovered[0]?.status).toBe("interrupted");
@@ -72,10 +74,12 @@ describe("ExecutionStore and recovery", () => {
     expect(recovered[0]?.steps[0]?.error).toBeUndefined();
     expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
     expect((await store.getRun(run.id))?.steps[0]).toMatchObject({ status: "succeeded", result });
-    expect((await store.listEvents(run.id)).at(-1)).toMatchObject({
+    const history = await store.listEvents(run.id);
+    expect(history.find(event => event.type === "run.recovered")).toMatchObject({
       type: "run.recovered",
       payload: { recoveredCompletedStepIds: ["send"], interruptedStepIds: [], automaticRetry: false },
     });
+    expect(history.at(-1)?.type).toBe("recovery.completed");
   });
 
   it("does not trust a completed receipt with a mismatched payload hash", async () => {
@@ -90,7 +94,7 @@ describe("ExecutionStore and recovery", () => {
     await store.completeCapability(key, 1, { output: { providerId: "unknown" }, summary: "Unknown" });
     const recovered = await recoverInterruptedRuns(store, { workerId: "recovery-worker",
       now: () => new Date("2026-01-01T00:00:05.000Z"),
-      createId: () => "event-recovered-mismatch",
+      createId: (() => { let n=0; return () => `event-recovered-mismatch-${++n}`; })(),
     });
     expect(recovered[0]?.steps[0]?.status).toBe("interrupted");
     expect(recovered[0]?.steps[0]?.error).toMatch(/integrity checks/i);
