@@ -103,6 +103,17 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
   async getRunProjection(runId: string): Promise<RecoveryProjectionState | null> {
     const value=this.runs.get(this.key(runId)); return value ? structuredClone(value) : null;
   }
+  async listOpenEscalationsPage(after: { openedAt: string; escalationKey: string } | null, limit: number): Promise<import("./recovery-projection.js").RecoveryEscalationPage> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("limit must be between 1 and 100.");
+    const compare=(a: {openedAt:string;escalationKey:string},b:{openedAt:string;escalationKey:string}) =>
+      Date.parse(a.openedAt)-Date.parse(b.openedAt) || a.escalationKey.localeCompare(b.escalationKey);
+    const all=[...this.runs.values()].flatMap(x=>x.escalations)
+      .filter(x=>x.state==="open"&&(!after||compare(x,after)>0))
+      .sort(compare);
+    const page=all.slice(0,limit+1),hasMore=page.length>limit,items=page.slice(0,limit).map(x=>structuredClone(x));
+    const last=items.at(-1);
+    return {items,hasMore,nextCursor:hasMore&&last?{openedAt:last.openedAt,escalationKey:last.escalationKey}:null};
+  }
   async listOpenEscalations(limit=100): Promise<RecoveryProjectionState["escalations"]> {
     if (!Number.isSafeInteger(limit)||limit<1||limit>1000) throw new Error("limit must be between 1 and 1000.");
     return [...this.runs.values()].flatMap(x=>x.escalations).filter(x=>x.state==="open").slice(0,limit).map(x=>structuredClone(x));
