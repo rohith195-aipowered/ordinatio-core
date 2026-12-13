@@ -194,10 +194,11 @@ export class OperatorRecoveryService {
       throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to reconcile this run.", 403);
     }
     assertReason(request.reason); assertResolution(request.resolution);
+    const reason = request.reason.trim();
     const requestHash = hashCapabilityPayload({
       requestSchemaVersion: 1, tenantId: context.tenantId, principalId: context.principalId,
       actionType: "reconcile_forward_step", targetRunId: request.runId, targetSubjectId: request.stepId,
-      reason: request.reason, resolution: request.resolution,
+      reason, resolution: request.resolution,
     });
     return this.executeReconciliation(context, {
       idempotencyKey: request.idempotencyKey, actionType: "reconcile_forward_step",
@@ -219,8 +220,8 @@ export class OperatorRecoveryService {
         step.status = "pending"; step.attempt = originalAttempt + 1; delete step.error;
       }
       const event = createEvent(run, request.resolution.outcome === "retry" ? "step.retry_authorized" : "step.reconciled",
-        request.stepId, context.principalId, request.resolution, originalAttempt, request.reason);
-      const receipt = createReceipt(run, request.stepId, originalAttempt, request.resolution, expectedRunUpdatedAt, request.reason);
+        request.stepId, context.principalId, request.resolution, originalAttempt, reason);
+      const receipt = createReceipt(run, request.stepId, originalAttempt, request.resolution, expectedRunUpdatedAt, reason);
       const eventIds = await this.execution.reconcileInterruptedStepInTransaction(client, run, event, receipt);
       return { status: 200, payload: {
         action: "reconcile_forward_step", runId: run.id, subjectId: request.stepId,
@@ -261,9 +262,9 @@ export class OperatorRecoveryService {
       const expectedRunUpdatedAt = run.updatedAt;
       const event = createEvent(run,
         request.resolution.outcome === "retry" ? "saga.compensation.retry_authorized" : "saga.compensation.reconciled",
-        request.originalStepId, context.principalId, request.resolution, currentReceipt.attempt, request.reason);
+        request.originalStepId, context.principalId, request.resolution, currentReceipt.attempt, reason);
       const receipt = createReceipt(run, request.originalStepId, currentReceipt.attempt,
-        request.resolution, expectedRunUpdatedAt, request.reason, true);
+        request.resolution, expectedRunUpdatedAt, reason, true);
       const eventIds = await this.execution.reconcileCompensationReceiptInTransaction(client, event, receipt);
       return { status: 200, payload: {
         action: "reconcile_compensation", runId: run.id, subjectId: request.originalStepId,
