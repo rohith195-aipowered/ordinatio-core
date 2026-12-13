@@ -111,7 +111,7 @@ export class OperatorSagaResumeWorker {
         : operation.resultEventIds;
       if (result.status !== "compensated") {
         await this.execution.withTransaction((client) =>
-          this.ledger.releaseOperationLease(client, operation.idempotencyKey, workerId, generation),
+          this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation),
         );
         return { state: "awaiting_recovery", operationId, sagaStatus: result.status };
       }
@@ -132,7 +132,7 @@ export class OperatorSagaResumeWorker {
     } catch {
       if (!leaseLost) {
         await this.execution.withTransaction((client) =>
-          this.ledger.releaseOperationLease(client, operation.idempotencyKey, workerId, generation),
+          this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation),
         ).catch(() => false);
       }
       return leaseLost ? { state: "lease_lost", operationId } : { state: "retryable_failure", operationId };
