@@ -146,7 +146,7 @@ export class PostgresOperatorActionLedger {
   async releaseOperationLease(client: TenantSqlClient,idempotencyKey:string,workerId:string,claimGeneration:number):Promise<boolean>{
     const result=await client.query(
       `UPDATE ordinatio_operator_action_idempotency
-       SET lease_owner=NULL,lease_expires_at=NULL,available_at=NOW(),updated_at=NOW()
+       SET lease_owner=NULL,lease_expires_at=NULL,available_at=NOW(),blocked_after_event_sequence=NULL,updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
          AND state='in_progress'
        RETURNING idempotency_key`,
@@ -155,35 +155,56 @@ export class PostgresOperatorActionLedger {
     return result.rows.length===1;
   }
 
-  async blockOperation(client: TenantSqlClient,idempotencyKey:string,workerId:string,claimGeneration:number):Promise<boolean>{
+  async blockOperation(client: TenantSqlClient,idempotencyKey:string,workerId:string,
+    claimGeneration:number,attemptStartSequence:number):Promise<boolean>{
+    if(!Number.isSafeInteger(attemptStartSequence)||attemptStartSequence<0)throw new Error("A valid saga attempt journal checkpoint is required.");
     const result=await client.query(
-      `UPDATE ordinatio_operator_action_idempotency
-       SET lease_owner=NULL,lease_expires_at=NULL,available_at=NULL,updated_at=NOW()
-       WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
-         AND state='in_progress'
-       RETURNING idempotency_key`,
-      [this.tenantId,idempotencyKey,workerId,claimGeneration],
+      \`UPDATE ordinatio_operator_action_idempotency AS action
+       SET lease_owner=NULL,lease_expires_at=NULL,
+           available_at=CASE WHEN EXISTS(
+             SELECT 1 FROM ordinatio_execution_events event
+             WHERE event.tenant_id=action.tenant_id AND event.run_id=action.target_run_id
+               AND event.sequence>$5
+               AND event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized')
+           ) THEN NOW() ELSE NULL END,
+           blocked_after_event_sequence=CASE WHEN EXISTS(
+             SELECT 1 FROM ordinatio_execution_events event
+             WHERE event.tenant_id=action.tenant_id AND event.run_id=action.target_run_id
+               AND event.sequence>$5
+               AND event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized')
+           ) THEN NULL ELSE $5 END,
+           updated_at=NOW()
+       WHERE action.tenant_id=$1 AND action.idempotency_key=$2 AND action.lease_owner=$3
+         AND action.claim_generation=$4 AND action.state='in_progress'
+       RETURNING action.idempotency_key\`,
+      [this.tenantId,idempotencyKey,workerId,claimGeneration,attemptStartSequence],
     );
     return result.rows.length===1;
   }
 
   async lockParkedOperationsForRun(client: TenantSqlClient,runId:string):Promise<void>{
     await client.query(
-      `SELECT idempotency_key FROM ordinatio_operator_action_idempotency
+      \`SELECT idempotency_key FROM ordinatio_operator_action_idempotency
        WHERE tenant_id=$1 AND target_run_id=$2 AND action_type='resume_saga'
          AND state='in_progress' AND available_at IS NULL AND lease_owner IS NULL
-       ORDER BY idempotency_key FOR UPDATE`,
+       ORDER BY idempotency_key FOR UPDATE\`,
       [this.tenantId,runId],
     );
   }
 
   async wakeOperationsForRun(client: TenantSqlClient,runId:string):Promise<number>{
     const result=await client.query<{operation_id:string}>(
-      `UPDATE ordinatio_operator_action_idempotency
-       SET available_at=NOW(),updated_at=NOW()
-       WHERE tenant_id=$1 AND target_run_id=$2 AND action_type='resume_saga'
-         AND state='in_progress' AND lease_owner IS NULL AND available_at IS NULL
-       RETURNING operation_id`,
+      \`UPDATE ordinatio_operator_action_idempotency AS action
+       SET available_at=NOW(),blocked_after_event_sequence=NULL,updated_at=NOW()
+       WHERE action.tenant_id=$1 AND action.target_run_id=$2 AND action.action_type='resume_saga'
+         AND action.state='in_progress' AND action.lease_owner IS NULL AND action.available_at IS NULL
+         AND EXISTS(
+           SELECT 1 FROM ordinatio_execution_events event
+           WHERE event.tenant_id=action.tenant_id AND event.run_id=action.target_run_id
+             AND event.sequence>action.blocked_after_event_sequence
+             AND event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized')
+         )
+       RETURNING action.operation_id\`,
       [this.tenantId,runId],
     );
     return result.rows.length;
@@ -233,7 +254,7 @@ export class PostgresOperatorActionLedger {
     const result = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
        SET state=$5,operation_result_status=$6,operation_result_payload=$7::jsonb,result_event_ids=result_event_ids || $8::jsonb,
-           completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,available_at=NULL,updated_at=NOW()
+           completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,available_at=NULL,blocked_after_event_sequence=NULL,updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
          AND state='in_progress' AND lease_expires_at>NOW() AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
@@ -250,7 +271,7 @@ export class PostgresOperatorActionLedger {
     }
     const updated = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
-       SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,available_at=NOW(),updated_at=NOW(),claim_generation=claim_generation+1
+       SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,available_at=NOW(),blocked_after_event_sequence=NULL,updated_at=NOW(),claim_generation=claim_generation+1
        WHERE tenant_id=$1 AND idempotency_key=$2 AND state='accepted'
          AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
