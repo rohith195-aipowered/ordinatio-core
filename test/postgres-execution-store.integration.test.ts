@@ -206,12 +206,19 @@ integration("PostgresExecutionStore integration", () => {
         has_table_privilege('ordinatio_app',c.oid,'DELETE') AS "canDelete"
        FROM pg_class c WHERE c.relname='ordinatio_execution_outbox'`);
     expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false});
-    await expect(appPool.query(
-      "UPDATE ordinatio_execution_outbox SET event_sequence=999 WHERE event_id=$1",[`${isolatedRunId}-event`],
-    )).rejects.toThrow(/immutable/i);
-    await expect(appPool.query(
-      "DELETE FROM ordinatio_execution_outbox WHERE event_id=$1",[`${isolatedRunId}-event`],
-    )).rejects.toThrow();
+    const runtimeClient=await appPool.connect();
+    try {
+      await runtimeClient.query("SELECT set_config('ordinatio.tenant_id',$1,false)",["tenant-a"]);
+      await expect(runtimeClient.query(
+        "UPDATE ordinatio_execution_outbox SET event_sequence=999 WHERE event_id=$1",[`${isolatedRunId}-event`],
+      )).rejects.toThrow(/immutable/i);
+      await expect(runtimeClient.query(
+        "DELETE FROM ordinatio_execution_outbox WHERE event_id=$1",[`${isolatedRunId}-event`],
+      )).rejects.toThrow();
+    } finally {
+      await runtimeClient.query("SELECT set_config('ordinatio.tenant_id','',false)");
+      runtimeClient.release();
+    }
     const otherTenant=new PostgresExecutionOutboxStore(appPool,"tenant-b");
     expect(await otherTenant.claimOutboxBatch("tenant-b-worker",10,30_000)).toHaveLength(0);
     await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
@@ -1125,12 +1132,13 @@ integration("PostgresExecutionStore integration", () => {
     await concurrency.complete(active, { output: { id: "external" }, summary: "complete" });
     const released = await pool.query("SELECT state FROM ordinatio_execution_slots WHERE slot_id=$1", [active.slotId]);
     expect(released.rows[0]?.state).toBe("released");
-    const journal=await store.listEvents(isolatedRunId);
+    const lifecycleRunId=winner.reservation.runId;
+    const journal=await store.listEvents(lifecycleRunId);
     expect(journal.map(item=>item.type)).toEqual(expect.arrayContaining([
       "slot.reserved","receipt.started","slot.activated","receipt.completed","slot.released",
     ]));
     const outboxCount=await pool.query<{count:number}>(
-      "SELECT COUNT(*)::integer AS count FROM ordinatio_execution_outbox WHERE run_id=$1",[isolatedRunId]);
+      "SELECT COUNT(*)::integer AS count FROM ordinatio_execution_outbox WHERE run_id=$1",[lifecycleRunId]);
     expect(outboxCount.rows[0]?.count).toBe(journal.length);
     await pool.query("DELETE FROM ordinatio_runs WHERE id = ANY($1::text[])", [[isolatedRunId, secondRunId]]);
   });
