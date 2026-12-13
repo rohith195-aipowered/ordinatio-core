@@ -126,7 +126,8 @@ export class PostgresOperatorActionLedger {
       principalId:row.principal_id,targetRunId:row.target_run_id,targetSubjectId:row.target_subject_id,
       state:row.state,responseStatus:row.response_status,responsePayload:row.response_payload,
       operationResultStatus:row.operation_result_status,operationResultPayload:row.operation_result_payload,
-      claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],\n      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),\n      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),
+      claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],
+      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),\n      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),
     } : null;
   }
 
