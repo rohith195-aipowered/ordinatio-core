@@ -45,7 +45,7 @@ const signalFor = (item: RecoveryItem): { kind: RecoverySignalKind; threshold: n
   if (item.kind === "receipt" && item.state === "started") return { kind: "started_receipt", threshold: null };
   if (item.kind === "receipt" && item.state === "uncertain") return { kind: "uncertain_receipt", threshold: null };
   if (item.kind === "slot" && item.state === "quarantined") return { kind: "quarantined_slot", threshold: null };
-  if (item.kind === "saga" && item.state === "interrupted") return { kind: "incomplete_saga", threshold: null };
+  if (item.kind === "saga" && (item.state === "started" || item.state === "interrupted")) return { kind: "incomplete_saga", threshold: null };
   if (item.kind === "recovery" && item.state === "blocked") return { kind: "recovery_blocked", threshold: null };
   return null;
 };
