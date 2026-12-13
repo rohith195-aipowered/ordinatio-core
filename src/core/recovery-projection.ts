@@ -115,9 +115,16 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
     case "recovery.started": upsert("recovery", key, "started", true, attempt); break;
     case "recovery.blocked": upsert("recovery", key, "blocked", true, attempt); break;
     case "recovery.completed": upsert("recovery", key, "completed", false, attempt); break;
-    case "run.recovered":
+    case "run.recovered": {
       state.summary.runStatus = "interrupted";
+      const completed = Array.isArray(event.payload?.recoveredCompletedStepIds)
+        ? event.payload.recoveredCompletedStepIds.filter((value): value is string => typeof value === "string") : [];
+      const interrupted = Array.isArray(event.payload?.interruptedStepIds)
+        ? event.payload.interruptedStepIds.filter((value): value is string => typeof value === "string") : [];
+      for (const stepId of completed) upsert("step",stepId,"succeeded",false);
+      for (const stepId of interrupted) upsert("step",stepId,"interrupted",true);
       break;
+    }
     default: break;
   }
   state.summary.lastEventSequence = event.sequence;
