@@ -401,6 +401,7 @@ integration("PostgresExecutionStore integration", () => {
       type: "run.recovered",
       payload: { recoveredCompletedStepIds: ["send"], interruptedStepIds: [], automaticRetry: false },
     });
+    expect((await store.listEvents(isolatedRunId)).at(-1)?.type).toBe("recovery.completed");
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
@@ -483,7 +484,7 @@ integration("PostgresExecutionStore integration", () => {
     });
     const recovered = await recoveryWorker.recoverRunsOnStartup({
       now: () => new Date(Date.parse(timestamp) + 5_000),
-      createId: () => `recovered-${isolatedRunId}`,
+      createId: (() => { let n=0; return () => `recovered-${isolatedRunId}-${++n}`; })(),
     });
     expect(recovered.some((item) => item.id === isolatedRunId)).toBe(true);
     expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({
@@ -1093,7 +1094,7 @@ integration("PostgresExecutionStore integration", () => {
     expect(firstResult).toMatchObject([{ runId: isolatedRunId, status: "compensated" }]);
     expect(executions).toBe(1);
     expect(await store.getCapabilityReceipt(`${isolatedRunId}:create:compensation`, 1)).toMatchObject({ status: "completed" });
-    expect((await store.listEvents(isolatedRunId)).at(-1)?.type).toBe("saga.completed");
+    expect((await store.listEvents(isolatedRunId)).at(-1)?.type).toBe("recovery.completed");
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
