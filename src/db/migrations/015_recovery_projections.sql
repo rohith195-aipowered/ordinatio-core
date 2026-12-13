@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_recovery_items (
   item_key TEXT NOT NULL, state TEXT NOT NULL,
   attempt INTEGER CHECK (attempt IS NULL OR attempt > 0),
   first_unresolved_at TIMESTAMPTZ,
+  condition_since_at TIMESTAMPTZ,
   last_transition_at TIMESTAMPTZ NOT NULL,
   last_event_sequence BIGINT NOT NULL CHECK (last_event_sequence > 0),
   metadata JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(metadata)='object'),
