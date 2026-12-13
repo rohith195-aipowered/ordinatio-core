@@ -152,7 +152,7 @@ integration("PostgresExecutionStore integration", () => {
       expect(expired).toEqual({kind:"response_expired"});
 
       const operationKey=crypto.randomUUID(),operationId=crypto.randomUUID();
-      const operationIdentity={...identity,idempotencyKey:operationKey,actionType:"resume_saga" as const,targetSubjectId:undefined,requestHash:"c".repeat(64)};
+      const operationIdentity={idempotencyKey:operationKey,actionType:"resume_saga" as const,principalId:identity.principalId,targetRunId:identity.targetRunId,requestSchemaVersion:1,requestHash:"c".repeat(64)};
       expect(await store.withTransaction(client=>ledger.claim(client,operationIdentity))).toEqual({kind:"claimed"});
       await store.withTransaction(client=>ledger.acceptOperation(client,operationKey,operationId,
         {status:202,payload:{action:"resume_saga",operationId,runId:isolatedRunId,state:"accepted"}}));
