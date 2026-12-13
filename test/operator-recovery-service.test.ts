@@ -12,12 +12,14 @@ const run: RunRecord = {
 };
 const context = createOperatorContext({ subject: "operator-a", tenantIds: ["tenant-a"] }, "tenant-a");
 
-function createService(authorized = true, claimResult: unknown = { kind: "claimed" }) {
+function createService(authorized = true, claimResult: unknown = { kind: "claimed" }, auditEvents: unknown[] = []) {
   const client = {};
   const execution = {
     tenantId: "tenant-a",
     withTransaction: vi.fn(async (operation: (client: object) => Promise<unknown>) => operation(client)),
     getRunInTransaction: vi.fn(async () => run),
+    getRun: vi.fn(async () => run),
+    listEventsPage: vi.fn(async () => ({ events: auditEvents, hasMore: false, nextAfterSequence: null })),
     appendOperatorActionEventInTransaction: vi.fn(async (_client: object, event: Record<string, unknown>) => ({ ...event, sequence: 8 })),
   };
   const ledger = {
@@ -67,6 +69,29 @@ describe("OperatorRecoveryService saga resume admission", () => {
     })).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
     expect(ledger.claim).not.toHaveBeenCalled();
     expect(execution.getRunInTransaction).not.toHaveBeenCalled();
+  });
+
+  it("returns bounded audit DTOs without exposing raw reasons, provider results, or response payloads", async () => {
+    const event = {
+      id: "audit-event", runId: "run-a", sequence: 7, type: "operator.reconciliation_recorded",
+      occurredAt: "2026-12-13T00:00:00.000Z", actor: { type: "operator", id: "operator-a" },
+      subject: { type: "run", id: "run-a" },
+      payload: { attempt: 2, reasonCode: "operator_reconciliation", reason: "private operator narrative",
+        result: { providerResponse: "sensitive" }, providerResponse: { token: "secret" } },
+    };
+    const { service } = createService(true, { kind: "claimed" }, [event]);
+    const result = await service.getAuditTrail(context, "run-a", { limit: 10 });
+    expect(result.entries[0]?.metadata).toEqual({ attempt: 2, reasonCode: "operator_reconciliation" });
+    expect(result.entries[0]).not.toHaveProperty("payload");
+    expect(result.entries[0]?.metadata).not.toHaveProperty("reason");
+    await expect(service.getAuditTrail(context, "run-a", { limit: 101 })).rejects.toThrow(/limit/i);
+  });
+
+  it("authorizes audit reads before looking up the run", async () => {
+    const { service, execution } = createService(false);
+    await expect(service.getAuditTrail(context, "run-a")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(execution.getRun).not.toHaveBeenCalled();
+    expect(execution.listEventsPage).not.toHaveBeenCalled();
   });
 
   it("replays the immutable accepted response without allocating another operation", async () => {
