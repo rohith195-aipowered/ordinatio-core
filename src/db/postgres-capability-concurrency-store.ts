@@ -291,7 +291,15 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
         [this.tenantId,batchSize],
       );
       let releasedReservations=0, quarantined=0;
-      for (const candidate of candidates.rows) {
+      // Select the oldest expired batch, then acquire multiple policy locks in a
+      // deterministic key order. Renewals can change expiry ordering between
+      // concurrent reapers; locking by expiry order could otherwise deadlock.
+      const orderedCandidates = [...candidates.rows].sort((a, b) =>
+        a.capability_id.localeCompare(b.capability_id) ||
+        a.capability_version.localeCompare(b.capability_version) ||
+        a.slot_id.localeCompare(b.slot_id),
+      );
+      for (const candidate of orderedCandidates) {
         await this.lockPolicy(client,{tenantId:this.tenantId,capabilityId:candidate.capability_id,capabilityVersion:candidate.capability_version});
         const locked = await client.query<SlotRow>(
           "SELECT * FROM ordinatio_execution_slots WHERE slot_id=$1 AND tenant_id=$2 AND lease_expires_at<=NOW() FOR UPDATE",
