@@ -18,6 +18,24 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
     this.outbox.set(event.id,{tenantId,event:structuredClone(event),availableAt:Date.now(),attempts:0,claimGeneration:0});
   }
 
+  private appendReceiptEvent(
+    receipt: CapabilityReceipt,
+    type: ExecutionEvent["type"],
+    payload: Record<string, unknown>,
+    actor: ExecutionEvent["actor"] = {type:"runtime"},
+  ): void {
+    const run=this.runs.get(receipt.runId);
+    if(!run)return;
+    const current=this.events.get(receipt.runId) ?? [];
+    const event:ExecutionEvent={
+      id:crypto.randomUUID(),runId:receipt.runId,sequence:current.length+1,type,
+      occurredAt:new Date().toISOString(),recordedAt:new Date().toISOString(),schemaVersion:1,
+      actor,subject:{type:"receipt",id:receipt.key},stepId:receipt.stepId,payload,
+    };
+    this.events.set(receipt.runId,[...current,structuredClone(event)]);
+    this.enqueueEvent(run.objective.tenantId,event);
+  }
+
   async appendRunEvent(run: RunRecord, event: Omit<ExecutionEvent, "sequence">, lease?: WorkerLease): Promise<ExecutionEvent> {
     if (lease && !(await this.isLeaseActive(lease))) throw new Error("Worker lease lost; stale worker write rejected.");
     assertCurrentRunSnapshot(run);
@@ -133,6 +151,7 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
     const timestamp = new Date().toISOString();
     const receipt: CapabilityReceipt = { key, runId, stepId, payloadHash, attempt, status: "started", createdAt: timestamp, updatedAt: timestamp };
     this.receipts.set(id, receipt);
+    this.appendReceiptEvent(receipt,"receipt.started",{attempt});
     return { receipt: structuredClone(receipt), created: true };
   }
 
@@ -145,6 +164,7 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
     if (current.status !== "started") throw new Error(`Cannot complete a capability receipt in ${current.status} state.`);
     const receipt: CapabilityReceipt = { ...current, status: "completed", result: structuredClone(result), updatedAt: new Date().toISOString() };
     this.receipts.set(id, receipt);
+    this.appendReceiptEvent(receipt,"receipt.completed",{attempt,resultSummary:result.summary},lease?{type:"worker",id:lease.workerId}:{type:"runtime"});
     return structuredClone(receipt);
   }
 
@@ -153,8 +173,10 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
     const current = this.receipts.get(id);
     if (!current) throw new Error("Cannot mark a capability uncertain without a started receipt.");
     if (current.status === "completed") throw new Error("A completed capability receipt cannot become uncertain.");
+    if (current.status === "uncertain") return structuredClone(current);
     const receipt: CapabilityReceipt = { ...current, status: "uncertain", error, updatedAt: new Date().toISOString() };
     this.receipts.set(id, receipt);
+    this.appendReceiptEvent(receipt,"receipt.uncertain",{attempt,error});
     return structuredClone(receipt);
   }
 
