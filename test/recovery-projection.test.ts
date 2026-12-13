@@ -20,6 +20,8 @@ describe("recovery projection reducer",()=>{
   reduceRecoveryEvent(s,event("3",3,"slot.quarantined","slot","slot-1"),"tenant-a");
   expect(s.summary).toMatchObject({startedReceipts:0,uncertainReceipts:1,quarantinedSlots:1});
   expect(s.summary.earliestUncertainReceiptAt).toBe(new Date(2000).toISOString());
+  expect(s.items.find(x=>x.kind==="receipt")?.firstUnresolvedAt).toBe(new Date(1000).toISOString());
+  expect(s.items.find(x=>x.kind==="receipt")?.conditionSinceAt).toBe(new Date(2000).toISOString());
   expect(s.summary.earliestQuarantinedSlotAt).toBe(new Date(3000).toISOString());
   expect(s.items.find(x=>x.kind==="slot")?.firstUnresolvedAt).not.toBeNull();
   reduceRecoveryEvent(s,event("4",4,"receipt.reconciled","receipt","receipt-1",{attempt:1}),"tenant-a");
