@@ -212,8 +212,7 @@ export class PostgresOperatorActionLedger {
     }
     const updated = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
-       SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,
-           updated_at=NOW(),claim_generation=claim_generation+1
+       SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,updated_at=NOW(),claim_generation=claim_generation+1
        WHERE tenant_id=$1 AND idempotency_key=$2 AND state='accepted'
          AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
