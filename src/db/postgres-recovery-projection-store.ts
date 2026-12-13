@@ -27,7 +27,7 @@ interface SummaryRow {
 }
 interface ItemRow {
  tenant_id:string;run_id:string;item_kind:RecoveryProjectionState["items"][number]["kind"];item_key:string;state:string;
- attempt:number|null;first_unresolved_at:Date|string|null;last_transition_at:Date|string;last_event_sequence:string;
+ attempt:number|null;first_unresolved_at:Date|string|null;condition_since_at:Date|string|null;last_transition_at:Date|string;last_event_sequence:string;
  metadata:Record<string,string|number|boolean>;resolved_at:Date|string|null;last_escalation_evaluated_at:Date|string|null;
 }
 interface EscalationRow {
@@ -49,7 +49,7 @@ const mapSummary=(r:SummaryRow):RecoveryRunProjection=>({
  updatedAt:iso(r.updated_at)});
 const mapItem=(r:ItemRow)=>({tenantId:r.tenant_id,runId:r.run_id,kind:r.item_kind,key:r.item_key,state:r.state,
  ...(r.attempt!==null?{attempt:r.attempt}:{}),firstUnresolvedAt:r.first_unresolved_at?iso(r.first_unresolved_at):null,
- lastTransitionAt:iso(r.last_transition_at),lastEventSequence:Number(r.last_event_sequence),metadata:r.metadata});
+ conditionSinceAt:r.condition_since_at?iso(r.condition_since_at):null,lastTransitionAt:iso(r.last_transition_at),lastEventSequence:Number(r.last_event_sequence),metadata:r.metadata});
 const mapEscalation=(r:EscalationRow):RecoveryEscalation=>({tenantId:r.tenant_id,escalationKey:r.escalation_key,
  runId:r.run_id,itemKind:r.item_kind,itemKey:r.item_key,signalKind:r.signal_kind,openedAt:iso(r.opened_at),
  thresholdAt:iso(r.threshold_at),observedAgeMs:Number(r.observed_age_ms),state:r.state,resolvedAt:r.resolved_at?iso(r.resolved_at):null});
@@ -102,12 +102,12 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
     s.earliestIncompleteSagaAt,s.earliestRecoveryBlockedAt,rebuilt,s.updatedAt]);
   for(const item of state.items){
    await client.query(`INSERT INTO ordinatio_recovery_items
-    (tenant_id,run_id,item_kind,item_key,state,attempt,first_unresolved_at,last_transition_at,last_event_sequence,metadata,resolved_at)
-    VALUES($1,$2,$3,$4,$5,$6,$7::timestamptz,$8::timestamptz,$9,$10::jsonb,CASE WHEN $7::timestamptz IS NULL THEN $8::timestamptz ELSE NULL END)
+    (tenant_id,run_id,item_kind,item_key,state,attempt,first_unresolved_at,condition_since_at,last_transition_at,last_event_sequence,metadata,resolved_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7::timestamptz,$8::timestamptz,$9::timestamptz,$10,$11::jsonb,CASE WHEN $7::timestamptz IS NULL THEN $9::timestamptz ELSE NULL END)
     ON CONFLICT(tenant_id,run_id,item_kind,item_key) DO UPDATE SET state=EXCLUDED.state,attempt=EXCLUDED.attempt,
-     first_unresolved_at=EXCLUDED.first_unresolved_at,last_transition_at=EXCLUDED.last_transition_at,
+     first_unresolved_at=EXCLUDED.first_unresolved_at,condition_since_at=EXCLUDED.condition_since_at,last_transition_at=EXCLUDED.last_transition_at,
      last_event_sequence=EXCLUDED.last_event_sequence,metadata=EXCLUDED.metadata,resolved_at=EXCLUDED.resolved_at`,
-    [this.tenantId,item.runId,item.kind,item.key,item.state,item.attempt??null,item.firstUnresolvedAt,item.lastTransitionAt,
+    [this.tenantId,item.runId,item.kind,item.key,item.state,item.attempt??null,item.firstUnresolvedAt,item.conditionSinceAt,item.lastTransitionAt,
      item.lastEventSequence,JSON.stringify(item.metadata)]);
   }
  }
@@ -186,7 +186,7 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
      [this.tenantId,candidate.run_id,candidate.item_kind,candidate.item_key]);
     if(!current.rows[0])continue;
     const item=mapItem(current.rows[0]),signal=signalFor(item),duration=signal?threshold[signal.kind]:null;
-    const age=item.firstUnresolvedAt?Math.max(0,now.getTime()-Date.parse(item.firstUnresolvedAt)):0;
+    const age=item.conditionSinceAt?Math.max(0,now.getTime()-Date.parse(item.conditionSinceAt)):0;
     const shouldOpen=Boolean(signal&&duration!==null&&duration!==undefined&&age>=Number(duration));
     const open=await client.query<EscalationRow>(`SELECT * FROM ordinatio_recovery_escalations
      WHERE tenant_id=$1 AND run_id=$2 AND item_kind=$3 AND item_key=$4 AND state='open' FOR UPDATE`,
@@ -207,7 +207,7 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
        state='open',opened_at=CASE WHEN ordinatio_recovery_escalations.state='resolved' THEN EXCLUDED.opened_at ELSE ordinatio_recovery_escalations.opened_at END,
        threshold_at=EXCLUDED.threshold_at,resolved_at=NULL RETURNING escalation_key`,
       [this.tenantId,key,item.runId,item.kind,item.key,signal.kind,now.toISOString(),
-       new Date(Date.parse(item.firstUnresolvedAt!)+Number(duration)).toISOString(),age]);
+       new Date(Date.parse(item.conditionSinceAt!)+Number(duration)).toISOString(),age]);
      if(result.rows.length)changed++;
     }
     await client.query(`UPDATE ordinatio_recovery_items SET last_escalation_evaluated_at=$5
