@@ -233,17 +233,19 @@ integration("PostgresExecutionStore integration", () => {
     const ledger=new PostgresOperatorActionLedger("tenant-a");
     const context=createOperatorContext({subject:"operator-a",tenantIds:["tenant-a"]},"tenant-a");
     const service=new OperatorRecoveryService(store,ledger,{authorize:async()=>true},"tenant-a");
-    await pool.query(`CREATE OR REPLACE FUNCTION gap011d_fail_operator_resume_outbox_fn()
-      RETURNS trigger LANGUAGE plpgsql AS $
-      BEGIN
-        IF EXISTS(SELECT 1 FROM ordinatio_execution_events WHERE id=NEW.event_id AND event_type='operator.saga_resume_requested') THEN
-          RAISE EXCEPTION 'injected operator saga resume outbox failure';
-        END IF;
-        RETURN NEW;
-      END $`);
-    await pool.query(`CREATE TRIGGER gap011d_fail_operator_resume_outbox
-      BEFORE INSERT ON ordinatio_execution_outbox FOR EACH ROW
-      EXECUTE FUNCTION gap011d_fail_operator_resume_outbox_fn()`);
+    try {
+      await pool.query("DROP TRIGGER IF EXISTS gap011d_fail_operator_resume_outbox ON ordinatio_execution_outbox");
+      await pool.query(`CREATE OR REPLACE FUNCTION gap011d_fail_operator_resume_outbox_fn()
+        RETURNS trigger LANGUAGE plpgsql AS $gap$
+        BEGIN
+          IF EXISTS(SELECT 1 FROM ordinatio_execution_events WHERE id=NEW.event_id AND event_type='operator.saga_resume_requested') THEN
+            RAISE EXCEPTION 'injected operator saga resume outbox failure';
+          END IF;
+          RETURN NEW;
+        END $gap$`);
+      await pool.query(`CREATE TRIGGER gap011d_fail_operator_resume_outbox
+        BEFORE INSERT ON ordinatio_execution_outbox FOR EACH ROW
+        EXECUTE FUNCTION gap011d_fail_operator_resume_outbox_fn()`);
     try {
       await expect(service.resumeSaga(context,{idempotencyKey:key,runId,reason:"atomicity test"}))
         .rejects.toThrow(/injected operator saga resume outbox failure/i);
@@ -260,6 +262,8 @@ integration("PostgresExecutionStore integration", () => {
       expect(accepted.status).toBe(202);
       expect(accepted.payload.state).toBe("accepted");
     } finally {
+      await pool.query("DROP TRIGGER IF EXISTS gap011d_fail_operator_resume_outbox ON ordinatio_execution_outbox");
+      await pool.query("DROP FUNCTION IF EXISTS gap011d_fail_operator_resume_outbox_fn()");
       await pool.query("DELETE FROM ordinatio_operator_action_idempotency WHERE target_run_id=$1",[runId]);
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[runId]);
     }
