@@ -38,7 +38,8 @@ The key is deliberately not derived from operator/action/run because the same op
 | `state` | NOT NULL; `accepted`, `in_progress`, `completed`, `rejected`, or `failed` |
 | `operation_id` | nullable unique tenant-scoped handle for long-running saga resume |
 | `response_status` | nullable; stable transport-neutral status code |
-| `response_payload` | nullable JSONB; complete safe API response envelope until explicit policy-approved redaction |
+| `response_payload` | nullable JSONB; immutable original API response envelope (for saga resume, the accepted operation handle) until explicit policy-approved redaction |
+| `operation_result_status`, `operation_result_payload` | nullable terminal result for a long-running saga operation; separate from and never overwrites the original accepted response |
 | `result_event_ids` | NOT NULL JSONB/text array; references existing journal event IDs, never copied event bodies |
 | `terminal_at` | nullable authoritative terminal-closure timestamp; set only after the action is durably settled |
 | `response_redacted_at` | nullable timestamp; marks same-row tombstone after explicit response-payload redaction |
