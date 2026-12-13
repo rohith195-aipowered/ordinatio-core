@@ -83,3 +83,42 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+-- Projection and escalation identity is immutable; only derived state and delivery metadata change.
+CREATE OR REPLACE FUNCTION ordinatio_recovery_projection_identity_immutable()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME='ordinatio_recovery_escalation_policies' THEN
+    IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN RAISE EXCEPTION 'Recovery policy tenant identity is immutable'; END IF;
+  ELSIF TG_TABLE_NAME='ordinatio_recovery_run_projections' THEN
+    IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.run_id IS DISTINCT FROM OLD.run_id THEN
+      RAISE EXCEPTION 'Recovery run projection identity is immutable';
+    END IF;
+  ELSIF TG_TABLE_NAME='ordinatio_recovery_items' THEN
+    IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.run_id IS DISTINCT FROM OLD.run_id
+       OR NEW.item_kind IS DISTINCT FROM OLD.item_kind OR NEW.item_key IS DISTINCT FROM OLD.item_key THEN
+      RAISE EXCEPTION 'Recovery item identity is immutable';
+    END IF;
+  ELSIF TG_TABLE_NAME='ordinatio_recovery_escalations' THEN
+    IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.escalation_key IS DISTINCT FROM OLD.escalation_key
+       OR NEW.run_id IS DISTINCT FROM OLD.run_id OR NEW.item_kind IS DISTINCT FROM OLD.item_kind
+       OR NEW.item_key IS DISTINCT FROM OLD.item_key OR NEW.signal_kind IS DISTINCT FROM OLD.signal_kind THEN
+      RAISE EXCEPTION 'Recovery escalation identity is immutable';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS ordinatio_recovery_policy_identity_trigger ON ordinatio_recovery_escalation_policies;
+CREATE TRIGGER ordinatio_recovery_policy_identity_trigger BEFORE UPDATE ON ordinatio_recovery_escalation_policies
+FOR EACH ROW EXECUTE FUNCTION ordinatio_recovery_projection_identity_immutable();
+DROP TRIGGER IF EXISTS ordinatio_recovery_run_projection_identity_trigger ON ordinatio_recovery_run_projections;
+CREATE TRIGGER ordinatio_recovery_run_projection_identity_trigger BEFORE UPDATE ON ordinatio_recovery_run_projections
+FOR EACH ROW EXECUTE FUNCTION ordinatio_recovery_projection_identity_immutable();
+DROP TRIGGER IF EXISTS ordinatio_recovery_item_identity_trigger ON ordinatio_recovery_items;
+CREATE TRIGGER ordinatio_recovery_item_identity_trigger BEFORE UPDATE ON ordinatio_recovery_items
+FOR EACH ROW EXECUTE FUNCTION ordinatio_recovery_projection_identity_immutable();
+DROP TRIGGER IF EXISTS ordinatio_recovery_escalation_identity_trigger ON ordinatio_recovery_escalations;
+CREATE TRIGGER ordinatio_recovery_escalation_identity_trigger BEFORE UPDATE ON ordinatio_recovery_escalations
+FOR EACH ROW EXECUTE FUNCTION ordinatio_recovery_projection_identity_immutable();
