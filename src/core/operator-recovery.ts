@@ -1,0 +1,220 @@
+import type { CapabilityReceiptReconciliation } from "./execution-store.js";
+import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
+import { hashCapabilityPayload } from "./idempotency.js";
+import type { TenantContext } from "./tenant-identity.js";
+import type { PostgresExecutionStore } from "../db/postgres-execution-store.js";
+import type { PostgresOperatorActionLedger, OperatorActionResponse } from "../db/postgres-operator-action-ledger.js";
+
+export type OperatorAction = "run.read" | "audit.read" | "recovery.read" | "recovery.reconcile" | "saga.resume";
+export interface OperatorContext extends TenantContext { readonly verified: true; }
+export interface OperatorAuthorizer {
+  authorize(context: OperatorContext, action: OperatorAction, resource: { runId?: string }): Promise<boolean>;
+}
+export type OperatorResolution =
+  | { outcome: "completed"; result: CapabilityResult }
+  | { outcome: "failed" }
+  | { outcome: "retry"; confirmNoExternalEffect: true };
+export interface OperatorReconciliationRequest {
+  idempotencyKey: string;
+  runId: string;
+  stepId: string;
+  reason: string;
+  resolution: OperatorResolution;
+}
+export interface OperatorCompensationReconciliationRequest {
+  idempotencyKey: string;
+  runId: string;
+  originalStepId: string;
+  reason: string;
+  resolution: OperatorResolution;
+}
+export interface OperatorActionResult {
+  status: number;
+  payload: {
+    action: "reconcile_forward_step" | "reconcile_compensation";
+    runId: string;
+    subjectId: string;
+    outcome: OperatorResolution["outcome"];
+    eventIds: string[];
+    updatedAt: string;
+  };
+}
+export class OperatorActionError extends Error {
+  constructor(readonly code: "FORBIDDEN" | "NOT_FOUND" | "IDEMPOTENCY_KEY_CONFLICT" | "IDEMPOTENCY_RESPONSE_EXPIRED",
+    message: string, readonly status: number) { super(message); this.name = "OperatorActionError"; }
+}
+
+function assertContext(context: OperatorContext, tenantId: string): void {
+  if (context.verified !== true || !context.principalId.trim() || context.tenantId !== tenantId) {
+    throw new OperatorActionError("FORBIDDEN", "Verified operator context is required.", 403);
+  }
+}
+function assertReason(reason: string): void {
+  if (typeof reason !== "string" || !reason.trim() || reason.length > 1000) {
+    throw new Error("A non-empty reconciliation reason of at most 1000 characters is required.");
+  }
+}
+function assertResolution(resolution: OperatorResolution): void {
+  if (!resolution || !["completed", "failed", "retry"].includes(resolution.outcome)) throw new Error("A valid reconciliation outcome is required.");
+  if (resolution.outcome === "retry" && resolution.confirmNoExternalEffect !== true) {
+    throw new Error("Retry requires explicit confirmation that no external effect occurred.");
+  }
+}
+function actionResponse(value: OperatorActionResult): OperatorActionResponse {
+  return { status: value.status, payload: value.payload as unknown as Record<string, unknown> };
+}
+function replay(value: OperatorActionResponse): OperatorActionResult {
+  return { status: value.status, payload: value.payload as unknown as OperatorActionResult["payload"] };
+}
+function makeEvent(run: RunRecord, type: ExecutionEvent["type"], stepId: string, principalId: string,
+  outcome: OperatorResolution["outcome"], attempt: number): Omit<ExecutionEvent, "sequence"> {
+  return {
+    id: crypto.randomUUID(), runId: run.id, type, occurredAt: run.updatedAt, stepId,
+    payload: { operatorId: principalId, outcome, attempt,
+      ...(outcome === "retry" ? { confirmNoExternalEffect: true } : {}),
+      reasonCode: "operator_reconciliation" },
+  };
+}
+function makeReceipt(run: RunRecord, stepId: string, attempt: number, resolution: OperatorResolution,
+  expectedRunUpdatedAt: string, compensation = false): CapabilityReceiptReconciliation {
+  const key = compensation ? \`${run.id}:${stepId}:compensation\` : \`${run.id}:${stepId}\`;
+  if (resolution.outcome === "completed") return {
+    key, runId: run.id, stepId: compensation ? \`${stepId}::compensation\` : stepId,
+    attempt, expectedRunUpdatedAt, outcome: "completed", result: resolution.result,
+  };
+  if (resolution.outcome === "failed") return {
+    key, runId: run.id, stepId: compensation ? \`${stepId}::compensation\` : stepId,
+    attempt, expectedRunUpdatedAt, outcome: "failed", error: "Operator confirmed failure.",
+  };
+  return {
+    key, runId: run.id, stepId: compensation ? \`${stepId}::compensation\` : stepId,
+    attempt, expectedRunUpdatedAt, outcome: "retry", error: "Operator authorized retry after confirming no external effect.",
+  };
+}
+
+/**
+ * Transport-neutral operator mutation service. Authorization is evaluated before any idempotency lookup.
+ * Reconciliation and the complete replay response share the execution store's tenant transaction.
+ */
+export class OperatorRecoveryService {
+  constructor(
+    private readonly execution: PostgresExecutionStore,
+    private readonly ledger: PostgresOperatorActionLedger,
+    private readonly authorizer: OperatorAuthorizer,
+    readonly tenantId: string,
+  ) {
+    if (!tenantId.trim() || execution.tenantId !== tenantId || ledger.tenantId !== tenantId) {
+      throw new Error("Operator service, execution store, and ledger must share one trusted tenant.");
+    }
+  }
+
+  async reconcileForwardStep(context: OperatorContext, request: OperatorReconciliationRequest): Promise<OperatorActionResult> {
+    assertContext(context, this.tenantId);
+    if (!(await this.authorizer.authorize(context, "recovery.reconcile", { runId: request.runId }))) {
+      throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to reconcile this run.", 403);
+    }
+    assertReason(request.reason);
+    assertResolution(request.resolution);
+    const run = await this.execution.getRun(request.runId);
+    if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
+    if (run.objective.tenantId !== context.tenantId || run.status !== "interrupted") {
+      throw new Error("Only an interrupted run in the authenticated tenant can be reconciled.");
+    }
+    const step = run.steps.find((item) => item.step.id === request.stepId);
+    if (!step || step.status !== "interrupted") throw new Error("Only an interrupted step can be reconciled.");
+    const originalAttempt = step.attempt ?? 1;
+    const expectedRunUpdatedAt = run.updatedAt;
+    const timestamp = new Date(Math.max(Date.now(), Date.parse(run.updatedAt) + 1)).toISOString();
+    if (request.resolution.outcome === "completed") {
+      step.status = "succeeded"; step.result = request.resolution.result; delete step.error;
+    } else if (request.resolution.outcome === "failed") {
+      step.status = "failed"; step.error = "Operator confirmed the action did not complete.";
+    } else {
+      step.status = "pending"; step.attempt = originalAttempt + 1; delete step.error;
+    }
+    run.updatedAt = timestamp;
+    const event = makeEvent(run, request.resolution.outcome === "retry" ? "step.retry_authorized" : "step.reconciled",
+      request.stepId, context.principalId, request.resolution.outcome, originalAttempt);
+    const receipt = makeReceipt(run, request.stepId, originalAttempt, request.resolution, expectedRunUpdatedAt);
+    const requestHash = hashCapabilityPayload({
+      requestSchemaVersion: 1, tenantId: context.tenantId, principalId: context.principalId,
+      actionType: "reconcile_forward_step", targetRunId: request.runId, targetSubjectId: request.stepId,
+      reason: request.reason, resolution: request.resolution,
+    });
+    return this.executeReconciliation(context, {
+      idempotencyKey: request.idempotencyKey, actionType: "reconcile_forward_step",
+      targetRunId: request.runId, targetSubjectId: request.stepId, requestHash,
+    }, async (client) => {
+      const eventIds = await this.execution.reconcileInterruptedStepInTransaction(client, run, event, receipt);
+      return { status: 200, payload: {
+        action: "reconcile_forward_step", runId: run.id, subjectId: request.stepId,
+        outcome: request.resolution.outcome, eventIds, updatedAt: run.updatedAt,
+      } };
+    });
+  }
+
+  async reconcileCompensation(context: OperatorContext, request: OperatorCompensationReconciliationRequest): Promise<OperatorActionResult> {
+    assertContext(context, this.tenantId);
+    if (!(await this.authorizer.authorize(context, "recovery.reconcile", { runId: request.runId }))) {
+      throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to reconcile this run.", 403);
+    }
+    assertReason(request.reason);
+    assertResolution(request.resolution);
+    const run = await this.execution.getRun(request.runId);
+    if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
+    if (run.objective.tenantId !== context.tenantId || !["failed", "interrupted"].includes(run.status)) {
+      throw new Error("Only a failed or interrupted run in the authenticated tenant can reconcile compensation.");
+    }
+    const original = run.steps.find((item) => item.step.id === request.originalStepId);
+    if (!original || original.status !== "succeeded") throw new Error("The original forward step must be persisted as successful.");
+    const key = \`${run.id}:${request.originalStepId}:compensation\`;
+    const currentReceipt = await this.execution.getCapabilityReceipt(key);
+    const retryingKnownFailure = request.resolution.outcome === "retry" && currentReceipt?.status === "failed";
+    if (!currentReceipt || currentReceipt.stepId !== \`${request.originalStepId}::compensation\` ||
+        (!["started", "uncertain"].includes(currentReceipt.status) && !retryingKnownFailure)) {
+      throw new Error("No reconcilable compensation receipt exists for this forward step.");
+    }
+    const expectedRunUpdatedAt = run.updatedAt;
+    const event = makeEvent(run,
+      request.resolution.outcome === "retry" ? "saga.compensation.retry_authorized" : "saga.compensation.reconciled",
+      request.originalStepId, context.principalId, request.resolution.outcome, currentReceipt.attempt);
+    const receipt = makeReceipt(run, request.originalStepId, currentReceipt.attempt, request.resolution,
+      expectedRunUpdatedAt, true);
+    const requestHash = hashCapabilityPayload({
+      requestSchemaVersion: 1, tenantId: context.tenantId, principalId: context.principalId,
+      actionType: "reconcile_compensation", targetRunId: request.runId, targetSubjectId: request.originalStepId,
+      reason: request.reason, resolution: request.resolution,
+    });
+    return this.executeReconciliation(context, {
+      idempotencyKey: request.idempotencyKey, actionType: "reconcile_compensation",
+      targetRunId: request.runId, targetSubjectId: request.originalStepId, requestHash,
+    }, async (client) => {
+      const eventIds = await this.execution.reconcileCompensationReceiptInTransaction(client, event, receipt);
+      return { status: 200, payload: {
+        action: "reconcile_compensation", runId: run.id, subjectId: request.originalStepId,
+        outcome: request.resolution.outcome, eventIds, updatedAt: run.updatedAt,
+      } };
+    });
+  }
+
+  private async executeReconciliation(context: OperatorContext, identity: {
+    idempotencyKey: string; actionType: "reconcile_forward_step" | "reconcile_compensation";
+    targetRunId: string; targetSubjectId: string; requestHash: string;
+  }, operation: (client: import("../db/postgres-tenant-transaction.js").TenantSqlClient) => Promise<OperatorActionResult>): Promise<OperatorActionResult> {
+    return this.execution.withTransaction(async (client) => {
+      const claim = await this.ledger.claim(client, {
+        ...identity, principalId: context.principalId, requestSchemaVersion: 1,
+      });
+      if (claim.kind === "response_expired") {
+        throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED", "The original response was redacted; this action will not be repeated.", 410);
+      }
+      if (claim.kind === "conflict") {
+        throw new OperatorActionError("IDEMPOTENCY_KEY_CONFLICT", "This idempotency key belongs to a different operator action.", 409);
+      }
+      if (claim.kind === "replay" || claim.kind === "in_progress") return replay(claim.response);
+      const result = await operation(client);
+      await this.ledger.complete(client, identity.idempotencyKey, actionResponse(result), result.payload.eventIds);
+      return result;
+    });
+  }
+}
