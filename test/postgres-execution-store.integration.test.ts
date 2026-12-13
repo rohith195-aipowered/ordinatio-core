@@ -130,6 +130,42 @@ integration("PostgresExecutionStore integration", () => {
     expect((await store.getRun(runId))?.schemaVersion).toBe(1);
   });
 
+  it("makes event identity idempotent and rejects content collisions", async () => {
+    const isolatedRunId = `event-idempotency-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    const event = {
+      id: `${isolatedRunId}-event`, runId: isolatedRunId, type: "run.created" as const,
+      occurredAt: new Date().toISOString(), correlationId: "correlation-a",
+      actor: { type: "application" as const, id: "integration-test" },
+      subject: { type: "run" as const, id: isolatedRunId },
+    };
+    const first = await store.appendRunEvent(isolatedRun, event);
+    const duplicate = await store.appendRunEvent(isolatedRun, event);
+    expect(duplicate).toEqual(first);
+    expect((await store.listEvents(isolatedRunId)).map((item) => item.sequence)).toEqual([1]);
+    await expect(store.appendRunEvent(isolatedRun, { ...event, payload: { changed: true } })).rejects.toThrow(/event id collision/i);
+    expect((await store.listEvents(isolatedRunId)).map((item) => item.sequence)).toEqual([1]);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
+  it("enforces append-only journal permissions for the runtime role", async () => {
+    const isolatedRunId = `append-only-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
+    const eventId = `${isolatedRunId}-event`;
+    await store.appendRunEvent(isolatedRun, { id: eventId, runId: isolatedRunId, type: "run.created", occurredAt: new Date().toISOString() });
+    const grants = await pool.query<{ event_update: boolean; event_delete: boolean; run_delete: boolean }>(
+      `SELECT
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_events', 'UPDATE') AS event_update,
+        has_table_privilege('ordinatio_app', 'ordinatio_execution_events', 'DELETE') AS event_delete,
+        has_table_privilege('ordinatio_app', 'ordinatio_runs', 'DELETE') AS run_delete`,
+    );
+    expect(grants.rows[0]).toEqual({ event_update: false, event_delete: false, run_delete: false });
+    await expect(appPool.query("UPDATE ordinatio_execution_events SET event_type='run.failed' WHERE id=$1", [eventId])).rejects.toThrow();
+    await expect(appPool.query("DELETE FROM ordinatio_execution_events WHERE id=$1", [eventId])).rejects.toThrow();
+    await expect(appPool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId])).rejects.toThrow();
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+  });
+
   it("serializes concurrent writes and rejects stale event sequence numbers", async () => {
     const isolatedRunId = `concurrent-save-${crypto.randomUUID()}`;
     const isolatedRun: RunRecord = { ...run, id: isolatedRunId, objective: { ...run.objective, id: `obj-${isolatedRunId}` } };
