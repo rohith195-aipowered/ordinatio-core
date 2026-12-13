@@ -108,7 +108,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   /** Execute inside a caller-owned tenant transaction; does not commit or release the connection. */
-  async reconcileInterruptedStepInTransaction(client: TenantSqlClient, run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+  async reconcileInterruptedStepInTransaction(client: TenantSqlClient, run: RunRecord, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<string[]> {
     assertCurrentRunSnapshot(run);
     if (event.runId !== run.id || event.stepId !== receiptUpdate.stepId || receiptUpdate.runId !== run.id ||
         (receiptUpdate.outcome === "retry" ? event.type !== "step.retry_authorized" : event.type !== "step.reconciled")) {
@@ -185,26 +185,31 @@ export class PostgresExecutionStore implements ExecutionStore {
       );
     }
     const operatorId=requestOperatorId(event);
+    const eventIds: string[] = [];
     await client.query(
       "UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5 WHERE id=$1 AND tenant_id=$7",
       [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
     );
+    const receiptEventId=crypto.randomUUID(); eventIds.push(receiptEventId);
     await this.eventWriter.append(client,this.tenantId,{
-      id:crypto.randomUUID(),runId:run.id,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
+      id:receiptEventId,runId:run.id,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
       actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
       payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
     });
-    if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
-      id:crypto.randomUUID(),runId:run.id,type:"slot.released",occurredAt:new Date().toISOString(),
+    if(slotResult.rows[0]) { const slotEventId=crypto.randomUUID(); eventIds.push(slotEventId); await this.eventWriter.append(client,this.tenantId,{
+      id:slotEventId,runId:run.id,type:"slot.released",occurredAt:new Date().toISOString(),
       actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
       payload:{attempt:receiptUpdate.attempt,reason:"operator reconciliation"},
-    });
+    }); }
+    const auditEventId=crypto.randomUUID(); eventIds.push(auditEventId);
     await this.eventWriter.append(client,this.tenantId,{
-      id:crypto.randomUUID(),runId:run.id,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
+      id:auditEventId,runId:run.id,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
       actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
       payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
     });
+    eventIds.push(event.id);
     await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
+    return eventIds;
   }
 
   async reconcileCompensationReceipt(event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
@@ -212,7 +217,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   }
 
   /** Execute inside a caller-owned tenant transaction; does not commit or release the connection. */
-  async reconcileCompensationReceiptInTransaction(client: TenantSqlClient, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<void> {
+  async reconcileCompensationReceiptInTransaction(client: TenantSqlClient, event: Omit<ExecutionEvent, "sequence">, receiptUpdate: CapabilityReceiptReconciliation): Promise<string[]> {
     if (!event.runId || receiptUpdate.runId !== event.runId || !event.stepId ||
         !receiptUpdate.stepId.endsWith("::compensation") ||
         (receiptUpdate.outcome === "retry" ? event.type !== "saga.compensation.retry_authorized" : event.type !== "saga.compensation.reconciled") ||
@@ -283,22 +288,27 @@ export class PostgresExecutionStore implements ExecutionStore {
       );
     }
     const operatorId=requestOperatorId(event);
+    const eventIds: string[] = [];
+    const receiptEventId=crypto.randomUUID(); eventIds.push(receiptEventId);
     await this.eventWriter.append(client,this.tenantId,{
-      id:crypto.randomUUID(),runId:event.runId,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
+      id:receiptEventId,runId:event.runId,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
       actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
       payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
     });
-    if(slotResult.rows[0]) await this.eventWriter.append(client,this.tenantId,{
-      id:crypto.randomUUID(),runId:event.runId,type:"slot.released",occurredAt:new Date().toISOString(),
+    if(slotResult.rows[0]) { const slotEventId=crypto.randomUUID(); eventIds.push(slotEventId); await this.eventWriter.append(client,this.tenantId,{
+      id:slotEventId,runId:event.runId,type:"slot.released",occurredAt:new Date().toISOString(),
       actor:{type:"operator",id:operatorId},subject:{type:"slot",id:slotResult.rows[0].slot_id},stepId:receiptUpdate.stepId,
       payload:{attempt:receiptUpdate.attempt,reason:"operator compensation reconciliation"},
-    });
+    }); }
+    const auditEventId=crypto.randomUUID(); eventIds.push(auditEventId);
     await this.eventWriter.append(client,this.tenantId,{
-      id:crypto.randomUUID(),runId:event.runId,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
+      id:auditEventId,runId:event.runId,type:"operator.reconciliation_recorded",occurredAt:new Date().toISOString(),
       actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
       payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
     });
+    eventIds.push(event.id);
     await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
+    return eventIds;
   }
 
   async saveRun(run: RunRecord, event: ExecutionEvent): Promise<void> {
