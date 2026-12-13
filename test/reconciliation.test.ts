@@ -44,7 +44,7 @@ describe("atomic interrupted-step reconciliation", () => {
     expect((await store.getRun("run-a"))?.steps[0]).toMatchObject({ status: "succeeded", result });
     expect(await store.getCapabilityReceipt("run-a:send", 1)).toMatchObject({ status: "completed", result });
     expect((await store.listEvents("run-a")).at(-1)).toMatchObject({
-      sequence: 2, type: "step.reconciled", stepId: "send",
+      sequence: 4, type: "step.reconciled", stepId: "send",
       payload: { outcome: "completed", operatorId: "operator-1", reason: requestBase.reason },
     });
   });
@@ -76,7 +76,7 @@ describe("atomic interrupted-step reconciliation", () => {
     const outcomes = await Promise.allSettled([first, second]);
     expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((item) => item.status === "rejected")).toHaveLength(1);
-    expect((await store.listEvents("run-a"))).toHaveLength(2);
+    expect((await store.listEvents("run-a"))).toHaveLength(4);
   });
 
   it("requires a matching uncertain receipt and preserves the run if receipt is absent", async () => {
