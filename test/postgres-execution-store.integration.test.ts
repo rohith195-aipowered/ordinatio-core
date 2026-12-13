@@ -159,6 +159,15 @@ integration("PostgresExecutionStore integration", () => {
       const expired=await store.withTransaction(client=>ledger.claim(client,{...identity,requestHash:"b".repeat(64)}));
       expect(expired).toEqual({kind:"response_expired"});
 
+      const concurrentIdentity={...identity,idempotencyKey:crypto.randomUUID(),requestHash:"f".repeat(64)};
+      const concurrentClaims=await Promise.all([0,1].map(()=>store.withTransaction(async client=>{
+        const result=await ledger.claim(client,concurrentIdentity);
+        if(result.kind==="claimed")await ledger.complete(client,concurrentIdentity.idempotencyKey,
+          {status:200,payload:{winner:true}},[]);
+        return result.kind;
+      })));
+      expect(concurrentClaims.sort()).toEqual(["claimed","replay"]);
+
       const operationKey=crypto.randomUUID(),operationId=crypto.randomUUID();
       const operationIdentity={idempotencyKey:operationKey,actionType:"resume_saga" as const,principalId:identity.principalId,targetRunId:identity.targetRunId,requestSchemaVersion:1,requestHash:"c".repeat(64)};
       expect(await store.withTransaction(client=>ledger.claim(client,operationIdentity))).toEqual({kind:"claimed"});
