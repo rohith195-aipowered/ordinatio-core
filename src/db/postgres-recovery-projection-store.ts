@@ -84,7 +84,7 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
   for(const item of state.items){
    await client.query(`INSERT INTO ordinatio_recovery_items
     (tenant_id,run_id,item_kind,item_key,state,attempt,first_unresolved_at,last_transition_at,last_event_sequence,metadata,resolved_at)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,CASE WHEN $7::timestamptz IS NULL THEN $8 ELSE NULL END)
+    VALUES($1,$2,$3,$4,$5,$6,$7::timestamptz,$8::timestamptz,$9,$10::jsonb,CASE WHEN $7::timestamptz IS NULL THEN $8::timestamptz ELSE NULL END)
     ON CONFLICT(tenant_id,run_id,item_kind,item_key) DO UPDATE SET state=EXCLUDED.state,attempt=EXCLUDED.attempt,
      first_unresolved_at=EXCLUDED.first_unresolved_at,last_transition_at=EXCLUDED.last_transition_at,
      last_event_sequence=EXCLUDED.last_event_sequence,metadata=EXCLUDED.metadata,resolved_at=EXCLUDED.resolved_at`,
