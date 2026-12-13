@@ -112,7 +112,7 @@ describe("ExecutionStore and recovery", () => {
   });
 
   it("publishes memory outbox entries in run order and rejects stale delivery acknowledgements", async () => {
-    const store=new MemoryExecutionStore();
+    const store=new MemoryExecutionStore("tenant-a");
     await store.saveRun(run,{id:"outbox-event-1",runId:run.id,sequence:1,type:"run.started",occurredAt:run.updatedAt});
     await store.appendRunEvent(run,{id:"outbox-event-2",runId:run.id,type:"step.started",occurredAt:run.updatedAt,stepId:"send"});
     const first=await store.claimOutboxBatch("worker-a",10,30_000);
