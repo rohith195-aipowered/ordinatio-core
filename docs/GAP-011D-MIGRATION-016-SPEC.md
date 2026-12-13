@@ -98,8 +98,8 @@ A key lookup must not be available until authentication, tenant resolution, and 
 | present, terminal | equal | Return original response status and full stored safe payload |
 | present, saga in progress | equal | Return original stable operation receipt; never start a second saga |
 | present | different | Reject with `IDEMPOTENCY_KEY_CONFLICT`; HTTP adapter maps to 409; no mutation |
-| present, same hash, response redacted | equal | Return `IDEMPOTENCY_RESPONSE_EXPIRED`; never return a success-shaped replay and never rerun the action |
-| present, same hash, response intact | equal | Return the complete stored safe response and original status |
+| present, response redacted | any | Return `IDEMPOTENCY_RESPONSE_EXPIRED` before hash comparison; never return a success-shaped replay and never rerun the action |
+| present, response intact | equal | Return the complete stored safe response and original status |
 | present, other principal | necessarily different | Same conflict behavior; do not disclose original principal or payload |
 
 **Required lookup precedence:** key lookup → if absent, claim; if present and `response_redacted_at` is set (or the response payload is absent due to recorded redaction), return `IDEMPOTENCY_RESPONSE_EXPIRED` immediately, regardless of the supplied request hash; otherwise compare the canonical request hash and return `IDEMPOTENCY_KEY_CONFLICT` on mismatch; replay the stored response only when the response is intact and the hash matches. A redacted row is never treated as a cache miss.
