@@ -20,7 +20,10 @@ function mapEvent(r:EventRow):ExecutionEvent {
 interface SummaryRow {
  tenant_id:string;run_id:string;last_event_sequence:string;last_event_id:string|null;last_event_recorded_at:Date|string|null;
  run_status:string|null;saga_status:string|null;saga_attempt:number;unresolved_steps:number;started_receipts:number;
- uncertain_receipts:number;quarantined_slots:number;incomplete_sagas:number;blocked_recoveries:number;updated_at:Date|string;
+ uncertain_receipts:number;quarantined_slots:number;incomplete_sagas:number;blocked_recoveries:number;
+ earliest_started_receipt_at:Date|string|null;earliest_uncertain_receipt_at:Date|string|null;
+ earliest_quarantined_slot_at:Date|string|null;earliest_incomplete_saga_at:Date|string|null;
+ earliest_recovery_blocked_at:Date|string|null;updated_at:Date|string;
 }
 interface ItemRow {
  tenant_id:string;run_id:string;item_kind:RecoveryProjectionState["items"][number]["kind"];item_key:string;state:string;
@@ -37,7 +40,13 @@ const mapSummary=(r:SummaryRow):RecoveryRunProjection=>({
  lastEventRecordedAt:r.last_event_recorded_at?iso(r.last_event_recorded_at):null,runStatus:r.run_status,sagaStatus:r.saga_status,
  sagaAttempt:r.saga_attempt,unresolvedSteps:r.unresolved_steps,startedReceipts:r.started_receipts,
  uncertainReceipts:r.uncertain_receipts,quarantinedSlots:r.quarantined_slots,incompleteSagas:r.incomplete_sagas,
- blockedRecoveries:r.blocked_recoveries,updatedAt:iso(r.updated_at)});
+ blockedRecoveries:r.blocked_recoveries,
+ earliestStartedReceiptAt:r.earliest_started_receipt_at?iso(r.earliest_started_receipt_at):null,
+ earliestUncertainReceiptAt:r.earliest_uncertain_receipt_at?iso(r.earliest_uncertain_receipt_at):null,
+ earliestQuarantinedSlotAt:r.earliest_quarantined_slot_at?iso(r.earliest_quarantined_slot_at):null,
+ earliestIncompleteSagaAt:r.earliest_incomplete_saga_at?iso(r.earliest_incomplete_saga_at):null,
+ earliestRecoveryBlockedAt:r.earliest_recovery_blocked_at?iso(r.earliest_recovery_blocked_at):null,
+ updatedAt:iso(r.updated_at)});
 const mapItem=(r:ItemRow)=>({tenantId:r.tenant_id,runId:r.run_id,kind:r.item_kind,key:r.item_key,state:r.state,
  ...(r.attempt!==null?{attempt:r.attempt}:{}),firstUnresolvedAt:r.first_unresolved_at?iso(r.first_unresolved_at):null,
  lastTransitionAt:iso(r.last_transition_at),lastEventSequence:Number(r.last_event_sequence),metadata:r.metadata});
@@ -71,16 +80,26 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
   const s=state.summary;
   await client.query(`INSERT INTO ordinatio_recovery_run_projections
    (tenant_id,run_id,last_event_sequence,last_event_id,last_event_recorded_at,run_status,saga_status,saga_attempt,
-    unresolved_steps,started_receipts,uncertain_receipts,quarantined_slots,incomplete_sagas,blocked_recoveries,rebuilt_at,updated_at)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $15 THEN NOW() ELSE NULL END,$16)
+    unresolved_steps,started_receipts,uncertain_receipts,quarantined_slots,incomplete_sagas,blocked_recoveries,
+    earliest_started_receipt_at,earliest_uncertain_receipt_at,earliest_quarantined_slot_at,
+    earliest_incomplete_saga_at,earliest_recovery_blocked_at,rebuilt_at,updated_at)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,
+    CASE WHEN $20 THEN NOW() ELSE NULL END,$21)
    ON CONFLICT(tenant_id,run_id) DO UPDATE SET last_event_sequence=EXCLUDED.last_event_sequence,last_event_id=EXCLUDED.last_event_id,
     last_event_recorded_at=EXCLUDED.last_event_recorded_at,run_status=EXCLUDED.run_status,saga_status=EXCLUDED.saga_status,
     saga_attempt=EXCLUDED.saga_attempt,unresolved_steps=EXCLUDED.unresolved_steps,started_receipts=EXCLUDED.started_receipts,
     uncertain_receipts=EXCLUDED.uncertain_receipts,quarantined_slots=EXCLUDED.quarantined_slots,
     incomplete_sagas=EXCLUDED.incomplete_sagas,blocked_recoveries=EXCLUDED.blocked_recoveries,
-    rebuilt_at=CASE WHEN $15 THEN NOW() ELSE ordinatio_recovery_run_projections.rebuilt_at END,updated_at=EXCLUDED.updated_at`,
+    earliest_started_receipt_at=EXCLUDED.earliest_started_receipt_at,
+    earliest_uncertain_receipt_at=EXCLUDED.earliest_uncertain_receipt_at,
+    earliest_quarantined_slot_at=EXCLUDED.earliest_quarantined_slot_at,
+    earliest_incomplete_saga_at=EXCLUDED.earliest_incomplete_saga_at,
+    earliest_recovery_blocked_at=EXCLUDED.earliest_recovery_blocked_at,
+    rebuilt_at=CASE WHEN $20 THEN NOW() ELSE ordinatio_recovery_run_projections.rebuilt_at END,updated_at=EXCLUDED.updated_at`,
    [this.tenantId,s.runId,s.lastEventSequence,s.lastEventId,s.lastEventRecordedAt,s.runStatus,s.sagaStatus,s.sagaAttempt,
-    s.unresolvedSteps,s.startedReceipts,s.uncertainReceipts,s.quarantinedSlots,s.incompleteSagas,s.blockedRecoveries,rebuilt,s.updatedAt]);
+    s.unresolvedSteps,s.startedReceipts,s.uncertainReceipts,s.quarantinedSlots,s.incompleteSagas,s.blockedRecoveries,
+    s.earliestStartedReceiptAt,s.earliestUncertainReceiptAt,s.earliestQuarantinedSlotAt,
+    s.earliestIncompleteSagaAt,s.earliestRecoveryBlockedAt,rebuilt,s.updatedAt]);
   for(const item of state.items){
    await client.query(`INSERT INTO ordinatio_recovery_items
     (tenant_id,run_id,item_kind,item_key,state,attempt,first_unresolved_at,last_transition_at,last_event_sequence,metadata,resolved_at)
