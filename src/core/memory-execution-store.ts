@@ -251,11 +251,11 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
     if(!this.tenantId?.trim()) throw new Error("A tenant-scoped MemoryExecutionStore is required for outbox delivery.");
     if(!Number.isSafeInteger(delayMs)||delayMs<0||delayMs>86400000||!safeError.trim())throw new Error("Valid retry delay and sanitized error are required.");
     const row=this.outbox.get(claim.event.id);
-    if(!row||row.tenantId!==claim.tenantId||row.workerId!==claim.workerId||
+    if(!row||row.tenantId!==this.tenantId||row.tenantId!==claim.tenantId||row.workerId!==claim.workerId||
       String(row.claimGeneration)!==claim.claimGeneration||row.publishedAt!==undefined||
       row.leaseExpiresAt===undefined||row.leaseExpiresAt<=Date.now())return false;
     row.availableAt=Date.now()+delayMs;delete row.workerId;delete row.leaseExpiresAt;
-    row.lastError=safeError.replace(/[\\u0000-\\u001f\\u007f]/g," ").slice(0,1000);
+    row.lastError=safeError.replace(/[\u0000-\u001f\u007f]/g," ").slice(0,1000);
     return true;
   }
 
