@@ -86,7 +86,9 @@ export class PostgresExecutionStore implements ExecutionStore {
         const existing: ExecutionEvent = {
           id: row.id, runId: row.run_id, sequence: Number(row.sequence), type: row.event_type,
           occurredAt: row.occurred_at.toISOString(), recordedAt: row.recorded_at.toISOString(),
-          schemaVersion: 1, correlationId: row.correlation_id ?? undefined, causationId: row.causation_id ?? undefined,
+          schemaVersion: 1,
+          ...(row.correlation_id !== null ? { correlationId: row.correlation_id } : {}),
+          ...(row.causation_id !== null ? { causationId: row.causation_id } : {}),
           actor: { type: row.actor_type, ...(row.actor_id ? { id: row.actor_id } : {}) },
           subject: { type: row.subject_type, id: row.subject_id },
           ...(row.fencing_context ? { fencingContext: row.fencing_context } : {}),
@@ -127,7 +129,7 @@ export class PostgresExecutionStore implements ExecutionStore {
       const recorded = await client.query<{ recorded_at: Date }>(
         "SELECT recorded_at FROM ordinatio_execution_events WHERE id = $1", [appended.id],
       );
-      appended.recordedAt = recorded.rows[0]?.recorded_at.toISOString() ?? normalized.recordedAt;
+      appended.recordedAt = recorded.rows[0]?.recorded_at.toISOString() ?? new Date().toISOString();
       await client.query("COMMIT");
       return appended;
     } catch (error) {
@@ -579,7 +581,9 @@ export class PostgresExecutionStore implements ExecutionStore {
       return result.rows.map((row) => ({
         id: row.id, runId: row.run_id, sequence: Number(row.sequence), type: row.event_type,
         occurredAt: row.occurred_at.toISOString(), recordedAt: row.recorded_at.toISOString(),
-        schemaVersion: 1, correlationId: row.correlation_id ?? undefined, causationId: row.causation_id ?? undefined,
+        schemaVersion: 1,
+        ...(row.correlation_id !== null ? { correlationId: row.correlation_id } : {}),
+        ...(row.causation_id !== null ? { causationId: row.causation_id } : {}),
         actor: { type: row.actor_type, ...(row.actor_id ? { id: row.actor_id } : {}) },
         subject: { type: row.subject_type, id: row.subject_id },
         ...(row.fencing_context ? { fencingContext: row.fencing_context } : {}),
