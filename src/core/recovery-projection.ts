@@ -74,7 +74,6 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
   const metadata = safeMetadata(event);
   const baseKey = event.subject?.id ?? event.stepId ?? event.runId;
   const kind = event.subject?.type;
-  const key = (kind === "receipt" || kind === "step") && attempt !== undefined ? `${baseKey}#${attempt}` : baseKey;
   const find = (itemKind: RecoveryItemKind, itemKey: string) => state.items.findIndex(x => x.kind === itemKind && x.key === itemKey);
   const upsert = (itemKind: RecoveryItemKind, itemKey: string, next: string, unresolved: boolean, attempt?: number) => {
     const i = find(itemKind, itemKey);
