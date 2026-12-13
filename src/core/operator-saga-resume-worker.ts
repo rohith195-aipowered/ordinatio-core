@@ -80,11 +80,17 @@ export class OperatorSagaResumeWorker {
         : undefined;
       if (priorCompletion) {
         const eventIds = priorEvents.filter((event) => event.sequence >= priorStart!.sequence).map((event) => event.id);
+        const compensatedStepIds = Array.isArray(priorCompletion.payload?.compensatedStepIds)
+          ? priorCompletion.payload.compensatedStepIds.filter((id): id is string => typeof id === "string")
+          : [];
+        const skippedReadOnlyStepIds = Array.isArray(priorCompletion.payload?.skippedReadOnlyStepIds)
+          ? priorCompletion.payload.skippedReadOnlyStepIds.filter((id): id is string => typeof id === "string")
+          : [];
         const response = {
           status: 200,
           payload: {
             action: "resume_saga", operationId, runId: operation.targetRunId,
-            state: "completed", sagaStatus: "compensated",
+            state: "completed", sagaStatus: "compensated", compensatedStepIds, skippedReadOnlyStepIds,
           },
         };
         const finalized = await this.execution.withTransaction((client) =>
@@ -92,7 +98,7 @@ export class OperatorSagaResumeWorker {
             { status: response.status, payload: response.payload }, eventIds),
         );
         return finalized ? { state: "completed", operationId, result: {
-          status: "compensated", compensatedStepIds: [], skippedReadOnlyStepIds: [],
+          status: "compensated", compensatedStepIds, skippedReadOnlyStepIds,
         } } : { state: "lease_lost", operationId };
       }
 
