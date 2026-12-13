@@ -125,6 +125,11 @@ export class PostgresExecutionStore implements ExecutionStore {
       }
       const stored = lockedRun.rows[0];
       if (!stored) throw new Error("Persisted run not found for reconciliation.");
+      const activeLease = await client.query<{ run_id: string }>(
+        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+        [run.id,this.tenantId],
+      );
+      if (activeLease.rows[0]) throw new Error("Cannot reconcile a forward invocation while a worker lease is active.");
       const current = upgradeRunSnapshot(stored.snapshot, Number(stored.snapshot_version));
       const currentStep = current.steps.find((item) => item.step.id === receiptUpdate.stepId);
       if (current.status !== "interrupted" || current.updatedAt !== receiptUpdate.expectedRunUpdatedAt ||
@@ -153,11 +158,6 @@ export class PostgresExecutionStore implements ExecutionStore {
         throw new Error("A matching started or uncertain capability receipt is required for reconciliation.");
       }
 
-      const activeLease = await client.query<{ run_id: string }>(
-        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
-        [run.id,this.tenantId],
-      );
-      if (activeLease.rows[0]) throw new Error("Cannot reconcile a forward invocation while a worker lease is active.");
       const status = receiptUpdate.outcome === "completed" ? "completed"
         : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
       const result = receiptUpdate.outcome === "completed" ? JSON.stringify(receiptUpdate.result) : null;
@@ -233,6 +233,11 @@ export class PostgresExecutionStore implements ExecutionStore {
           new Date(run.updated_at).toISOString() !== receiptUpdate.expectedRunUpdatedAt) {
         throw new Error("Run changed or is not eligible for compensation reconciliation.");
       }
+      const activeLease = await client.query<{ run_id: string }>(
+        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+        [event.runId,this.tenantId],
+      );
+      if (activeLease.rows[0]) throw new Error("Cannot reconcile compensation while a worker lease is active.");
       const slotResult = await client.query<{ slot_id: string; state: string }>(
         `SELECT slot_id,state FROM ordinatio_execution_slots
          WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND attempt=$4 AND invocation_kind='compensation'
@@ -254,11 +259,6 @@ export class PostgresExecutionStore implements ExecutionStore {
             !(receiptUpdate.outcome === "retry" && receipt.status === "failed"))) {
         throw new Error("A matching reconcilable compensation receipt is required.");
       }
-      const activeLease = await client.query<{ run_id: string }>(
-        "SELECT run_id FROM ordinatio_worker_leases WHERE run_id = $1 AND expires_at > NOW() FOR UPDATE",
-        [event.runId],
-      );
-      if (activeLease.rows[0]) throw new Error("Cannot reconcile compensation while a worker lease is active.");
       const status = receiptUpdate.outcome === "completed" ? "completed"
         : receiptUpdate.outcome === "failed" ? "failed" : "reconciled";
       await client.query(
