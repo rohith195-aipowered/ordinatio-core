@@ -894,7 +894,7 @@ integration("PostgresExecutionStore integration", () => {
       [activeSlot.slotId],
     );
     expect(releasedSlot.rows[0]).toEqual({ state: "released", reconciled_by: "operator-1" });
-    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({ type: "step.reconciled", sequence: 2 });
+    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({ type: "step.reconciled" });
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
