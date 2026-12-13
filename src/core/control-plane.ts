@@ -1,6 +1,7 @@
 import type { CapabilityReceiptReconciliation, ExecutionStore } from "./execution-store.js";
 import type { CapabilityRegistry, CapabilityRegistration } from "./capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "./capability-admission.js";
+import type { CapabilityConcurrencyStore } from "./capability-concurrency.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { compensateRun, type SagaCompensationResult } from "./saga.js";
 import type { PolicyEngine } from "./policy.js";
@@ -159,6 +160,7 @@ export async function resumeSagaCompensation(
     createId?: () => string;
     leaseMs?: number;
     capabilityAdmissionStore?: CapabilityAdmissionStore;
+    capabilityConcurrencyStore?: CapabilityConcurrencyStore;
     capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
   },
 ): Promise<SagaCompensationResult> {
@@ -321,6 +323,7 @@ export async function resumeSagaCompensation(
       createId,
       lease,
       ...(dependencies.capabilityAdmissionStore ? { capabilityAdmissionStore: dependencies.capabilityAdmissionStore } : {}),
+      ...(dependencies.capabilityConcurrencyStore ? { capabilityConcurrencyStore: dependencies.capabilityConcurrencyStore } : {}),
       ...(dependencies.capabilityAvailability ? { capabilityAvailability: dependencies.capabilityAvailability } : {}),
     });
     const terminalType: ExecutionEventType = result.status === "compensated"

@@ -1,4 +1,5 @@
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
+import type { CapabilityConcurrencyStore, CapabilitySlotReservation } from "./capability-concurrency.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { assertCapabilityInvocationAdmitted, type CapabilityAdmissionStore, type CapabilityAvailability } from "./capability-admission.js";
 import { CapabilityExecutionError } from "./capability-errors.js";
@@ -48,6 +49,7 @@ export async function compensateRun(
     signal?: AbortSignal;
     lease?: WorkerLease;
     capabilityAdmissionStore?: CapabilityAdmissionStore;
+    capabilityConcurrencyStore?: CapabilityConcurrencyStore;
     capabilityAvailability?: (tenantId: string, capability: CapabilityRegistration) => Promise<CapabilityAvailability>;
   },
 ): Promise<SagaCompensationResult> {
@@ -179,7 +181,9 @@ export async function compensateRun(
         failedStepId: item.original.step.id, reason: String(dependencies.signal.reason ?? "Saga compensation cancelled.") };
     }
     const key = `${run.id}:${item.original.step.id}:compensation`;
-    const previousReceipt = await dependencies.store.getCapabilityReceipt(key);
+    const previousReceipt = item.capability.concurrencyLimit && dependencies.capabilityConcurrencyStore
+      ? await dependencies.capabilityConcurrencyStore.getReceipt({ tenantId: run.objective.tenantId, receiptKey: key })
+      : await dependencies.store.getCapabilityReceipt(key);
     if (previousReceipt?.status === "completed" && previousReceipt.result) {
       dependencies.registry.validateResult(item.capability, previousReceipt.result);
       compensatedStepIds.push(item.original.step.id);
@@ -187,11 +191,48 @@ export async function compensateRun(
     }
     const attempt = previousReceipt?.status === "reconciled" ? previousReceipt.attempt + 1 : previousReceipt?.attempt ?? 1;
     const payloadHash = hashCapabilityPayload(item.input);
+    const receiptStepId = `${item.original.step.id}::compensation`;
+    if (previousReceipt && previousReceipt.status !== "completed" && previousReceipt.status !== "reconciled") {
+      return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
+        failedStepId: item.original.step.id,
+        reason: `Compensation receipt is ${previousReceipt.status}; operator reconciliation is required.` };
+    }
     await assertLease();
+    const availability = await (dependencies.capabilityAvailability?.(run.objective.tenantId, item.capability) ?? Promise.resolve("enabled" as const));
+    if (availability === "disabled" || availability === "unavailable" || !["enabled","degraded","disabled","unavailable"].includes(availability)) {
+      const reason = `Compensation capability ${item.capability.id} is not available (${availability}).`;
+      await appendEvent({
+        id: createId(), runId: run.id, type: "saga.compensation.interrupted", occurredAt: now().toISOString(),
+        stepId: item.original.step.id, payload: { compensationCapability: item.capability.id, error: reason, admissionBlocked: true, providerInvoked: false, automaticRetry: false },
+      });
+      return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds, failedStepId: item.original.step.id, reason, admissionBlocked: true };
+    }
+    let reservedSlot: CapabilitySlotReservation | undefined;
+    let activeSlot: CapabilitySlotReservation | undefined;
+    if (item.capability.concurrencyLimit) {
+      if (!dependencies.capabilityConcurrencyStore) throw new CapabilityExecutionError("A durable CapabilityConcurrencyStore is required for this compensation capability.", { category: "configuration" });
+      const reservation = await dependencies.capabilityConcurrencyStore.reserve({
+        tenantId: run.objective.tenantId, capabilityId: item.capability.id, capabilityVersion: item.capability.version,
+        runId: run.id, stepId: receiptStepId, attempt, kind: "compensation", receiptKey: key, payloadHash,
+      });
+      if (reservation.status === "unconfigured") throw new CapabilityExecutionError(`Compensation capability ${item.capability.id}@${item.capability.version} has no matching durable concurrency policy.`, { category: "configuration" });
+      if (reservation.status === "limited") {
+        const reason = `Compensation capability ${item.capability.id}@${item.capability.version} concurrency capacity is exhausted.`;
+        await appendEvent({
+          id: createId(), runId: run.id, type: "saga.compensation.interrupted", occurredAt: now().toISOString(),
+          stepId: item.original.step.id, payload: { compensationCapability: item.capability.id, error: reason, concurrencyBlocked: true, admissionBlocked: true, providerInvoked: false, automaticRetry: false },
+        });
+        return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds, failedStepId: item.original.step.id, reason, admissionBlocked: true };
+      }
+      if (reservation.reservation.state !== "reserved") {
+        return { status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds, failedStepId: item.original.step.id,
+          reason: `Compensation slot is ${reservation.reservation.state}; provider replay is forbidden.` };
+      }
+      reservedSlot = reservation.reservation;
+    }
     try {
       await assertCapabilityInvocationAdmitted(run.objective.tenantId, item.capability, {
         ...(dependencies.capabilityAdmissionStore ? { store: dependencies.capabilityAdmissionStore } : {}),
-        ...(dependencies.capabilityAvailability ? { availability: dependencies.capabilityAvailability } : {}),
         now,
       });
     } catch (error) {
@@ -209,16 +250,24 @@ export async function compensateRun(
           ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
         },
       });
+      if (reservedSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.releaseReservation(reservedSlot);
+        reservedSlot = undefined;
+      }
       return {
         status: "interrupted", compensatedStepIds, skippedReadOnlyStepIds,
         failedStepId: item.original.step.id, reason, admissionBlocked: true,
         ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
       };
     }
-    const begun = await dependencies.store.beginCapability(
-      key, run.id, `${item.original.step.id}::compensation`, payloadHash, attempt,
-    );
-    if (!begun.created) {
+    const begun = reservedSlot
+      ? undefined
+      : await dependencies.store.beginCapability(key, run.id, receiptStepId, payloadHash, attempt);
+    if (reservedSlot && dependencies.capabilityConcurrencyStore) {
+      activeSlot = await dependencies.capabilityConcurrencyStore.activate(reservedSlot);
+      reservedSlot = undefined;
+    }
+    if (begun && !begun.created) {
       if (begun.receipt.status === "completed" && begun.receipt.result) {
         compensatedStepIds.push(item.original.step.id);
         continue;
@@ -257,10 +306,39 @@ export async function compensateRun(
     };
     dependencies.signal?.addEventListener("abort", abort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let renewalInFlight: Promise<void> | undefined;
+    const heartbeat = activeSlot && item.capability.concurrencyLimit && dependencies.capabilityConcurrencyStore
+      ? setInterval(() => {
+          if (renewalInFlight || controller.signal.aborted || !activeSlot) return;
+          renewalInFlight = (async () => {
+            try {
+              const renewed = await dependencies.capabilityConcurrencyStore!.renew(activeSlot!);
+              if (!renewed) {
+                const reason = new Error("Compensation concurrency lease was lost; provider result is no longer authoritative.");
+                controller.abort(reason);
+                rejectCancellation(reason);
+              } else activeSlot = renewed;
+            } catch (error) {
+              const reason = error instanceof Error ? error : new Error(String(error));
+              controller.abort(reason);
+              rejectCancellation(reason);
+            }
+          })().finally(() => { renewalInFlight = undefined; });
+        }, Math.max(1_000, Math.floor(item.capability.concurrencyLimit.leaseDurationMs / 3)))
+      : undefined;
+    const stopHeartbeat = async (): Promise<void> => {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      if (renewalInFlight) await renewalInFlight;
+    };
     try {
       if (dependencies.signal?.aborted) abort();
       if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Saga compensation cancelled.");
       await assertLease();
+      if (activeSlot && dependencies.capabilityConcurrencyStore) {
+        const renewed = await dependencies.capabilityConcurrencyStore.renew(activeSlot);
+        if (!renewed) throw new Error("Compensation concurrency lease expired before provider invocation.");
+        activeSlot = renewed;
+      }
       const execution = item.capability.execute(item.input, { ...context, signal: controller.signal });
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -270,16 +348,31 @@ export async function compensateRun(
         }, item.capability.timeoutMs);
       });
       const result: CapabilityResult = await Promise.race([execution, timeout, cancellation]);
+      await stopHeartbeat();
+      if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Compensation concurrency lease was lost.");
       dependencies.registry.validateResult(item.capability, result);
-      await dependencies.store.completeCapability(key, attempt, result, dependencies.lease);
+      if (activeSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.complete(activeSlot, result);
+        activeSlot = undefined;
+      } else await dependencies.store.completeCapability(key, attempt, result, dependencies.lease);
       await emit("saga.compensation.succeeded", {
         compensationCapability: item.capability.id, summary: result.summary, attempt,
       });
       compensatedStepIds.push(item.original.step.id);
     } catch (error) {
+      await stopHeartbeat();
       const reason = error instanceof Error ? error.message : String(error);
-      const receipt = await dependencies.store.getCapabilityReceipt(key, attempt);
-      if (receipt?.status === "started") await dependencies.store.markCapabilityUncertain(key, attempt, reason);
+      if (activeSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.quarantine(activeSlot, reason);
+        activeSlot = undefined;
+      } else {
+        const receipt = await dependencies.store.getCapabilityReceipt(key, attempt);
+        if (receipt?.status === "started") await dependencies.store.markCapabilityUncertain(key, attempt, reason);
+      }
+      if (reservedSlot && dependencies.capabilityConcurrencyStore) {
+        await dependencies.capabilityConcurrencyStore.releaseReservation(reservedSlot);
+        reservedSlot = undefined;
+      }
       await emit("saga.compensation.interrupted", {
         compensationCapability: item.capability.id, error: reason, automaticRetry: false,
       });
@@ -287,6 +380,7 @@ export async function compensateRun(
         failedStepId: item.original.step.id, reason };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      await stopHeartbeat();
       dependencies.signal?.removeEventListener("abort", abort);
     }
   }

@@ -1,5 +1,6 @@
 import type { Capability, CapabilityResult, RiskLevel } from "./types.js";
 import { validateCapabilityRateLimit, type CapabilityRateLimit } from "./capability-admission.js";
+import { validateCapabilityConcurrencyLimit, type CapabilityConcurrencyLimit } from "./capability-concurrency.js";
 import { canonicalJson, cloneAndFreezeJson } from "./plan-validator.js";
 
 export type CapabilityValueType = "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
@@ -39,6 +40,8 @@ export interface CapabilityRegistration extends Capability {
   compensationCapability?: string;
   /** Optional trusted per-tenant fixed-window admission limit. */
   rateLimit?: CapabilityRateLimit;
+  /** Optional trusted per-tenant concurrency ceiling for this exact version. */
+  concurrencyLimit?: CapabilityConcurrencyLimit;
 }
 
 function fail(path: string, message: string): never {
@@ -177,6 +180,7 @@ export class CapabilityRegistry {
       // Allowed, but explicitly visible in metadata; the policy engine must account for the risk.
     }
     if (registration.rateLimit) validateCapabilityRateLimit(registration.rateLimit);
+    if (registration.concurrencyLimit) validateCapabilityConcurrencyLimit(registration.concurrencyLimit);
     validateSchemaDefinition(registration.inputSchema, `${registration.id}.inputSchema`);
     validateSchemaDefinition(registration.outputSchema, `${registration.id}.outputSchema`);
     const existing = this.registrations.get(registration.id) ?? [];
@@ -187,6 +191,7 @@ export class CapabilityRegistry {
       outputSchema: cloneAndFreezeJson(registration.outputSchema),
       requiredPermissions: Object.freeze([...(registration.requiredPermissions ?? [])]),
       ...(registration.rateLimit ? { rateLimit: Object.freeze({ ...registration.rateLimit }) } : {}),
+      ...(registration.concurrencyLimit ? { concurrencyLimit: Object.freeze({ ...registration.concurrencyLimit }) } : {}),
     }) as CapabilityRegistration;
     this.registrations.set(registration.id, [...existing, safe].sort((a, b) => a.version.localeCompare(b.version)));
   }

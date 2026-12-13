@@ -1,5 +1,6 @@
 import type { CapabilityRegistration } from "../core/capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "../core/capability-admission.js";
+import type { CapabilityConcurrencyStore } from "../core/capability-concurrency.js";
 import { BusinessContextResolver } from "../core/business-context.js";
 import type { BusinessContextStore } from "../core/business-context.js";
 import type { ResourceBudgetStore, ResourceBudgetBinding } from "../core/resource-budget.js";
@@ -47,6 +48,8 @@ export interface ReferenceHostOptions {
   resourceBudgetPolicy?(context: TenantContext): Promise<ResourceBudgetBinding>;
   /** Durable tenant-bound rate admission ledger, required by rate-limited capabilities. */
   capabilityAdmissionStore?: CapabilityAdmissionStore & { readonly tenantId: string };
+  /** Durable tenant-bound capability slot and atomic receipt lifecycle. */
+  capabilityConcurrencyStore?: CapabilityConcurrencyStore & { readonly tenantId: string };
   /** Trusted operational availability resolver; degraded remains executable, disabled/unavailable fail closed. */
   capabilityAvailability?(context: TenantContext, capability: import("../core/types.js").Capability): Promise<CapabilityAvailability>;
   capabilities: CapabilityRegistration[];
@@ -89,6 +92,12 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   if (options.resourceBudgetPolicy && !options.resourceBudgetStore) {
     throw new Error("A tenant-bound ResourceBudgetStore is required when resource budget policies are enabled.");
   }
+  if (options.capabilityConcurrencyStore && options.capabilityConcurrencyStore.tenantId !== context.tenantId) {
+    throw new Error("Capability concurrency store tenant does not match the verified host tenant.");
+  }
+  if (options.capabilities.some((capability) => capability.concurrencyLimit) && !options.capabilityConcurrencyStore) {
+    throw new Error("A tenant-bound durable CapabilityConcurrencyStore is required by concurrency-limited capabilities.");
+  }
   if (options.capabilityAdmissionStore && options.capabilityAdmissionStore.tenantId !== context.tenantId) {
     throw new Error("Capability admission store tenant does not match the verified host tenant.");
   }
@@ -104,6 +113,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
     approvalGate: options.approvalGate,
     store,
     ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+    ...(options.capabilityConcurrencyStore ? { capabilityConcurrencyStore: options.capabilityConcurrencyStore } : {}),
     ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/types.js").Capability) => {
       if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
       return options.capabilityAvailability!(context, capability);
@@ -123,6 +133,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
     store,
     workerId: options.workerId,
     ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+    ...(options.capabilityConcurrencyStore ? { capabilityConcurrencyStore: options.capabilityConcurrencyStore } : {}),
     ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
       if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
       return options.capabilityAvailability!(context, capability);
@@ -216,6 +227,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
           approvalGate: options.approvalGate,
           ...(options.leaseDurationMs !== undefined ? { leaseMs: options.leaseDurationMs } : {}),
           ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+          ...(options.capabilityConcurrencyStore ? { capabilityConcurrencyStore: options.capabilityConcurrencyStore } : {}),
           ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
             if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
             return options.capabilityAvailability!(context, capability);

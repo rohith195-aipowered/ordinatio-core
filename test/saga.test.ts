@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CapabilityRegistry, type CapabilityRegistration } from "../src/core/capability-registry.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { MemoryCapabilityAdmissionStore } from "../src/core/capability-admission.js";
+import { MemoryCapabilityConcurrencyStore } from "../src/core/capability-concurrency.js";
 import { recoverInterruptedSagas } from "../src/core/recovery.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { compensateRun } from "../src/core/saga.js";
@@ -553,6 +554,74 @@ describe("Saga compensation", () => {
       approvalGate: { async requestApproval() { return true; } },
     })).rejects.toThrow(/durable compensation admission-block event/i);
     expect(cancel).not.toHaveBeenCalled();
+  });
+
+
+  it("waits for an in-flight lease renewal before finalizing compensation", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = new MemoryExecutionStore();
+      const run = failedRun();
+      run.steps = [run.steps[0]!];
+      run.plan = { ...run.plan, steps: [run.steps[0]!.step] };
+      await seed(store, run);
+      const concurrency = new MemoryCapabilityConcurrencyStore();
+      const policyValue = { maxConcurrent: 1, leaseDurationMs: 5_000, recoveryGracePeriodMs: 60_000 };
+      await concurrency.setPolicy({
+        tenantId: objective.tenantId, capabilityId: "order.cancel", capabilityVersion: "1.0.0",
+        policy: policyValue,
+      });
+      const originalRenew = concurrency.renew.bind(concurrency);
+      let renewCalls = 0;
+      let releaseRenewal!: () => void;
+      let signalRenewal!: () => void;
+      const renewalGate = new Promise<void>(resolve => { releaseRenewal = resolve; });
+      const renewalStarted = new Promise<void>(resolve => { signalRenewal = resolve; });
+      concurrency.renew = async reservation => {
+        renewCalls += 1;
+        if (renewCalls === 2) {
+          signalRenewal();
+          await renewalGate;
+        }
+        return originalRenew(reservation);
+      };
+      let providerEntered!: () => void;
+      let releaseProvider!: () => void;
+      const entered = new Promise<void>(resolve => { providerEntered = resolve; });
+      const providerGate = new Promise<void>(resolve => { releaseProvider = resolve; });
+      const registry = new CapabilityRegistry([
+        registration({}),
+        registration({
+          id: "order.cancel", timeoutMs: 5_000, sideEffect: "reversible", risk: "medium",
+          inputSchema: openObject, outputSchema: openObject,
+          concurrencyLimit: policyValue,
+          async execute() {
+            providerEntered();
+            await providerGate;
+            return { output: { cancelled: true }, summary: "Cancelled" };
+          },
+        }, false),
+      ]);
+      let settled = false;
+      const execution = compensateRun(run, {
+        registry, policyEngine: policy(),
+        approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-1" }; } },
+        store, capabilityConcurrencyStore: concurrency,
+      }).then(result => { settled = true; return result; });
+      await entered;
+      await vi.advanceTimersByTimeAsync(1_700);
+      await renewalStarted;
+      releaseProvider();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      releaseRenewal();
+      const result = await execution;
+      expect(result.status).toBe("compensated");
+      expect(renewCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });
