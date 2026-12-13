@@ -32,6 +32,8 @@ export interface RecoveryProjectionState {
   items: RecoveryItem[];
   escalations: RecoveryEscalation[];
 }
+export interface RecoveryEscalationCursor { openedAt: string; escalationKey: string; }
+export interface RecoveryEscalationPage { items: RecoveryEscalation[]; hasMore: boolean; nextCursor: RecoveryEscalationCursor | null; }
 export interface RecoveryProjectionStore {
   setPolicy(policy: RecoveryEscalationPolicy): Promise<void> | void;
   applyOutboxClaim(claim: ExecutionOutboxClaim): Promise<"applied" | "duplicate">;
@@ -39,6 +41,7 @@ export interface RecoveryProjectionStore {
   evaluateEscalations(now?: Date, batchSize?: number): Promise<number>;
   getRunProjection(runId: string): Promise<RecoveryProjectionState | null>;
   listOpenEscalations(limit?: number): Promise<RecoveryEscalation[]>;
+  listOpenEscalationsPage(after: RecoveryEscalationCursor | null, limit: number): Promise<RecoveryEscalationPage>;
 }
 
 const signalFor = (item: RecoveryItem): { kind: RecoverySignalKind; threshold: number | null } | null => {
