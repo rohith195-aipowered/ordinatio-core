@@ -384,6 +384,7 @@ A tenant-bound PostgreSQL projection adapter can be created from verified tenant
 
 ```ts
 const projections = new PostgresRecoveryProjectionStore(pool, verifiedTenantId);
+const outbox = new PostgresExecutionOutboxStore(pool, verifiedTenantId);
 
 await projections.setPolicy({
   startedReceiptAfterMs: 60_000,
