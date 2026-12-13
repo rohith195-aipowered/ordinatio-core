@@ -231,7 +231,7 @@ export class OperatorRecoveryService {
   async getSagaResumeOperationStatus(context: OperatorContext, operationId: string): Promise<{
     operationId:string;runId:string;state:"in_progress"|"completed"|"rejected"|"failed";
     acceptedResponseStatus:number|null;acceptedResponsePayload:Record<string,unknown>|null;
-    resultStatus:number|null;resultPayload:Record<string,unknown>|null;eventIds:string[];
+    resultStatus:number|null;resultPayload:Record<string,unknown>|null;eventIds:string[];blocked:boolean;
   }> {
     assertContext(context,this.tenantId);
     if(!(await this.authorizer.authorize(context,"saga.resume",{}))){
@@ -245,7 +245,7 @@ export class OperatorRecoveryService {
       return {operationId:operation.operationId,runId:operation.targetRunId,
         state:operation.state as "in_progress"|"completed"|"rejected"|"failed",
         acceptedResponseStatus:operation.responseStatus,acceptedResponsePayload:operation.responsePayload,
-        resultStatus:operation.operationResultStatus,resultPayload:operation.operationResultPayload,eventIds:operation.resultEventIds};
+        resultStatus:operation.operationResultStatus,resultPayload:operation.operationResultPayload,eventIds:operation.resultEventIds,blocked:operation.availableAt===null};
     });
   }
 
@@ -328,6 +328,7 @@ export class OperatorRecoveryService {
       const receipt = createReceipt(run, request.originalStepId, currentReceipt.attempt,
         request.resolution, expectedRunUpdatedAt, reason, true);
       const eventIds = await this.execution.reconcileCompensationReceiptInTransaction(client, event, receipt);
+      await this.ledger.wakeOperationsForRun(client, request.runId);
       return { status: 200, payload: {
         action: "reconcile_compensation", runId: run.id, subjectId: request.originalStepId,
         outcome: request.resolution.outcome, eventIds, updatedAt: run.updatedAt,
