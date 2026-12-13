@@ -212,6 +212,7 @@ export class OperatorRecoveryService {
       if(claim.kind==="conflict")throw new OperatorActionError("IDEMPOTENCY_KEY_CONFLICT","This idempotency key belongs to a different operator action.",409);
       if(claim.kind==="replay"||claim.kind==="in_progress")return {status:claim.response.status,payload:claim.response.payload as unknown as {
         action:"resume_saga";operationId:string;runId:string;state:"accepted"}};
+      await this.ledger.lockParkedOperationsForRun(client,request.runId);
       const run=await this.execution.getRunInTransaction(client,request.runId);
       if(!run)throw new OperatorActionError("NOT_FOUND","Run not found.",404);
       if(run.objective.tenantId!==context.tenantId||!["failed","interrupted"].includes(run.status)){
@@ -226,6 +227,7 @@ export class OperatorRecoveryService {
       const response={status:202,payload:{action:"resume_saga" as const,operationId,runId:run.id,state:"accepted" as const}};
       await this.ledger.acceptOperation(client,request.idempotencyKey,operationId,
         {status:response.status,payload:response.payload as unknown as Record<string,unknown>},[event.id]);
+      await this.ledger.wakeOperationsForRun(client,run.id);
       return response;
     });
   }
