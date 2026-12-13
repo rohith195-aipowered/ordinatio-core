@@ -4,9 +4,6 @@ import type { PostgresExecutionStore } from "../src/db/postgres-execution-store.
 import type { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
 import type { SagaCompensationResult } from "../src/core/saga.js";
 
-const resume = vi.hoisted(() => vi.fn());
-vi.mock("../src/core/control-plane.js", () => ({ resumeSagaCompensation: resume }));
-
 function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaCompensationResult = {
   status: "compensated" as const, compensatedStepIds: ["step-a"], skippedReadOnlyStepIds: [],
 }) {
@@ -34,7 +31,7 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
     blockOperation: vi.fn(async () => true),
     listRunnableOperations: vi.fn(async () => [operation.operationId]),
   };
-  resume.mockImplementation(async (_store: unknown, request: Record<string, unknown>) => {
+  const resume = vi.fn(async (_store: unknown, request: Record<string, unknown>) => {
     events.push({
       id: "saga-start-event", runId: "run-a", sequence: events.length + 1, type: "saga.started",
       payload: { operationId: request.operationId, trigger: "operator_reconciliation" },
@@ -51,15 +48,14 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
     {} as never,
     "tenant-a",
     5000,
+    resume as never,
   );
-  return { worker, execution, ledger, operation, events };
+  return { worker, execution, ledger, operation, events, resume };
 }
 
 describe("OperatorSagaResumeWorker", () => {
-  beforeEach(() => resume.mockReset());
-
   it("runs the saga under a worker identity and completes only the matching fenced operation", async () => {
-    const { worker, ledger, operation, events } = setup();
+    const { worker, ledger, operation, events, resume } = setup();
     const result = await worker.processOperation(operation.operationId, "host-worker-a");
     expect(result).toMatchObject({ state: "completed", operationId: operation.operationId });
     expect(resume).toHaveBeenCalledWith(expect.anything(), {
@@ -75,7 +71,7 @@ describe("OperatorSagaResumeWorker", () => {
 
   it("finalizes a saga that committed before a worker crash without invoking compensation again", async () => {
     const operationId = "223e4567-e89b-42d3-a456-426614174000";
-    const { worker, ledger, operation } = setup([
+    const { worker, ledger, operation, resume } = setup([
       { id: "saga-start-event", runId: "run-a", sequence: 4, type: "saga.started", payload: { operationId } },
       { id: "saga-completed-event", runId: "run-a", sequence: 5, type: "saga.completed", payload: { status: "compensated" } },
     ]);
@@ -86,7 +82,7 @@ describe("OperatorSagaResumeWorker", () => {
   });
 
   it("parks nonterminal saga outcomes until an operator reconciliation wakes the operation", async () => {
-    const { worker, ledger, operation } = setup([], {
+    const { worker, ledger, operation, resume } = setup([], {
       status: "interrupted", compensatedStepIds: [], skippedReadOnlyStepIds: [],
     });
     const result = await worker.processOperation(operation.operationId, "host-worker-c");
