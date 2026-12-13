@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_recovery_items (
   last_event_sequence BIGINT NOT NULL CHECK (last_event_sequence > 0),
   metadata JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(metadata)='object'),
   resolved_at TIMESTAMPTZ,
+  last_escalation_evaluated_at TIMESTAMPTZ,
   PRIMARY KEY (tenant_id,run_id,item_kind,item_key),
   FOREIGN KEY (tenant_id,run_id) REFERENCES ordinatio_recovery_run_projections(tenant_id,run_id) ON DELETE CASCADE
 );
