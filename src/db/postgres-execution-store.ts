@@ -587,4 +587,4 @@ export class PostgresExecutionStore implements ExecutionStore {
       }));
     } finally { client.release(); }
   }
-}}
+}
