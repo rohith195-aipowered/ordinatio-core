@@ -372,3 +372,40 @@ A budgeted reference host receives a tenant-bound `ResourceBudgetStore` and a tr
 Every registered capability must declare `maxCostMicros` in trusted registry metadata when budgets are enabled. Values are USD microdollars. The runtime reserves this maximum atomically against both tenant-window and run budgets before invoking the capability. A successful capability may report `usage.costMicros`; otherwise the full reservation is charged conservatively. If actual reported cost exceeds the reservation, the overrun is journaled and the run fails after recording the completed external action. Uncertain effects retain their reservation; the runtime never refunds an unknown outcome automatically.
 
 The PostgreSQL adapter uses tenant RLS and transactional row locks to serialize concurrent reservations. The in-memory adapter is for tests and development only. Provider/model planning costs are not inferred by the core; planner adapters must be separately metered if those costs are to be included in a complete organization bill. This milestone enforces capability execution budgets, not external provider-side hard spending caps.
+
+
+## Recovery projections and escalation (GAP-011C)
+
+Recovery projections are tenant-scoped operational read models derived from the existing execution journal. They summarize unresolved steps, started/uncertain receipts, quarantined capability slots, incomplete sagas, and blocked recovery attempts. They never authorize execution, replay a provider call, release a slot, or mutate a receipt.
+
+Apply migration `015_recovery_projections.sql` after migrations 001–014. It creates forced-RLS projection, item, escalation-policy, and escalation tables. The runtime database role receives SELECT/INSERT/UPDATE but no DELETE; projection and escalation identity columns are protected by database triggers. Provision `ordinatio_app` before applying the migration or grant the equivalent privileges manually.
+
+A tenant-bound PostgreSQL projection adapter can be created from verified tenant context:
+
+```ts
+const projections = new PostgresRecoveryProjectionStore(pool, verifiedTenantId);
+
+await projections.setPolicy({
+  startedReceiptAfterMs: 60_000,
+  uncertainReceiptAfterMs: 5_000,
+  quarantinedSlotAfterMs: 30_000,
+  incompleteSagaAfterMs: 120_000,
+  recoveryBlockedAfterMs: 10_000,
+});
+
+// A delivery worker claims from PostgresExecutionOutboxStore, applies the event,
+// commits the projection, and only then acknowledges the outbox claim.
+for (const claim of await outbox.claimOutboxBatch(workerId, 100, 30_000)) {
+  await projections.applyOutboxClaim(claim);
+  await outbox.acknowledgeOutbox(claim);
+}
+
+await projections.evaluateEscalations();
+const openSignals = await projections.listOpenEscalations();
+```
+
+Thresholds are tenant-configured in milliseconds; omitted or NULL thresholds disable that signal. A disabled policy pauses evaluation and leaves existing open signals unchanged. When an item's authoritative lifecycle event resolves it, the next escalation evaluation resolves its open signal. A subsequent attempt is tracked independently for receipts. Quarantine age raises an escalation only: it is never evidence that the provider stopped and never releases capacity.
+
+Migration 014 intentionally did not backfill historical outbox rows. When a projector first sees an event for a run, it bootstraps from that run's complete journal prefix through the claimed sequence, including history written before the outbox existed. Projection writes are committed before outbox acknowledgement, making delivery replay safe. Sequence gaps trigger a journal rebuild; events are ordered per run, not globally.
+
+Forward and saga recovery now emit explicit `recovery.started`, `recovery.blocked`, and `recovery.completed` lifecycle events. These events describe recovery workflow outcomes; they do not replace run, receipt, or slot state as the execution authority.
