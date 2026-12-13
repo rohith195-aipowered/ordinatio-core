@@ -51,18 +51,18 @@ describe("recovery projection reducer",()=>{
  });
  it("escalates a saga that remains started without a terminal lifecycle event",async()=>{
   const store=new MemoryRecoveryProjectionStore("tenant-a");
-  store.setPolicy({incompleteSagaAfterMs:500});
+  store.setPolicy({incompleteSagaAfterMs:1000});
   const started=event("saga-started",1,"saga.started","saga","saga",{sagaAttempt:1});
   started.occurredAt="2026-01-01T00:00:00.000Z";
   started.recordedAt=started.occurredAt;
   await store.applyOutboxClaim(claim("tenant-a",started));
-  await store.evaluateEscalations(new Date("2026-01-01T00:00:00.500Z"));
+  await store.evaluateEscalations(new Date("2026-01-01T00:00:01.000Z"));
   expect(await store.listOpenEscalations()).toContainEqual(expect.objectContaining({signalKind:"incomplete_saga"}));
   const completed=event("saga-completed",2,"saga.completed","saga","saga",{sagaAttempt:1});
-  completed.occurredAt="2026-01-01T00:00:01.000Z";
+  completed.occurredAt="2026-01-01T00:00:02.000Z";
   completed.recordedAt=completed.occurredAt;
   await store.applyOutboxClaim(claim("tenant-a",completed));
-  await store.evaluateEscalations(new Date("2026-01-01T00:00:02.000Z"));
+  await store.evaluateEscalations(new Date("2026-01-01T00:00:03.000Z"));
   expect(await store.listOpenEscalations()).toHaveLength(0);
  });
  it("rejects sequence gaps and cross-tenant application",()=>{
