@@ -397,11 +397,12 @@ integration("PostgresExecutionStore integration", () => {
     expect(target?.steps[0]).toMatchObject({ status: "succeeded", attempt: 1, result });
     expect((await store.getRun(isolatedRunId))?.steps[0]).toMatchObject({ status: "succeeded", result });
     expect(await store.getCapabilityReceipt(key, 1)).toMatchObject({ status: "completed", result });
-    expect((await store.listEvents(isolatedRunId)).at(-1)).toMatchObject({
+    const recoveryHistory = await store.listEvents(isolatedRunId);
+    expect(recoveryHistory.find(event => event.type === "run.recovered")).toMatchObject({
       type: "run.recovered",
       payload: { recoveredCompletedStepIds: ["send"], interruptedStepIds: [], automaticRetry: false },
     });
-    expect((await store.listEvents(isolatedRunId)).at(-1)?.type).toBe("recovery.completed");
+    expect(recoveryHistory.at(-1)?.type).toBe("recovery.completed");
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
 
