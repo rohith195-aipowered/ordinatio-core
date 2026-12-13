@@ -120,6 +120,8 @@ For an authenticated and authorized request:
 2. Existing key with the same canonical request hash and a completed action: return the exact stored response status and payload; do not re-run the mutation or provider work.
 3. Existing key with the same hash and an action still in progress: return the stable action/operation receipt and current state reference; do not start a second execution. Long-running saga resumption must expose a stable operation handle so callers can query its current state without resubmitting work.
 4. Existing key with a different request hash: hard reject with a typed `IDEMPOTENCY_KEY_CONFLICT` (HTTP adapters should map this to 409 Conflict). Do not return the first response as if the changed request succeeded, and do not mutate either action.
+5. Existing key whose response has been explicitly redacted: return `IDEMPOTENCY_RESPONSE_EXPIRED` (HTTP 410) immediately, before hash comparison or replay, regardless of the supplied request hash. A tombstone is never a cache miss and never authorizes re-execution.
+6. Existing key with matching hash and intact response: replay the complete stored response and original status.
 5. A terminal domain rejection may be replayed only if its safe response was durably recorded under the claimed key. Authentication/authorization failures and cross-tenant lookups are rejected before key disclosure or ledger lookup and must not create a ledger record.
 
 The service must never interpret a key conflict as permission to override or amend the original action. Correcting a fat-fingered request requires a new key and a new explicit authorization decision.
