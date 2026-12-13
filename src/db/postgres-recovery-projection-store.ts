@@ -125,6 +125,22 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
    return state.summary;
   });
  }
+ async setPolicy(policy:RecoveryEscalationPolicy):Promise<void>{
+  const valid=(value:number|null|undefined)=>value===undefined||value===null||(Number.isSafeInteger(value)&&value>=1000&&value<=2592000000);
+  if(!Object.entries(policy).filter(([k])=>k!=="enabled").every(([,v])=>valid(v as number|null|undefined)))
+   throw new Error("Escalation thresholds must be null or between 1000 and 2592000000 milliseconds.");
+  await this.tx.run(async client=>{
+   await client.query(`INSERT INTO ordinatio_recovery_escalation_policies
+    (tenant_id,started_receipt_after_ms,uncertain_receipt_after_ms,quarantined_slot_after_ms,
+     incomplete_saga_after_ms,recovery_blocked_after_ms,enabled,updated_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,NOW()) ON CONFLICT(tenant_id) DO UPDATE SET
+     started_receipt_after_ms=EXCLUDED.started_receipt_after_ms,uncertain_receipt_after_ms=EXCLUDED.uncertain_receipt_after_ms,
+     quarantined_slot_after_ms=EXCLUDED.quarantined_slot_after_ms,incomplete_saga_after_ms=EXCLUDED.incomplete_saga_after_ms,
+     recovery_blocked_after_ms=EXCLUDED.recovery_blocked_after_ms,enabled=EXCLUDED.enabled,updated_at=NOW()`,
+    [this.tenantId,policy.startedReceiptAfterMs??null,policy.uncertainReceiptAfterMs??null,
+     policy.quarantinedSlotAfterMs??null,policy.incompleteSagaAfterMs??null,policy.recoveryBlockedAfterMs??null,policy.enabled??true]);
+  });
+ }
  async evaluateEscalations(now=new Date(),batchSize=100):Promise<number>{
   if(!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>1000)throw new Error("batchSize must be between 1 and 1000.");
   return this.tx.run(async client=>{
@@ -136,6 +152,20 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
    const rows=await client.query<ItemRow>(`SELECT * FROM ordinatio_recovery_items WHERE tenant_id=$1 AND first_unresolved_at IS NOT NULL
     ORDER BY first_unresolved_at LIMIT $2`,[this.tenantId,batchSize]);
    let changed=0;
+   // Resolve open signals only when their projected subject is authoritatively resolved.
+   // A disabled/null threshold suspends that signal and resolves its open notification.
+   const open=await client.query<EscalationRow>("SELECT * FROM ordinatio_recovery_escalations WHERE tenant_id=$1 AND state='open'",[this.tenantId]);
+   for(const escalation of open.rows){
+    const configured=threshold[escalation.signal_kind];
+    const item=await client.query<{first_unresolved_at:Date|string|null}>(
+     "SELECT first_unresolved_at FROM ordinatio_recovery_items WHERE tenant_id=$1 AND run_id=$2 AND item_kind=$3 AND item_key=$4",
+     [this.tenantId,escalation.run_id,escalation.item_kind,escalation.item_key]);
+    if(configured===null||!item.rows[0]?.first_unresolved_at){
+     await client.query("UPDATE ordinatio_recovery_escalations SET state='resolved',resolved_at=$3 WHERE tenant_id=$1 AND escalation_key=$2 AND state='open'",
+      [this.tenantId,escalation.escalation_key,now.toISOString()]);
+     changed++;
+    }
+   }
    for(const row of rows.rows){
     const item=mapItem(row),signal=signalFor(item),duration=signal?threshold[signal.kind]:null;
     if(!signal||duration===null)continue;
