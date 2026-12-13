@@ -23,6 +23,7 @@ integration("PostgresExecutionStore integration", () => {
   let appPool: Pool;
   let store: PostgresExecutionStore;
   const runId = `pg-integration-${crypto.randomUUID()}`;
+  const legacyRunId = `legacy-event-backfill-${crypto.randomUUID()}`;
   const run: RunRecord = {
     schemaVersion: 1,
     id: runId,
@@ -57,6 +58,21 @@ integration("PostgresExecutionStore integration", () => {
     else await pool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await pool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await pool.query(migration12);
+    const legacyRun: RunRecord = {
+      ...run, id: legacyRunId,
+      objective: { ...run.objective, id: `obj-${legacyRunId}` },
+    };
+    await pool.query(
+      `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+      [legacyRun.id, "tenant-a", legacyRun.status, legacyRun.objective.id, JSON.stringify(legacyRun),
+        legacyRun.schemaVersion, legacyRun.createdAt, legacyRun.updatedAt],
+    );
+    await pool.query(
+      `INSERT INTO ordinatio_execution_events (id, tenant_id, run_id, sequence, event_type, occurred_at, step_id, payload)
+       VALUES ($1, $2, $3, 1, 'step.started', NOW(), 'legacy-step', NULL)`,
+      [`legacy-event-${legacyRunId}`, "tenant-a", legacyRunId],
+    );
     await pool.query(migration13);
     const migration12Grants = await pool.query<{
       policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
@@ -89,6 +105,7 @@ integration("PostgresExecutionStore integration", () => {
 
   afterAll(async () => {
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [runId]);
+    await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [legacyRunId]);
     if (appPool) await appPool.end();
     await pool.end();
   });
@@ -128,6 +145,22 @@ integration("PostgresExecutionStore integration", () => {
     );
     expect(result.rows[0]).toEqual({ snapshot_version: 1, embedded_version: 1 });
     expect((await store.getRun(runId))?.schemaVersion).toBe(1);
+  });
+
+  it("backfills legacy journal rows without changing event identity or sequence", async () => {
+    const result = await pool.query<{
+      id: string; sequence: string; schema_version: number; actor_type: string;
+      subject_type: string; subject_id: string; recorded_at: Date;
+    }>(
+      `SELECT id, sequence, schema_version, actor_type, subject_type, subject_id, recorded_at
+       FROM ordinatio_execution_events WHERE id = $1`,
+      [`legacy-event-${legacyRunId}`],
+    );
+    expect(result.rows[0]).toMatchObject({
+      id: `legacy-event-${legacyRunId}`, sequence: "1", schema_version: 1,
+      actor_type: "runtime", subject_type: "step", subject_id: "legacy-step",
+    });
+    expect(result.rows[0]?.recorded_at).toBeInstanceOf(Date);
   });
 
   it("makes event identity idempotent and rejects content collisions", async () => {
