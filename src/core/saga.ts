@@ -59,7 +59,8 @@ export async function compensateRun(
   const createId = dependencies.createId ?? (() => crypto.randomUUID());
   const appendEvent = (event: Omit<ExecutionEvent, "sequence">) => {
     run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
-    return dependencies.store.appendRunEvent(run, { ...event, occurredAt: run.updatedAt }, dependencies.lease);
+    return dependencies.store.appendRunEvent(run, { ...event, occurredAt: run.updatedAt,
+      ...(dependencies.lease ? { actor: { type: "worker", id: dependencies.lease.workerId } } : {}) }, dependencies.lease);
   };
   const assertLease = async () => {
     if (dependencies.lease && !(await dependencies.store.isLeaseActive(dependencies.lease))) {
