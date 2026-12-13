@@ -137,6 +137,20 @@ describe("ExecutionStore and recovery", () => {
     expect(await store.acknowledgeOutbox(reclaimed[0]!)).toBe(true);
   });
 
+  it("paginates audit events with a stable per-run sequence cursor", async () => {
+    const store = new MemoryExecutionStore();
+    await store.saveRun(run, { id: "page-event-1", runId: run.id, sequence: 1, type: "run.started", occurredAt: run.updatedAt });
+    await store.appendRunEvent(run, { id: "page-event-2", runId: run.id, type: "step.started", occurredAt: run.updatedAt, stepId: "send" });
+    await store.appendRunEvent(run, { id: "page-event-3", runId: run.id, type: "step.completed", occurredAt: run.updatedAt, stepId: "send" });
+    const first = await store.listEventsPage(run.id, 0, 2);
+    expect(first.events.map((event) => event.sequence)).toEqual([1, 2]);
+    expect(first).toMatchObject({ hasMore: true, nextAfterSequence: 2 });
+    const second = await store.listEventsPage(run.id, first.nextAfterSequence!, 2);
+    expect(second.events.map((event) => event.sequence)).toEqual([3]);
+    expect(second).toMatchObject({ hasMore: false, nextAfterSequence: null });
+    await expect(store.listEventsPage(run.id, 0, 101)).rejects.toThrow(/limit/i);
+  });
+
   it("rejects event sequence gaps", async () => {
     const store = new MemoryExecutionStore();
     await expect(store.saveRun(run, {
