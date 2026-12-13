@@ -26,6 +26,8 @@ function createService(authorized = true, claimResult: unknown = { kind: "claime
     tenantId: "tenant-a",
     claim: vi.fn(async () => claimResult),
     acceptOperation: vi.fn(async () => undefined),
+    lockParkedOperationsForRun: vi.fn(async () => undefined),
+    wakeOperationsForRun: vi.fn(async () => 0),
   };
   const authorizer = { authorize: vi.fn(async () => authorized) };
   const service = new OperatorRecoveryService(
@@ -53,6 +55,8 @@ describe("OperatorRecoveryService saga resume admission", () => {
         payload: expect.objectContaining({ operatorId: "operator-a", operationId: result.payload.operationId }),
       }),
     );
+    expect(ledger.lockParkedOperationsForRun).toHaveBeenCalledWith(expect.anything(), "run-a");
+    expect(ledger.wakeOperationsForRun).toHaveBeenCalledWith(expect.anything(), "run-a");
     expect(ledger.acceptOperation).toHaveBeenCalledWith(
       expect.anything(),
       "123e4567-e89b-42d3-a456-426614174000",
@@ -109,5 +113,6 @@ describe("OperatorRecoveryService saga resume admission", () => {
     expect(execution.getRunInTransaction).not.toHaveBeenCalled();
     expect(execution.appendOperatorActionEventInTransaction).not.toHaveBeenCalled();
     expect(ledger.acceptOperation).not.toHaveBeenCalled();
+    expect(ledger.lockParkedOperationsForRun).not.toHaveBeenCalled();
   });
 });
