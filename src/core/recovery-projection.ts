@@ -88,7 +88,7 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
     if (i >= 0) state.items[i] = item; else state.items.push(item);
   };
   const attempt = typeof event.payload?.attempt === "number" ? event.payload.attempt : undefined;
-  const key = (kind === "receipt" || kind === "step") && attempt !== undefined ? `${baseKey}#${attempt}` : baseKey;
+  const key = kind === "receipt" && attempt !== undefined ? `${baseKey}#${attempt}` : baseKey;
   switch (event.type) {
     case "run.created": case "run.started": case "run.awaiting_approval": case "run.approved":
     case "run.rejected": case "run.succeeded": case "run.failed": case "run.interrupted":
