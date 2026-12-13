@@ -7,6 +7,7 @@ import { normalizeExecutionEvent, sameExecutionEvent } from "./execution-event.j
 
 /** Development/test adapter. Data is intentionally lost when the process exits. */
 export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStore {
+  constructor(private readonly tenantId?: string) {}
   private readonly runs = new Map<string, RunRecord>();
   private readonly events = new Map<string, ExecutionEvent[]>();
   private readonly leases = new Map<string, WorkerLease>();
@@ -218,11 +219,12 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
   }
 
   async claimOutboxBatch(workerId: string, limit: number, leaseMs: number): Promise<ExecutionOutboxClaim[]> {
+    if(!this.tenantId?.trim()) throw new Error("A tenant-scoped MemoryExecutionStore is required for outbox delivery.");
     if(!workerId.trim()||!Number.isSafeInteger(limit)||limit<1||limit>500||!Number.isSafeInteger(leaseMs)||leaseMs<1000||leaseMs>600000) {
       throw new Error("workerId, limit (1-500), and leaseMs (1000-600000) are required.");
     }
     const now=Date.now();
-    const pending=[...this.outbox.values()].filter(row=>row.publishedAt===undefined&&row.availableAt<=now&&
+    const pending=[...this.outbox.values()].filter(row=>row.tenantId===this.tenantId&&row.publishedAt===undefined&&row.availableAt<=now&&
       (row.leaseExpiresAt===undefined||row.leaseExpiresAt<=now));
     const earliest=pending.filter(row=>![...this.outbox.values()].some(other=>
       other.tenantId===row.tenantId&&other.event.runId===row.event.runId&&
@@ -236,8 +238,9 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
   }
 
   async acknowledgeOutbox(claim: ExecutionOutboxClaim): Promise<boolean> {
+    if(!this.tenantId?.trim()) throw new Error("A tenant-scoped MemoryExecutionStore is required for outbox delivery.");
     const row=this.outbox.get(claim.event.id);
-    if(!row||row.tenantId!==claim.tenantId||row.workerId!==claim.workerId||
+    if(!row||row.tenantId!==this.tenantId||row.tenantId!==claim.tenantId||row.workerId!==claim.workerId||
       String(row.claimGeneration)!==claim.claimGeneration||row.publishedAt!==undefined||
       row.leaseExpiresAt===undefined||row.leaseExpiresAt<=Date.now())return false;
     row.publishedAt=Date.now();delete row.workerId;delete row.leaseExpiresAt;delete row.lastError;
@@ -245,6 +248,7 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
   }
 
   async retryOutbox(claim: ExecutionOutboxClaim, delayMs: number, safeError: string): Promise<boolean> {
+    if(!this.tenantId?.trim()) throw new Error("A tenant-scoped MemoryExecutionStore is required for outbox delivery.");
     if(!Number.isSafeInteger(delayMs)||delayMs<0||delayMs>86400000||!safeError.trim())throw new Error("Valid retry delay and sanitized error are required.");
     const row=this.outbox.get(claim.event.id);
     if(!row||row.tenantId!==claim.tenantId||row.workerId!==claim.workerId||
