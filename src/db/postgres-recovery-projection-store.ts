@@ -159,7 +159,10 @@ export class PostgresRecoveryProjectionStore implements RecoveryProjectionStore 
     const item=await client.query<{first_unresolved_at:Date|string|null}>(
      "SELECT first_unresolved_at FROM ordinatio_recovery_items WHERE tenant_id=$1 AND run_id=$2 AND item_kind=$3 AND item_key=$4",
      [this.tenantId,escalation.run_id,escalation.item_kind,escalation.item_key]);
-    if(configured===null||!item.rows[0]?.first_unresolved_at){
+    const unresolvedAt=item.rows[0]?.first_unresolved_at;
+    const ageStillOver=unresolvedAt!==null&&unresolvedAt!==undefined&&configured!==null&&
+     now.getTime()-Date.parse(iso(unresolvedAt))>=Number(configured);
+    if(!ageStillOver){
      await client.query("UPDATE ordinatio_recovery_escalations SET state='resolved',resolved_at=$3 WHERE tenant_id=$1 AND escalation_key=$2 AND state='open'",
       [this.tenantId,escalation.escalation_key,now.toISOString()]);
      changed++;
