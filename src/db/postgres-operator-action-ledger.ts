@@ -1,0 +1,117 @@
+import type { TenantSqlClient } from "./postgres-tenant-transaction.js";
+
+export type OperatorActionType = "reconcile_forward_step" | "reconcile_compensation" | "resume_saga";
+export interface OperatorActionIdentity {
+  idempotencyKey: string;
+  actionType: OperatorActionType;
+  principalId: string;
+  targetRunId: string;
+  targetSubjectId?: string;
+  requestSchemaVersion: number;
+  requestHash: string;
+}
+export interface OperatorActionResponse { status: number; payload: Record<string, unknown>; }
+export type OperatorActionClaim =
+  | { kind: "claimed" }
+  | { kind: "replay"; response: OperatorActionResponse }
+  | { kind: "in_progress"; operationId: string; response: OperatorActionResponse }
+  | { kind: "response_expired" }
+  | { kind: "conflict" };
+
+interface LedgerRow {
+  action_type: OperatorActionType; principal_id: string; target_run_id: string;
+  target_subject_id: string | null; request_schema_version: number; request_hash: string;
+  state: "accepted" | "in_progress" | "completed" | "rejected" | "failed";
+  response_status: number | null; response_payload: Record<string, unknown> | null;
+  response_redacted_at: Date | string | null; operation_id: string | null;
+}
+
+/** Transaction-aware idempotency ledger. Every method uses the caller's transaction. */
+export class PostgresOperatorActionLedger {
+  constructor(readonly tenantId: string) {
+    if (!tenantId.trim()) throw new Error("A trusted tenantId is required for the operator action ledger.");
+  }
+
+  async claim(client: TenantSqlClient, identity: OperatorActionIdentity): Promise<OperatorActionClaim> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(identity.idempotencyKey)) {
+      throw new Error("A client-generated UUID idempotency key is required.");
+    }
+    if (!identity.principalId.trim() || !identity.targetRunId.trim() ||
+        !Number.isSafeInteger(identity.requestSchemaVersion) || identity.requestSchemaVersion < 1 ||
+        !/^[a-f0-9]{64}$/i.test(identity.requestHash)) {
+      throw new Error("A valid operator action identity and SHA-256 request hash are required.");
+    }
+    const inserted = await client.query<{ idempotency_key: string }>(
+      \`INSERT INTO ordinatio_operator_action_idempotency
+       (tenant_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,
+        request_schema_version,request_hash,state,result_event_ids,claim_generation,created_at,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'accepted','[]'::jsonb,0,NOW(),NOW())
+       ON CONFLICT (tenant_id,idempotency_key) DO NOTHING
+       RETURNING idempotency_key\`,
+      [this.tenantId,identity.idempotencyKey,identity.actionType,identity.principalId,identity.targetRunId,
+        identity.targetSubjectId ?? null,identity.requestSchemaVersion,identity.requestHash],
+    );
+    if (inserted.rows.length === 1) return { kind: "claimed" };
+    const selected = await client.query<LedgerRow>(
+      \`SELECT action_type,principal_id,target_run_id,target_subject_id,request_schema_version,
+              request_hash,state,response_status,response_payload,response_redacted_at,operation_id
+       FROM ordinatio_operator_action_idempotency
+       WHERE tenant_id=$1 AND idempotency_key=$2 FOR UPDATE\`,
+      [this.tenantId,identity.idempotencyKey],
+    );
+    const row = selected.rows[0];
+    if (!row) throw new Error("Operator idempotency record disappeared during claim.");
+    // Redaction has precedence over request comparison: a tombstone is never a cache miss.
+    if (row.response_redacted_at !== null) return { kind: "response_expired" };
+    if (row.request_hash !== identity.requestHash || row.action_type !== identity.actionType ||
+        row.principal_id !== identity.principalId || row.target_run_id !== identity.targetRunId ||
+        row.target_subject_id !== (identity.targetSubjectId ?? null) ||
+        row.request_schema_version !== identity.requestSchemaVersion) return { kind: "conflict" };
+    if (row.state === "in_progress" || row.state === "accepted") {
+      if (!row.operation_id || row.response_status === null || !row.response_payload) {
+        throw new Error("An in-progress operator action is missing its durable operation receipt.");
+      }
+      return { kind: "in_progress", operationId: row.operation_id,
+        response: { status: row.response_status, payload: row.response_payload } };
+    }
+    if (row.response_status === null || !row.response_payload) {
+      throw new Error("A terminal operator action is missing its original response.");
+    }
+    return { kind: "replay", response: { status: row.response_status, payload: row.response_payload } };
+  }
+
+  async complete(client: TenantSqlClient, idempotencyKey: string, response: OperatorActionResponse,
+    eventIds: readonly string[], state: "completed" | "rejected" | "failed" = "completed"): Promise<void> {
+    if (!Number.isSafeInteger(response.status) || response.status < 100 || response.status > 599 ||
+        eventIds.some((id) => typeof id !== "string" || !id.trim())) {
+      throw new Error("A valid safe response and journal event references are required.");
+    }
+    const updated = await client.query(
+      \`UPDATE ordinatio_operator_action_idempotency
+       SET state=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,
+           completed_at=NOW(),terminal_at=NOW(),updated_at=NOW()
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND state IN ('accepted','in_progress')
+         AND response_redacted_at IS NULL
+       RETURNING idempotency_key\`,
+      [this.tenantId,idempotencyKey,state,response.status,JSON.stringify(response.payload),JSON.stringify(eventIds)],
+    );
+    if (updated.rows.length !== 1) throw new Error("Operator action could not be completed under its claimed idempotency key.");
+  }
+
+  async acceptOperation(client: TenantSqlClient, idempotencyKey: string, operationId: string,
+    response: OperatorActionResponse): Promise<void> {
+    if (!operationId.trim() || !Number.isSafeInteger(response.status) || !response.payload) {
+      throw new Error("A stable operation ID and accepted response are required.");
+    }
+    const updated = await client.query(
+      \`UPDATE ordinatio_operator_action_idempotency
+       SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,
+           updated_at=NOW(),claim_generation=claim_generation+1
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND state='accepted'
+         AND response_redacted_at IS NULL
+       RETURNING idempotency_key\`,
+      [this.tenantId,idempotencyKey,operationId,response.status,JSON.stringify(response.payload)],
+    );
+    if (updated.rows.length !== 1) throw new Error("Operator saga operation could not be durably accepted.");
+  }
+}
