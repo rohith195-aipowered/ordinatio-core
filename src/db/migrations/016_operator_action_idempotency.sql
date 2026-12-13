@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_operator_action_idempotency (
     (terminal_at IS NOT NULL AND completed_at IS NOT NULL AND response_status IS NOT NULL
       AND (response_payload IS NOT NULL OR response_redacted_at IS NOT NULL))),
   CHECK ((state IN ('completed','rejected','failed')) = (terminal_at IS NOT NULL)),
-  CHECK (response_redacted_at IS NULL OR response_payload IS NULL)
+  CHECK (response_redacted_at IS NULL OR (response_payload IS NULL AND state IN ('completed','rejected','failed')))
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS ordinatio_operator_action_operation_uidx
@@ -72,6 +72,19 @@ BEGIN
   END IF;
   IF OLD.operation_id IS NOT NULL AND NEW.operation_id IS DISTINCT FROM OLD.operation_id THEN
     RAISE EXCEPTION 'Operator saga operation identity is immutable';
+  END IF;
+  IF OLD.state IN ('completed','rejected','failed') AND NEW.state IS DISTINCT FROM OLD.state THEN
+    RAISE EXCEPTION 'Terminal operator action state is immutable';
+  END IF;
+  IF OLD.response_status IS NOT NULL AND NEW.response_status IS DISTINCT FROM OLD.response_status THEN
+    RAISE EXCEPTION 'Original operator response status is immutable';
+  END IF;
+  IF OLD.operation_result_status IS NOT NULL
+     AND NEW.operation_result_status IS DISTINCT FROM OLD.operation_result_status THEN
+    RAISE EXCEPTION 'Operator saga result status is immutable';
+  END IF;
+  IF OLD.completed_at IS NOT NULL AND NEW.completed_at IS DISTINCT FROM OLD.completed_at THEN
+    RAISE EXCEPTION 'Operator action completion timestamp is immutable';
   END IF;
   IF OLD.terminal_at IS NOT NULL AND NEW.terminal_at IS DISTINCT FROM OLD.terminal_at THEN
     RAISE EXCEPTION 'Operator action terminal timestamp is immutable';
