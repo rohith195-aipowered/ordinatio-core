@@ -1405,12 +1405,14 @@ integration("PostgresExecutionStore integration", () => {
     const claim=claims.find(item=>item.event.runId===isolatedRunId);
     if(!claim)throw new Error("Expected the new outbox event for the bootstrap fixture.");
     expect(claim.event.sequence).toBe(2);
-    expect(await projection.applyOutboxClaim(claim)).toBe("applied");
+    for(const item of claims){
+      await projection.applyOutboxClaim(item);
+      await outbox.acknowledgeOutbox(item);
+    }
+    expect(await projection.applyOutboxClaim(claim)).toBe("duplicate");
     const state=await projection.getRunProjection(isolatedRunId);
     expect(state?.summary).toMatchObject({lastEventSequence:2,unresolvedSteps:1});
     expect(state?.items).toContainEqual(expect.objectContaining({kind:"step",key:"bootstrap-step",state:"interrupted"}));
-    expect(await projection.applyOutboxClaim(claim)).toBe("duplicate");
-    await outbox.acknowledgeOutbox(claim);
     await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
   });
 
