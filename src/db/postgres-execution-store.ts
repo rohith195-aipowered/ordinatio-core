@@ -454,7 +454,7 @@ export class PostgresExecutionStore implements ExecutionStore {
         created_at:Date;updated_at:Date;
       }>(
         `UPDATE ordinatio_capability_receipts SET status='uncertain',error=$3,updated_at=NOW()
-         WHERE logical_key=$1 AND attempt=$2 AND status IN ('started','uncertain') RETURNING *`,
+         WHERE logical_key=$1 AND attempt=$2 AND status='started' RETURNING *`,
         [key,attempt,error],
       );
       let row=updated.rows[0];
