@@ -1,7 +1,7 @@
 import { resumeSagaCompensation } from "./control-plane.js";
 import type { SagaCompensationResult } from "./saga.js";
 import type { PostgresExecutionStore } from "../db/postgres-execution-store.js";
-import type { PostgresOperatorActionLedger, OperatorSagaOperationRecord } from "../db/postgres-operator-action-ledger.js";
+import type { PostgresOperatorActionLedger } from "../db/postgres-operator-action-ledger.js";
 
 export type OperatorSagaResumeDependencies = Parameters<typeof resumeSagaCompensation>[2];
 export type SagaResumeWorkerResult =
