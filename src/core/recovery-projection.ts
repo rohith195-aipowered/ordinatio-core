@@ -30,6 +30,7 @@ export interface RecoveryProjectionState {
   escalations: RecoveryEscalation[];
 }
 export interface RecoveryProjectionStore {
+  setPolicy(policy: RecoveryEscalationPolicy): Promise<void> | void;
   applyOutboxClaim(claim: ExecutionOutboxClaim): Promise<"applied" | "duplicate">;
   rebuildRunProjection(runId: string): Promise<RecoveryRunProjection>;
   evaluateEscalations(now?: Date, batchSize?: number): Promise<number>;
