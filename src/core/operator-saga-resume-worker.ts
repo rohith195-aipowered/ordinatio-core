@@ -23,6 +23,7 @@ export class OperatorSagaResumeWorker {
     private readonly dependencies: OperatorSagaResumeDependencies,
     readonly tenantId: string,
     private readonly operationLeaseMs = 60_000,
+    private readonly resumeSaga: typeof resumeSagaCompensation = resumeSagaCompensation,
   ) {
     if (!tenantId.trim() || execution.tenantId !== tenantId || ledger.tenantId !== tenantId) {
       throw new Error("Saga resume worker, execution store, and ledger must share one trusted tenant.");
@@ -95,7 +96,7 @@ export class OperatorSagaResumeWorker {
         } } : { state: "lease_lost", operationId };
       }
 
-      const result = await resumeSagaCompensation(this.execution, {
+      const result = await this.resumeSaga(this.execution, {
         runId: operation.targetRunId,
         workerId,
         operatorId: operation.principalId,
