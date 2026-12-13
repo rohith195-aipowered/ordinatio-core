@@ -17,7 +17,7 @@ export interface OperatorSagaOperationRecord {
   state: "accepted" | "in_progress" | "completed" | "rejected" | "failed";
   responseStatus: number | null; responsePayload: Record<string, unknown> | null;
   operationResultStatus: number | null; operationResultPayload: Record<string, unknown> | null;
-  claimGeneration: number; resultEventIds: string[];
+  claimGeneration: number; resultEventIds: string[]; availableAt: string | null;
 }
 export type OperatorActionClaim =
   | { kind: "claimed" }
@@ -112,7 +112,7 @@ export class PostgresOperatorActionLedger {
       target_run_id:string;target_subject_id:string|null;state:OperatorSagaOperationRecord["state"];
       response_status:number|null;response_payload:Record<string,unknown>|null;
       operation_result_status:number|null;operation_result_payload:Record<string,unknown>|null;
-      claim_generation:number|string;result_event_ids:string[]|null;
+      claim_generation:number|string;result_event_ids:string[]|null;available_at:Date|string|null;
     }>(
       `SELECT operation_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,state,
               response_status,response_payload,operation_result_status,operation_result_payload,claim_generation,result_event_ids
@@ -126,7 +126,7 @@ export class PostgresOperatorActionLedger {
       principalId:row.principal_id,targetRunId:row.target_run_id,targetSubjectId:row.target_subject_id,
       state:row.state,responseStatus:row.response_status,responsePayload:row.response_payload,
       operationResultStatus:row.operation_result_status,operationResultPayload:row.operation_result_payload,
-      claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],
+      claimGeneration:Number(row.claim_generation),resultEventIds:row.result_event_ids??[],\n      availableAt:row.available_at===null?null:new Date(row.available_at).toISOString(),
     } : null;
   }
 
@@ -135,7 +135,7 @@ export class PostgresOperatorActionLedger {
     const result=await client.query<{operation_id:string}>(
       `SELECT operation_id FROM ordinatio_operator_action_idempotency
        WHERE tenant_id=$1 AND action_type='resume_saga' AND state='in_progress'
-         AND operation_id IS NOT NULL AND (lease_expires_at IS NULL OR lease_expires_at<=NOW())
+         AND operation_id IS NOT NULL AND available_at IS NOT NULL AND available_at<=NOW()\n         AND (lease_expires_at IS NULL OR lease_expires_at<=NOW())
        ORDER BY updated_at,operation_id LIMIT $2`,
       [this.tenantId,limit],
     );
@@ -152,6 +152,30 @@ export class PostgresOperatorActionLedger {
       [this.tenantId,idempotencyKey,workerId,claimGeneration],
     );
     return result.rows.length===1;
+  }
+
+  async blockOperation(client: TenantSqlClient,idempotencyKey:string,workerId:string,claimGeneration:number):Promise<boolean>{
+    const result=await client.query(
+      `UPDATE ordinatio_operator_action_idempotency
+       SET lease_owner=NULL,lease_expires_at=NULL,available_at=NULL,updated_at=NOW()
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
+         AND state='in_progress'
+       RETURNING idempotency_key`,
+      [this.tenantId,idempotencyKey,workerId,claimGeneration],
+    );
+    return result.rows.length===1;
+  }
+
+  async wakeOperationsForRun(client: TenantSqlClient,runId:string):Promise<number>{
+    const result=await client.query<{operation_id:string}>(
+      `UPDATE ordinatio_operator_action_idempotency
+       SET available_at=NOW(),updated_at=NOW()
+       WHERE tenant_id=$1 AND target_run_id=$2 AND action_type='resume_saga'
+         AND state='in_progress' AND lease_owner IS NULL AND available_at IS NULL
+       RETURNING operation_id`,
+      [this.tenantId,runId],
+    );
+    return result.rows.length;
   }
 
   async claimOperation(client: TenantSqlClient, idempotencyKey: string, workerId: string, leaseMs: number): Promise<number | null> {
@@ -198,7 +222,7 @@ export class PostgresOperatorActionLedger {
     const result = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
        SET state=$5,operation_result_status=$6,operation_result_payload=$7::jsonb,result_event_ids=result_event_ids || $8::jsonb,
-           completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
+           completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,available_at=NULL,updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
          AND state='in_progress' AND lease_expires_at>NOW() AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
@@ -215,7 +239,7 @@ export class PostgresOperatorActionLedger {
     }
     const updated = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
-       SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,updated_at=NOW(),claim_generation=claim_generation+1
+       SET state='in_progress',operation_id=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,available_at=NOW(),updated_at=NOW(),claim_generation=claim_generation+1
        WHERE tenant_id=$1 AND idempotency_key=$2 AND state='accepted'
          AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
