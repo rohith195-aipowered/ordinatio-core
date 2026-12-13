@@ -110,7 +110,7 @@ export class PostgresExecutionStore implements ExecutionStore {
            correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id, fencing_context)
          VALUES ($1, $8, $2, $3, $4, $5, $6, $7::jsonb, 1, $9, $10, $11, $12, $13, $14, $15::jsonb)`,
         [appended.id, appended.runId, appended.sequence, appended.type, appended.occurredAt,
-          appended.stepId ?? null, JSON.stringify(appended.payload ?? {}), this.tenantId,
+          appended.stepId ?? null, appended.payload === undefined ? null : JSON.stringify(appended.payload), this.tenantId,
           appended.correlationId ?? null, appended.causationId ?? null, appended.actor?.type ?? "runtime",
           appended.actor?.id ?? null, appended.subject?.type ?? (appended.stepId ? "step" : "run"),
           appended.subject?.id ?? appended.stepId ?? appended.runId,
