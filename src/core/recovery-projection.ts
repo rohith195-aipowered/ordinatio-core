@@ -68,7 +68,7 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
     if (event.sequence === state.summary.lastEventSequence && event.id === state.summary.lastEventId) return state;
     throw new Error("Recovery projection event sequence is stale or conflicting.");
   }
-  if (state.summary.lastEventSequence > 0 && event.sequence !== state.summary.lastEventSequence + 1) {
+  if (event.sequence !== state.summary.lastEventSequence + 1) {
     throw new Error("Recovery projection sequence gap; rebuild from the authoritative journal.");
   }
   const at = event.recordedAt ?? event.occurredAt;
