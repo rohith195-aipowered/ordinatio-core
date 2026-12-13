@@ -1,10 +1,10 @@
 # GAP-010 Progress — Distributed Capability Concurrency Governance
 
-**Status:** Hardening in progress; not merged.  
+**Status:** Implementation and hardening complete; final review handoff ready; not merged.  
 **Implementation PR:** https://github.com/rohith195-aipowered/ordinatio-core/pull/17  
 **Branch:** `feat/gap-010-concurrency-governance`  
 **Base:** `main` at `10b92e312cc42adad324e093faa9972922fcea42` (GAP-009 merge).  
-**Latest CI-validated head:** `8c68672c523115e50aeeb0b9af6e966b986e47c7`.
+**Current branch head at this handoff:** `cf3945f7668d86b1d2935132ddddd4ecf6b4bd2f`.
 
 ## Approved design contract
 
@@ -25,59 +25,60 @@ The PostgreSQL transaction runner checks out one connection, establishes transac
 - Idempotent invocation identity includes tenant, capability/version, run, step, attempt, and forward/compensation kind.
 - Migration `012_capability_concurrency.sql` creates policy and slot tables, per-key fencing counter, unique invocation identity, capacity/recovery indexes, forced RLS policies, and conditional runtime-role grants.
 - PostgreSQL and in-memory adapters implement reserve, activate + started receipt, renew, complete + release, quarantine + uncertain receipt, reconciliation, and expiry recovery.
+- Policy-row locking serializes acquisition and policy updates. Mutations use the documented policy → slot → receipt lock order.
 - Reaper releases expired reserved slots only when the exact receipt is absent; expired active slots become quarantined.
 - Forward execution, resumed forward execution, automatic compensation, startup saga recovery, and operator saga resumption use concurrency governance.
 - Reference host fails closed when a concurrency-limited capability lacks a tenant-bound durable store.
-- Existing PostgreSQL 16 contention, expiry recovery, quarantine, and operator reconciliation tests remain in the integration suite.
+- PostgreSQL 16 coverage includes contention, expiry recovery, quarantine, operator reconciliation, tenant/version isolation, transaction rollback injection, and completion/reaper races.
 
-## Hardening changes in this pass
+## Hardening completed
 
 ### Heartbeat shutdown synchronization
 
-- Forward execution now tracks the in-flight renewal promise, stops scheduling renewals, awaits the last renewal, and rejects a provider result if lease loss was observed before finalization.
+- Forward execution tracks the in-flight renewal promise, stops scheduling renewals, awaits the last renewal, and rejects a provider result if lease loss was observed before finalization.
 - Compensation uses the same shutdown discipline and stops/awaits the heartbeat before completing or quarantining the slot.
-- Added deterministic fake-timer regression tests for both forward and compensation paths. Each test holds a renewal in flight while the provider completes and proves invocation finalization waits for that renewal.
+- Deterministic fake-timer regression tests hold renewal in flight while the provider completes and prove invocation finalization waits for renewal settlement.
 
 ### PostgreSQL tenant and version isolation
 
-- Added real PostgreSQL tests proving two tenants can independently reserve the same capability/version under separate max-concurrency policies.
-- Added cross-tenant store mismatch assertions.
-- Added capability-version isolation tests proving version 1.0.0 and 2.0.0 have independent capacity.
+- Real PostgreSQL tests prove two tenants can independently reserve the same capability/version under separate max-concurrency policies.
+- Cross-tenant store mismatch and receipt lookup are rejected.
+- Capability versions `1.0.0` and `2.0.0` have independent capacity.
 
 ### Transaction-boundary failure injection
 
-- Added database-trigger fault injection at activation, completion, and quarantine slot transitions.
-- Tests assert rollback leaves both sides of each receipt/slot pair unchanged:
-  - activation failure leaves no started receipt and retains reserved state;
-  - completion failure leaves the started receipt and active slot intact;
-  - quarantine failure leaves the started receipt and active slot intact.
+Database-trigger fault injection covers activation, completion, and quarantine transitions. Rollback assertions prove:
+- Activation failure leaves no started receipt and retains reserved state.
+- Completion failure leaves the started receipt and active slot intact.
+- Quarantine failure leaves the started receipt and active slot intact.
 
 ### Completion versus reaper race
 
-- Added a concurrent PostgreSQL completion/recovery test for an expired active slot.
-- The invariant under test is that the race cannot produce a released slot paired with an uncertain receipt; expiry must resolve to quarantine and preserve capacity.
+A concurrent PostgreSQL completion/recovery test for an expired active slot verifies that the race cannot produce a released slot paired with an uncertain receipt. The losing path cannot free capacity.
 
 ### Migration privileges and deployment assumptions
 
-- The PostgreSQL integration setup now provisions `ordinatio_app` before migration 012, exercising the migration's conditional grant path.
-- Setup checks each required SELECT/INSERT/UPDATE/DELETE privilege immediately after migration 012 and before broad integration-test grants.
-- A separate assertion verifies both new tables have RLS enabled and forced and that the runtime role has the required table privileges.
-- Production deployment must provision `ordinatio_app` before applying migration 012 for automatic grants. The migration intentionally does not create roles or credentials. If the role is provisioned afterward, an operator must apply the two table GRANT statements manually. Runtime tenant context and RLS remain required regardless of table privileges.
+- Integration setup provisions `ordinatio_app` before migration 012, exercising its conditional grant path.
+- Each required SELECT/INSERT/UPDATE/DELETE privilege is checked immediately after migration 012 and before broad integration-test grants.
+- Both new tables are asserted to have RLS enabled and forced, with required runtime-role privileges.
+- Production deployment must provision `ordinatio_app` before applying migration 012 for automatic grants. The migration intentionally does not create roles or credentials. If the role is provisioned later, an operator must apply the two table GRANT statements manually. Runtime tenant context and RLS remain required regardless of table privileges.
 
 ## CI evidence
 
-- CI #468 passed on the pre-hardening implementation head `47b9f6f2e50c0e964a481cb9e0512325e1ef5e42`: typecheck, complete test suite, and production build. PostgreSQL 16 service initialized in the workflow.
-- CI #468 is baseline evidence only; it does not validate the hardening commits listed above.
-- A new full CI run against the hardening head is required before sign-off. Do not claim the new tests pass until that run completes successfully.
+- **CI #475** — run ID `49014367185`, commit `40e31b91b303b934840b5a56081cb197b383fd5d`: passed typecheck, full suite (27 files / 177 tests), PostgreSQL 16 integration, and production build.
+- **CI #476** — run ID `49014395079`, commit `8c68672c523115e50aeeb0b9af6e966b986e47c7`: passed all workflow steps; 27 files / 177 tests; typecheck, PostgreSQL 16 integration, and production build. This is the full code-hardening validation.
+- **CI #477** — run ID `49014563688`, commit `cf3945f7668d86b1d2935132ddddd4ecf6b4bd2f`: passed all workflow steps, including typecheck, tests, PostgreSQL service setup, and production build. This validates the then-current documentation-only branch head.
+- **CI #468** — run ID `48972495387`, commit `47b9f6f2e50c0e964a481cb9e0512325e1ef5e42`: pre-hardening baseline only; not relied on for the hardening sign-off.
 
-## Remaining review gates
+## Final review findings and remaining follow-ups
 
-1. Inspect the latest full CI run against the current hardening head, including the PostgreSQL 16 integration suite, typecheck, and production build.
-2. Fix any failures and rerun complete CI until green.
-3. Review the final diff and test coverage against the accepted four-state lifecycle and invocation-level atomic persistence contract.
-4. Keep provider-specific authoritative status/cancellation adapters as a follow-up where a provider can support them; elapsed time or cancellation request alone never proves termination.
-5. Durable slot event stream, metrics, and quarantine-age escalation remain operational follow-up work; do not release quarantined capacity to improve availability.
-6. Keep PR #17 open until explicit user approval. Never merge without that approval.
+The implementation review confirms the central safety contract: policy-row serialization, consistent lock ordering, tenant-bound transactions, atomic receipt/slot transitions, conservative expiry handling, and the tested completion/reaper race.
+
+The following are explicit follow-ups, not permission to weaken quarantine:
+
+1. **Provider-specific authoritative recovery adapters:** add status/cancellation integrations only where provider contracts can establish terminal outcome or guaranteed termination. A cancellation request, timeout, local abort, or elapsed time alone is not proof.
+2. **Quarantine escalation and observability:** implement durable slot transition history/outbox, metrics, quarantine-age escalation, and operator-facing backlog. The configured `recoveryGracePeriodMs` is persisted as policy/slot metadata, but this slice does not yet use it to emit escalation/alert signals. It must never trigger automatic release.
+3. **Operational deployment validation:** apply migration 012 with the runtime role provisioned first, and verify RLS tenant context in the target deployment environment.
 
 ## Safety invariants
 
@@ -89,3 +90,7 @@ The PostgreSQL transaction runner checks out one connection, establishes transac
 - Stale fencing tokens cannot renew or finalize a newer slot.
 - Tenant and capability-version limits are independent.
 - Per-tenant limits are not provider-global limits.
+
+## Review and merge status
+
+PR #17 is open and mergeable, with no submitted reviews or unresolved inline review threads at the latest check. CI #477 passed on the current branch head. No merge has been performed. Keep the PR open until the user completes the final review and explicitly approves merge.
