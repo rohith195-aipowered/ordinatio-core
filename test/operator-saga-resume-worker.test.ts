@@ -102,7 +102,7 @@ describe("OperatorSagaResumeWorker", () => {
     });
     const result = await worker.processOperation(operation.operationId, "host-worker-c");
     expect(result).toEqual({ state: "awaiting_recovery", operationId: operation.operationId, sagaStatus: "interrupted" });
-    expect(ledger.blockOperation).toHaveBeenCalledWith(expect.anything(), operation.idempotencyKey, "host-worker-c", 3);
+    expect(ledger.blockOperation).toHaveBeenCalledWith(expect.anything(), operation.idempotencyKey, "host-worker-c", 3, expect.any(Number));
     expect(ledger.completeOperation).not.toHaveBeenCalled();
   });
 });
