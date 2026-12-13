@@ -93,6 +93,7 @@ export class OperatorRecoveryService {
     private readonly ledger: PostgresOperatorActionLedger,
     private readonly authorizer: OperatorAuthorizer,
     readonly tenantId: string,
+    private readonly recovery?: RecoveryProjectionStore,
   ) {
     if (!tenantId.trim() || execution.tenantId !== tenantId || ledger.tenantId !== tenantId) {
       throw new Error("Operator service, execution store, and ledger must share one trusted tenant.");
