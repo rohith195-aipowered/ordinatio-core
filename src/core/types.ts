@@ -96,13 +96,38 @@ export type ExecutionEventType =
   | "saga.compensation.failed" | "saga.compensation.interrupted"
   | "saga.compensation.approved" | "saga.compensation.rejected"
   | "saga.compensation.reconciled" | "saga.compensation.retry_authorized"
-  | "saga.started" | "saga.completed" | "saga.failed" | "saga.interrupted" | "saga.rejected";
+  | "saga.started" | "saga.completed" | "saga.failed" | "saga.interrupted" | "saga.rejected"
+  | "receipt.started" | "receipt.completed" | "receipt.uncertain" | "receipt.reconciled"
+  | "slot.reserved" | "slot.activated" | "slot.quarantined" | "slot.released"
+  | "recovery.started" | "recovery.blocked" | "recovery.completed"
+  | "operator.reconciliation_recorded" | "operator.action_rejected";
+
+export type ExecutionActorType = "runtime" | "worker" | "provider_adapter" | "operator" | "application";
+export type ExecutionSubjectType = "run" | "step" | "receipt" | "slot" | "saga";
+export interface ExecutionEventActor { type: ExecutionActorType; id?: string; }
+export interface ExecutionEventSubject { type: ExecutionSubjectType; id: string; }
+export interface ExecutionEventFencingContext {
+  capabilityId?: string;
+  capabilityVersion?: string;
+  slotId?: string;
+  fencingToken?: string;
+  workerId?: string;
+}
+
+/** Versioned, tenant-scoped historical fact. Optional metadata preserves v0 caller compatibility. */
 export interface ExecutionEvent {
   id: string;
   runId: string;
   sequence: number;
   type: ExecutionEventType;
   occurredAt: string;
+  recordedAt?: string;
+  schemaVersion?: 1;
+  correlationId?: string;
+  causationId?: string;
+  actor?: ExecutionEventActor;
+  subject?: ExecutionEventSubject;
+  fencingContext?: ExecutionEventFencingContext;
   stepId?: string;
   payload?: Record<string, unknown>;
 }
