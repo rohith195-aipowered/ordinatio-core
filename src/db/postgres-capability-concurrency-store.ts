@@ -285,7 +285,7 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
       );
       const fencingContext={capabilityId:slot.capability_id,capabilityVersion:slot.capability_version,slotId:slot.slot_id,fencingToken:String(slot.fencing_token)};
       await this.appendTransition(client,{runId:slot.run_id,type:"receipt.uncertain",subjectType:"receipt",
-        subjectId:slot.receipt_key,stepId:slot.step_id,payload:{attempt:slot.attempt,error},fencingContext});
+        subjectId:slot.receipt_key,stepId:slot.step_id,payload:{attempt:slot.attempt},fencingContext});
       await this.appendTransition(client,{runId:slot.run_id,type:"slot.quarantined",subjectType:"slot",
         subjectId:slot.slot_id,stepId:slot.step_id,payload:{attempt:slot.attempt,error},fencingContext});
     });
