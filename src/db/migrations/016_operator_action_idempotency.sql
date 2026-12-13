@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_operator_action_idempotency (
   lease_owner TEXT,
   lease_expires_at TIMESTAMPTZ,
   available_at TIMESTAMPTZ DEFAULT NOW(),
+  blocked_after_event_sequence BIGINT CHECK (blocked_after_event_sequence IS NULL OR blocked_after_event_sequence >= 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   completed_at TIMESTAMPTZ,
@@ -120,7 +121,7 @@ BEGIN
     GRANT UPDATE (
       state,operation_id,response_status,response_payload,operation_result_status,
       operation_result_payload,result_event_ids,terminal_at,claim_generation,
-      lease_owner,lease_expires_at,available_at,updated_at,completed_at
+      lease_owner,lease_expires_at,available_at,blocked_after_event_sequence,updated_at,completed_at
     ) ON ordinatio_operator_action_idempotency TO ordinatio_app;
   END IF;
 END $$;
