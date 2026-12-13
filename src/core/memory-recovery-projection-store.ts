@@ -28,6 +28,8 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
     const current = this.runs.get(key);
     const journal = this.journals.get(key) ?? [];
     const prior = journal.find(e => e.id === claim.event.id && e.sequence === claim.event.sequence);
+    const conflictingSequence = journal.find(e => e.sequence === claim.event.sequence && e.id !== claim.event.id);
+    if (conflictingSequence) throw new Error("Projection event conflicts with the seeded authoritative journal.");
     if (prior && current) return "duplicate";
     if (current && claim.event.sequence <= current.summary.lastEventSequence) {
       throw new Error("Stale or conflicting projection event.");
