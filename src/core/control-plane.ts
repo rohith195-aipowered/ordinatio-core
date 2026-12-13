@@ -136,8 +136,10 @@ export async function reconcileInterruptedCompensation(
 export interface ResumeSagaCompensationRequest {
   runId: string;
   workerId: string;
-  /** Authenticated operator identity for audited admission-only retries. */
+  /** Authenticated operator identity authorizing this durable resume operation. */
   operatorId?: string;
+  /** Durable idempotency-ledger operation handle, included in the saga start event for crash recovery. */
+  operationId?: string;
 }
 
 /**
@@ -298,11 +300,12 @@ export async function resumeSagaCompensation(
   const createId = dependencies.createId ?? (() => crypto.randomUUID());
   const lease = await store.acquireLease(run.id, request.workerId, dependencies.leaseMs ?? 60_000);
   if (!lease) throw new Error("Another worker currently owns this run; saga resume was not started.");
-  const appendLifecycle = async (type: ExecutionEventType, eventPayload: Record<string, unknown>) => {
+  const appendLifecycle = async (type: ExecutionEventType, eventPayload: Record<string, unknown>, actor?: ExecutionEvent["actor"]) => {
     if (!(await store.isLeaseActive(lease))) throw new Error("Worker lease lost; saga resume is fenced off.");
     run.updatedAt = new Date(Math.max(now().getTime(), Date.parse(run.updatedAt) + 1)).toISOString();
     await store.appendRunEvent(run, {
       id: createId(), runId: run.id, type, occurredAt: run.updatedAt, payload: eventPayload,
+      ...(actor ? { actor } : {}),
     }, lease);
   };
 
@@ -312,8 +315,9 @@ export async function resumeSagaCompensation(
       sagaAttempt: previousStarts + 1,
       trigger: admissionBlockedResume ? "admission_retry" : "operator_reconciliation",
       ...(resumeFromStepId ? { resumedFromStepId: resumeFromStepId } : {}),
-      ...(admissionBlockedResume ? { operatorId: request.operatorId, reason: "Operator resumed after an admission-only block.", retryAfterMs: lastLifecycle?.payload?.retryAfterMs } : { operatorId, reason }),
-    });
+      ...(admissionBlockedResume ? { operatorId: request.operatorId, reason: "Operator resumed after an admission-only block.", retryAfterMs: lastLifecycle?.payload?.retryAfterMs } : { operatorId: request.operatorId ?? operatorId, reason }),
+      ...(request.operationId ? { operationId: request.operationId } : {}),
+    }, request.operatorId ? { type: "operator", id: request.operatorId } : { type: "worker", id: request.workerId });
     const result = await compensateRun(run, {
       registry: dependencies.registry,
       policyEngine: dependencies.policyEngine,
