@@ -71,7 +71,7 @@ describe("OperatorRecoveryService saga resume admission", () => {
 
   it("replays the immutable accepted response without allocating another operation", async () => {
     const operationId = "223e4567-e89b-42d3-a456-426614174000";
-    const { service, execution, ledger } = createService({
+    const { service, execution, ledger } = createService(true, {
       kind: "in_progress", operationId,
       response: { status: 202, payload: { action: "resume_saga", operationId, runId: "run-a", state: "accepted" } },
     });
