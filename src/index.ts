@@ -7,3 +7,5 @@ export * from "./db/postgres-evidence-store.js";
 
 export * from "./db/postgres-execution-outbox-store.js";
 export * from "./db/postgres-recovery-projection-store.js";
+export * from "./db/postgres-operator-action-ledger.js";
+
