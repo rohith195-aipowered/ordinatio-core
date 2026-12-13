@@ -299,6 +299,13 @@ export class PostgresCapabilityConcurrencyStore implements CapabilityConcurrency
   private async finish(reservation: CapabilitySlotReservation, outcome: CapabilityTerminalOutcome, reconciled=false, operatorId?: string, reason?: string): Promise<void> {
     await this.transactions.run(async client => {
       await this.lockRun(client,reservation.runId);
+      if(reconciled) {
+        const activeLease=await client.query<{run_id:string}>(
+          "SELECT run_id FROM ordinatio_worker_leases WHERE run_id=$1 AND tenant_id=$2 AND expires_at>NOW() FOR UPDATE",
+          [reservation.runId,this.tenantId],
+        );
+        if(activeLease.rows[0]) throw new Error("Cannot reconcile a capability slot while a worker lease is active.");
+      }
       await this.lockPolicy(client,reservation);
       const slot = await this.lockSlot(client,reservation);
       const expectedState = reconciled ? "quarantined" : "active";
