@@ -179,7 +179,6 @@ export class PostgresExecutionStore implements ExecutionStore {
         "UPDATE ordinatio_runs SET status=$2,objective_id=$3,snapshot=$4::jsonb,snapshot_version=$6,updated_at=$5 WHERE id=$1 AND tenant_id=$7",
         [run.id,run.status,run.objective.id,JSON.stringify(run),run.updatedAt,run.schemaVersion,this.tenantId],
       );
-      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
       await this.eventWriter.append(client,this.tenantId,{
         id:crypto.randomUUID(),runId:run.id,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
         actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
@@ -195,6 +194,7 @@ export class PostgresExecutionStore implements ExecutionStore {
         actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
         payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
       });
+      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -276,7 +276,6 @@ export class PostgresExecutionStore implements ExecutionStore {
         );
       }
       const operatorId=requestOperatorId(event);
-      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
       await this.eventWriter.append(client,this.tenantId,{
         id:crypto.randomUUID(),runId:event.runId,type:"receipt.reconciled",occurredAt:new Date().toISOString(),
         actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
@@ -292,6 +291,7 @@ export class PostgresExecutionStore implements ExecutionStore {
         actor:{type:"operator",id:operatorId},subject:{type:"receipt",id:receiptUpdate.key},stepId:receiptUpdate.stepId,
         payload:{attempt:receiptUpdate.attempt,outcome:receiptUpdate.outcome},
       });
+      await this.eventWriter.append(client,this.tenantId,{...event,actor:{type:"operator",id:operatorId}});
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
