@@ -98,6 +98,56 @@ export class PostgresOperatorActionLedger {
     if (updated.rows.length !== 1) throw new Error("Operator action could not be completed under its claimed idempotency key.");
   }
 
+  async claimOperation(client: TenantSqlClient, idempotencyKey: string, workerId: string, leaseMs: number): Promise<number | null> {
+    if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 600000) {
+      throw new Error("A worker identity and lease duration between 1000 and 600000 milliseconds are required.");
+    }
+    const result = await client.query<{ claim_generation: number }>(
+      `UPDATE ordinatio_operator_action_idempotency
+       SET claim_generation=claim_generation+1,lease_owner=$3,
+           lease_expires_at=NOW()+($4*INTERVAL '1 millisecond'),updated_at=NOW()
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND state='in_progress'
+         AND (lease_expires_at IS NULL OR lease_expires_at<=NOW())
+       RETURNING claim_generation`,
+      [this.tenantId,idempotencyKey,workerId,leaseMs],
+    );
+    return result.rows[0]?.claim_generation ?? null;
+  }
+
+  async renewOperationLease(client: TenantSqlClient, idempotencyKey: string, workerId: string,
+    claimGeneration: number, leaseMs: number): Promise<boolean> {
+    if (!Number.isSafeInteger(claimGeneration) || claimGeneration < 1 ||
+        !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 600000) {
+      throw new Error("A valid claim generation and lease duration are required.");
+    }
+    const result = await client.query(
+      `UPDATE ordinatio_operator_action_idempotency
+       SET lease_expires_at=GREATEST(NOW()+($5*INTERVAL '1 millisecond'),lease_expires_at+INTERVAL '1 millisecond'),
+           updated_at=NOW()
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
+         AND state='in_progress' AND lease_expires_at>NOW()
+       RETURNING idempotency_key`,
+      [this.tenantId,idempotencyKey,workerId,claimGeneration,leaseMs],
+    );
+    return result.rows.length === 1;
+  }
+
+  async completeOperation(client: TenantSqlClient, idempotencyKey: string, workerId: string,
+    claimGeneration: number, response: OperatorActionResponse, eventIds: readonly string[],
+    state: "completed" | "rejected" | "failed" = "completed"): Promise<boolean> {
+    const result = await client.query(
+      `UPDATE ordinatio_operator_action_idempotency
+       SET state=$5,response_status=$6,response_payload=$7::jsonb,result_event_ids=$8::jsonb,
+           completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
+       WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
+         AND state='in_progress' AND lease_expires_at>NOW() AND response_redacted_at IS NULL
+       RETURNING idempotency_key`,
+      [this.tenantId,idempotencyKey,workerId,claimGeneration,state,response.status,
+        JSON.stringify(response.payload),JSON.stringify(eventIds)],
+    );
+    return result.rows.length === 1;
+  }
+
   async acceptOperation(client: TenantSqlClient, idempotencyKey: string, operationId: string,
     response: OperatorActionResponse): Promise<void> {
     if (!operationId.trim() || !Number.isSafeInteger(response.status) || !response.payload) {
