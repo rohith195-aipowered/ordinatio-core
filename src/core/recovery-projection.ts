@@ -12,7 +12,10 @@ export interface RecoveryRunProjection {
   tenantId: string; runId: string; lastEventSequence: number; lastEventId: string | null;
   lastEventRecordedAt: string | null; runStatus: string | null; sagaStatus: string | null;
   sagaAttempt: number; unresolvedSteps: number; startedReceipts: number; uncertainReceipts: number;
-  quarantinedSlots: number; incompleteSagas: number; blockedRecoveries: number; updatedAt: string;
+  quarantinedSlots: number; incompleteSagas: number; blockedRecoveries: number;
+  earliestStartedReceiptAt: string | null; earliestUncertainReceiptAt: string | null;
+  earliestQuarantinedSlotAt: string | null; earliestIncompleteSagaAt: string | null;
+  earliestRecoveryBlockedAt: string | null; updatedAt: string;
 }
 export interface RecoveryEscalationPolicy {
   startedReceiptAfterMs?: number | null; uncertainReceiptAfterMs?: number | null;
@@ -137,6 +140,15 @@ export function reduceRecoveryEvent(state: RecoveryProjectionState, event: Execu
   state.summary.quarantinedSlots = state.items.filter(x => x.kind === "slot" && x.state === "quarantined").length;
   state.summary.incompleteSagas = state.items.filter(x => x.kind === "saga" && x.firstUnresolvedAt !== null).length;
   state.summary.blockedRecoveries = state.items.filter(x => x.kind === "recovery" && x.state === "blocked").length;
+  const earliest = (kind: RecoverySignalKind): string | null => state.items
+    .filter(item => signalFor(item)?.kind === kind && item.firstUnresolvedAt !== null)
+    .map(item => item.firstUnresolvedAt!)
+    .sort((a,b)=>Date.parse(a)-Date.parse(b))[0] ?? null;
+  state.summary.earliestStartedReceiptAt=earliest("started_receipt");
+  state.summary.earliestUncertainReceiptAt=earliest("uncertain_receipt");
+  state.summary.earliestQuarantinedSlotAt=earliest("quarantined_slot");
+  state.summary.earliestIncompleteSagaAt=earliest("incomplete_saga");
+  state.summary.earliestRecoveryBlockedAt=earliest("recovery_blocked");
   return state;
 }
 
@@ -144,7 +156,9 @@ export function emptyRecoveryProjection(tenantId: string, runId: string, now = n
   return {
     summary: { tenantId, runId, lastEventSequence: 0, lastEventId: null, lastEventRecordedAt: null,
       runStatus: null, sagaStatus: null, sagaAttempt: 0, unresolvedSteps: 0, startedReceipts: 0,
-      uncertainReceipts: 0, quarantinedSlots: 0, incompleteSagas: 0, blockedRecoveries: 0, updatedAt: now },
+      uncertainReceipts: 0, quarantinedSlots: 0, incompleteSagas: 0, blockedRecoveries: 0,
+      earliestStartedReceiptAt:null,earliestUncertainReceiptAt:null,earliestQuarantinedSlotAt:null,
+      earliestIncompleteSagaAt:null,earliestRecoveryBlockedAt:null,updatedAt: now },
     items: [], escalations: [],
   };
 }
