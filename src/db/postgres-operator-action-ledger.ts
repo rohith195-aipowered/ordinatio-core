@@ -102,7 +102,7 @@ export class PostgresOperatorActionLedger {
     if (!workerId.trim() || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 600000) {
       throw new Error("A worker identity and lease duration between 1000 and 600000 milliseconds are required.");
     }
-    const result = await client.query<{ claim_generation: number }>(
+    const result = await client.query<{ claim_generation: number | string }>(
       `UPDATE ordinatio_operator_action_idempotency
        SET claim_generation=claim_generation+1,lease_owner=$3,
            lease_expires_at=NOW()+($4*INTERVAL '1 millisecond'),updated_at=NOW()
@@ -111,7 +111,7 @@ export class PostgresOperatorActionLedger {
        RETURNING claim_generation`,
       [this.tenantId,idempotencyKey,workerId,leaseMs],
     );
-    return result.rows[0]?.claim_generation ?? null;
+    return result.rows[0] ? Number(result.rows[0].claim_generation) : null;
   }
 
   async renewOperationLease(client: TenantSqlClient, idempotencyKey: string, workerId: string,
@@ -135,6 +135,10 @@ export class PostgresOperatorActionLedger {
   async completeOperation(client: TenantSqlClient, idempotencyKey: string, workerId: string,
     claimGeneration: number, response: OperatorActionResponse, eventIds: readonly string[],
     state: "completed" | "rejected" | "failed" = "completed"): Promise<boolean> {
+    if (!Number.isSafeInteger(response.status) || response.status < 100 || response.status > 599 ||
+        eventIds.some((id) => typeof id !== "string" || !id.trim())) {
+      throw new Error("A valid terminal operation response and journal references are required.");
+    }
     const result = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
        SET state=$5,response_status=$6,response_payload=$7::jsonb,result_event_ids=$8::jsonb,
