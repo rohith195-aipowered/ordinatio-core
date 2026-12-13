@@ -56,14 +56,17 @@ export class MemoryRecoveryProjectionStore implements RecoveryProjectionStore {
         const prior = state.escalations.find(x => x.escalationKey === key);
         if (signal && typeof threshold === "number" && age >= threshold) {
           if (prior?.state === "open") { prior.observedAgeMs = age; }
-          else {
+          else if (prior) {
+            prior.state="open"; prior.openedAt=now.toISOString(); prior.thresholdAt=new Date(Date.parse(item.firstUnresolvedAt!)+threshold).toISOString();
+            prior.observedAgeMs=age; prior.resolvedAt=null;
+          } else {
             state.escalations.push({ tenantId:this.tenantId, escalationKey:key, runId:item.runId,
               itemKind:item.kind,itemKey:item.key,signalKind:signal.kind,openedAt:now.toISOString(),
               thresholdAt:new Date(Date.parse(item.firstUnresolvedAt!)+threshold).toISOString(),
               observedAgeMs:age,state:"open",resolvedAt:null });
           }
           changed++;
-        } else if (prior?.state === "open" && !signal) {
+        } else if (prior?.state === "open" && (!signal || threshold === null)) {
           prior.state="resolved"; prior.resolvedAt=now.toISOString(); changed++;
         }
       }
