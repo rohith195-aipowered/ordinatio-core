@@ -65,7 +65,7 @@ CREATE POLICY ordinatio_tenant_isolation ON ordinatio_operator_action_idempotenc
 -- A runtime insert can create only an empty claim; lifecycle state is assigned by
 -- the transaction-aware ledger methods after the request has been claimed.
 CREATE OR REPLACE FUNCTION ordinatio_operator_action_insert_guard()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.state <> 'accepted' OR NEW.operation_id IS NOT NULL
      OR NEW.response_status IS NOT NULL OR NEW.response_payload IS NOT NULL
@@ -78,7 +78,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS ordinatio_operator_action_insert_guard_trigger
   ON ordinatio_operator_action_idempotency;
 CREATE TRIGGER ordinatio_operator_action_insert_guard_trigger
