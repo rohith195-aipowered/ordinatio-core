@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { NeedsClarificationInterpretation } from "../src/intelligence/intent-contracts.js";
 import {
   IntentContractValidationError,
   parseIntentInterpretation,
