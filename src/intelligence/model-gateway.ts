@@ -76,6 +76,7 @@ export interface IntelligenceRequestReservation {
 
 export interface IntelligenceRequestSettlement {
   tenantId: string;
+  principalId: string;
   requestId: string;
   outcome: IntelligenceCallOutcome;
   actualCostMicros: number;
@@ -274,7 +275,9 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
   async settle(settlement: IntelligenceRequestSettlement): Promise<void> {
     const key = requestKey(settlement.tenantId, settlement.requestId);
     const request = this.requests.get(key);
-    if (!request) throw new Error("Intelligence request reservation does not exist.");
+    if (!request || request.reservation.principalId !== settlement.principalId) {
+      throw new Error("Intelligence request reservation does not exist for this principal.");
+    }
     if (request.settlement) {
       if (canonicalJson(request.settlement) !== canonicalJson(settlement)) {
         throw new Error("Intelligence request has already been settled with a different result.");
@@ -403,6 +406,7 @@ export class BudgetedIntelligenceModelGateway {
       try {
         await this.usageStore.settle({
           tenantId: context.tenantId,
+          principalId: context.principalId,
           requestId: context.requestId,
           outcome: timedOut ? "timed_out" : "provider_error",
           actualCostMicros: policy.maxRequestCostMicros,
@@ -425,6 +429,7 @@ export class BudgetedIntelligenceModelGateway {
       try {
         await this.usageStore.settle({
         tenantId: context.tenantId,
+        principalId: context.principalId,
         requestId: context.requestId,
         outcome: "invalid_output",
         actualCostMicros: Number.isSafeInteger(actualCost) && actualCost >= 0 ? actualCost : policy.maxRequestCostMicros,
