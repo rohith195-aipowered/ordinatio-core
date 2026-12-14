@@ -243,7 +243,7 @@ export class OperatorRecoveryService {
         actor:{type:"operator",id:context.principalId},subject:{type:"saga",id:run.id},
         payload:{operatorId:context.principalId,operationId,reasonCode:"operator_requested_saga_resume"},
       });
-      const response={status:202,payload:{action:"resume_saga" as const,operationId,runId:run.id,state:"accepted" as const}};
+      const response={status:202 as const,payload:{action:"resume_saga" as const,operationId,runId:run.id,state:"accepted" as const}};
       await this.ledger.acceptOperation(client,request.idempotencyKey,operationId,
         {status:response.status,payload:response.payload as unknown as Record<string,unknown>},[event.id]);
       await this.ledger.wakeOperationsForRun(client,run.id);
