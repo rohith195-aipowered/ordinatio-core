@@ -189,14 +189,14 @@ CREATE POLICY ordinatio_tenant_isolation ON ordinatio_intelligence_audit_events
   WITH CHECK (tenant_id=current_setting('ordinatio.tenant_id',true));
 
 CREATE OR REPLACE FUNCTION ordinatio_intelligence_budget_window_insert_guard()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.request_count <> 0 OR NEW.reserved_cost_micros <> 0 OR NEW.settled_cost_micros <> 0 THEN
     RAISE EXCEPTION 'Intelligence budget windows must begin with empty counters';
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS ordinatio_intelligence_principal_budget_insert_guard
   ON ordinatio_intelligence_budget_windows;
 CREATE TRIGGER ordinatio_intelligence_principal_budget_insert_guard
