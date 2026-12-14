@@ -165,11 +165,14 @@ function blocked(
   error: unknown,
   audit: GovernedModelAuditReference[],
 ): GovernedObjectiveResult {
+  const reason = stage === "context_selection" || stage === "core_submission"
+    ? "Trusted host infrastructure could not complete this step; no successful submission is confirmed."
+    : error instanceof Error ? error.message : "Governed objective processing failed.";
   return {
     status: "blocked",
     correlationId,
     stage,
-    reason: error instanceof Error ? error.message : String(error),
+    reason,
     audit: [...audit],
   };
 }
