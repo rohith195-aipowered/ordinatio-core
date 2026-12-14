@@ -78,10 +78,10 @@ export class OperatorSagaResumeWorker {
         event.type === "saga.started" && event.payload?.operationId === operationId,
       );
       const priorCompletion = priorStart
-        ? priorEvents.find((event) => event.sequence > priorStart.sequence && event.type === "saga.completed")
+        ? priorEvents.find((event) => event.sequence > priorStart.sequence && event.type === "saga.completed" && event.payload?.operationId === operationId)
         : undefined;
       if (priorCompletion) {
-        const eventIds = priorEvents.filter((event) => event.sequence >= priorStart!.sequence).map((event) => event.id);
+        const eventIds = priorEvents.filter((event) => event.sequence >= priorStart!.sequence && event.sequence <= priorCompletion.sequence).map((event) => event.id);
         const compensatedStepIds = Array.isArray(priorCompletion.payload?.compensatedStepIds)
           ? priorCompletion.payload.compensatedStepIds.filter((id): id is string => typeof id === "string")
           : [];
@@ -115,8 +115,10 @@ export class OperatorSagaResumeWorker {
       const start = events.find((event) =>
         event.type === "saga.started" && event.payload?.operationId === operationId,
       );
-      const eventIds = start
-        ? events.filter((event) => event.sequence >= start.sequence).map((event) => event.id)
+      const terminalEvent = events.find((event) => event.sequence > (start?.sequence ?? Number.MAX_SAFE_INTEGER) &&
+        ["saga.completed","saga.failed","saga.interrupted","saga.rejected"].includes(event.type) && event.payload?.operationId === operationId);
+      const eventIds = start && terminalEvent
+        ? events.filter((event) => event.sequence >= start.sequence && event.sequence <= terminalEvent.sequence).map((event) => event.id)
         : operation.resultEventIds;
       if (result.status !== "compensated") {
         await this.execution.withTransaction((client) =>
@@ -141,7 +143,9 @@ export class OperatorSagaResumeWorker {
     } catch {
       if (!leaseLost) {
         await this.execution.withTransaction((client) =>
-          this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation),
+          attemptStartSequence === null
+            ? this.ledger.releaseOperationLease(client, operation.idempotencyKey, workerId, generation)
+            : this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation, attemptStartSequence),
         ).catch(() => false);
       }
       return leaseLost ? { state: "lease_lost", operationId } : { state: "blocked_for_recovery", operationId };
