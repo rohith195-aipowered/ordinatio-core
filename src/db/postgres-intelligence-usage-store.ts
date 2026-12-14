@@ -1,5 +1,11 @@
 import { canonicalJson } from "../core/plan-validator.js";
 import { PostgresTenantTransactionRunner, type TenantSqlClient, type TenantSqlPool } from "./postgres-tenant-transaction.js";
+import {
+  DuplicateIntelligenceRequestError,
+  IntelligenceAuditPersistenceError,
+  IntelligenceBudgetExceededError,
+  IntelligenceBudgetPolicyError,
+} from "../intelligence/model-gateway.js";
 import type {
   IntelligenceAuditEvent,
   IntelligenceRequestReservation,
@@ -81,6 +87,7 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       recordedAt: request.createdAt,
     };
 
+    try {
     await this.transactions.run(async (client) => {
       await client.query(
         `INSERT INTO ordinatio_intelligence_budget_windows
@@ -103,16 +110,16 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       if (window.policy_id !== request.policyId || window.policy_version !== request.policyVersion ||
           integer(window.max_requests, "max_requests") !== request.maxRequests ||
           integer(window.max_cost_micros, "max_cost_micros") !== request.maxCostMicros) {
-        throw new Error("Intelligence budget policy changed inside an existing billing window.");
+        throw new IntelligenceBudgetPolicyError("Intelligence budget policy changed inside an existing billing window.");
       }
       const requestCount = integer(window.request_count, "request_count");
       const reserved = integer(window.reserved_cost_micros, "reserved_cost_micros");
       const settled = integer(window.settled_cost_micros, "settled_cost_micros");
       if (requestCount + 1 > request.maxRequests) {
-        throw new Error("Intelligence request quota is exhausted for this billing window.");
+        throw new IntelligenceBudgetExceededError("Intelligence request quota is exhausted for this billing window.");
       }
       if (settled + reserved + request.reservedCostMicros > request.maxCostMicros) {
-        throw new Error("Intelligence spend ceiling would be exceeded by this request.");
+        throw new IntelligenceBudgetExceededError("Intelligence spend ceiling would be exceeded by this request.");
       }
       await client.query(
         `INSERT INTO ordinatio_intelligence_requests
@@ -137,7 +144,14 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
          VALUES ($1,$2::uuid,1,'request_reserved',$3::jsonb,$4)`,
         [this.tenantId, request.requestId, auditPayload(reservedEvent), request.createdAt],
       );
-    });
+    })
+    } catch (error) {
+      if (error instanceof IntelligenceBudgetExceededError || error instanceof IntelligenceBudgetPolicyError ||
+          error instanceof DuplicateIntelligenceRequestError || error instanceof IntelligenceAuditPersistenceError) throw error;
+      const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+      if (code === "23505") throw new DuplicateIntelligenceRequestError("Intelligence request id has already been used; provider replay is forbidden.");
+      throw new IntelligenceAuditPersistenceError("Intelligence budget reservation and audit persistence failed.");
+    };
   }
 
   async settle(settlement: IntelligenceRequestSettlement): Promise<void> {
@@ -145,6 +159,7 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
     if (!Number.isSafeInteger(settlement.actualCostMicros) || settlement.actualCostMicros < 0) {
       throw new Error("Actual intelligence cost must be a non-negative safe integer.");
     }
+    try {
     await this.transactions.run(async (client) => {
       // Lock order is always budget-window first, request row second. Reserve uses
       // the same order, preventing duplicate-request/settlement deadlocks.
@@ -238,7 +253,12 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
          VALUES ($1,$2::uuid,2,'request_settled',$3::jsonb,$4)`,
         [this.tenantId, settlement.requestId, auditPayload(event), settlement.completedAt],
       );
-    });
+    })
+    } catch (error) {
+      if (error instanceof IntelligenceAuditPersistenceError || error instanceof IntelligenceBudgetExceededError ||
+          error instanceof IntelligenceBudgetPolicyError || error instanceof DuplicateIntelligenceRequestError) throw error;
+      throw new IntelligenceAuditPersistenceError("Intelligence usage settlement and audit persistence failed.");
+    };
   }
 
   async listAuditEvents(): Promise<IntelligenceAuditEvent[]> {
