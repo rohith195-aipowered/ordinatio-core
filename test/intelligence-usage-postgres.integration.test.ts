@@ -96,6 +96,19 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       actualCostMicros: 7,
       outputHash: "b".repeat(64),
     });
+    await store.settle({
+      tenantId,
+      principalId: request.principalId,
+      requestId: request.requestId,
+      outcome: "succeeded",
+      actualCostMicros: 7,
+      outputHash: "b".repeat(64),
+      outputBytes: 128,
+      inputTokens: 10,
+      outputTokens: 20,
+      completedAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    expect(await store.listAuditEvents()).toHaveLength(2);
     await expect(appPool.query(
       "UPDATE ordinatio_intelligence_audit_events SET payload='{}'::jsonb WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, request.requestId],
