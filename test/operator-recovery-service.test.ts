@@ -47,6 +47,7 @@ describe("OperatorRecoveryService saga resume admission", () => {
       idempotencyKey: "123e4567-e89b-42d3-a456-426614174000", runId: "run-a", reason: "resume after approved recovery",
     });
     expect(result.status).toBe(202);
+    if (result.status !== 202) throw new Error("Expected an accepted saga-resume response.");
     expect(result.payload).toMatchObject({ action: "resume_saga", runId: "run-a", state: "accepted" });
     expect(authorizer.authorize).toHaveBeenCalledWith(context, "saga.resume", { runId: "run-a" });
     expect(execution.appendOperatorActionEventInTransaction).toHaveBeenCalledWith(
@@ -65,6 +66,31 @@ describe("OperatorRecoveryService saga resume admission", () => {
       expect.objectContaining({ status: 202 }),
       [expect.any(String)],
     );
+  });
+
+  it("records an authorized saga-resume domain rejection without allocating an operation", async () => {
+    const { service, execution, ledger } = createService();
+    execution.getRunInTransaction.mockResolvedValue({ ...run, status: "succeeded" });
+    const result = await service.resumeSaga(context, {
+      idempotencyKey: "123e4567-e89b-42d3-a456-426614174002", runId: "run-a", reason: "run already settled",
+    });
+    expect(result).toMatchObject({
+      status: 409,
+      payload: { action: "resume_saga", runId: "run-a", state: "rejected",
+        reasonCode: "run_not_recoverable_for_saga_resume" },
+    });
+    expect(execution.appendOperatorActionEventInTransaction).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({
+        type: "operator.action_rejected",
+        actor: { type: "operator", id: "operator-a" },
+        payload: { operatorId: "operator-a", reasonCode: "run_not_recoverable_for_saga_resume" },
+      }),
+    );
+    expect(ledger.complete).toHaveBeenCalledWith(
+      expect.anything(), "123e4567-e89b-42d3-a456-426614174002",
+      expect.objectContaining({ status: 409 }), [expect.any(String)], "rejected",
+    );
+    expect(ledger.acceptOperation).not.toHaveBeenCalled();
   });
 
   it("does not inspect or claim an idempotency key when authorization is denied", async () => {
