@@ -201,7 +201,7 @@ export class GovernedObjectiveIntelligence {
     let stage: Extract<GovernedObjectiveResult, { status: "blocked" }>["stage"] = "interpretation";
 
     const invoke = async (operation: IntelligenceModelOperation, payload: unknown): Promise<unknown> => {
-      const requestId = deriveIntelligenceRequestId(input.idempotencyKey, operation);
+      const requestId = deriveIntelligenceRequestId(identity.tenantId, identity.principalId, input.idempotencyKey, operation);
       const result = await gateway.invoke({
         tenantId: identity.tenantId,
         principalId: identity.principalId,
