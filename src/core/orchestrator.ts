@@ -456,6 +456,9 @@ export class Orchestrator {
     if (supplied?.contextSelection !== undefined && !this.dependencies.businessContextResolver) {
       throw new Error("A tenant-bound Business Context resolver is required for explicit context selection.");
     }
+    if (supplied?.expectedContextFactsHash !== undefined && !this.dependencies.businessContextResolver) {
+      throw new Error("A planning-time Business Context hash requires an authoritative tenant resolver.");
+    }
     const plannerOutput = supplied ? supplied.plan : await this.dependencies.planner.createPlan(safeObjective);
     validatePlan(plannerOutput, safeObjective.id);
     const plan = cloneAndFreezeJson(plannerOutput);
