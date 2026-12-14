@@ -6,7 +6,7 @@ import {
   validateIntentInterpretation,
 } from "../src/intelligence/intent-validation.js";
 
-const validClarification = (): Record<string, any> => ({
+const validClarification = (): NeedsClarificationInterpretation => ({
   schemaVersion: 1 as const,
   status: "needs_clarification" as const,
   understoodGoal: "Start a cleaning services business.",
@@ -124,7 +124,103 @@ describe("founder intent contracts", () => {
     expect(() => validateIntentInterpretation(result)).toThrow(/payload limit/);
   });
 
-  it("rejects unsupported interpretation fields rather than silently trusting them", () => {
+
+  it("rejects inherited authority and required fields on intake objects", () => {
+    const inherited = Object.create({
+      message: "Start a business",
+      conversationId: "conversation-1",
+      tenantId: "attacker-tenant",
+    }) as Record<string, unknown>;
+    expect(() => validateFounderIntentRequest(inherited)).toThrow(/plain JSON object/);
+  });
+
+  it("rejects class instances, dates, arrays, and null as request envelopes", () => {
+    class RequestEnvelope {
+      message = "Start a business";
+      conversationId = "conversation-1";
+    }
+    for (const value of [new RequestEnvelope(), new Date(), [], null]) {
+      expect(() => validateFounderIntentRequest(value)).toThrow(IntentContractValidationError);
+    }
+  });
+
+  it("rejects own prototype-pollution-shaped and symbol keys", () => {
+    const polluted = JSON.parse(
+      '{"message":"Start a business","conversationId":"c1","__proto__":{"tenantId":"attacker"}}',
+    ) as unknown;
+    expect(() => validateFounderIntentRequest(polluted)).toThrow(/unsupported fields/);
+
+    const symbolKeyed = {
+      message: "Start a business",
+      conversationId: "c1",
+      [Symbol("tenantId")]: "attacker",
+    };
+    expect(() => validateFounderIntentRequest(symbolKeyed)).toThrow(/valid JSON data/);
+  });
+
+  it("rejects accessor properties without executing their getter", () => {
+    let getterInvoked = false;
+    const request = {
+      conversationId: "c1",
+      get message() {
+        getterInvoked = true;
+        return "Start a business";
+      },
+    };
+    expect(() => validateFounderIntentRequest(request)).toThrow(/valid JSON data/);
+    expect(getterInvoked).toBe(false);
+  });
+
+  it("rejects sparse arrays, cycles, excessive nesting, and oversized JSON node graphs", () => {
+    const sparse = validClarification();
+    sparse.knownFacts[0]!.value = Array(1);
+    expect(() => validateIntentInterpretation(sparse)).toThrow(/Sparse arrays/);
+
+    const circularValue: Record<string, unknown> = {};
+    circularValue.self = circularValue;
+    const circular = validClarification();
+    circular.knownFacts[0]!.value = circularValue as never;
+    expect(() => validateIntentInterpretation(circular)).toThrow(/circular references/);
+
+    let nested: unknown = "leaf";
+    for (let depth = 0; depth < 40; depth += 1) nested = [nested];
+    const tooDeep = validClarification();
+    tooDeep.knownFacts[0]!.value = nested as never;
+    expect(() => validateIntentInterpretation(tooDeep)).toThrow(/maximum depth/);
+
+    const tooManyNodes = validClarification();
+    tooManyNodes.knownFacts[0]!.value = Array.from({ length: 10_001 }, () => null);
+    expect(() => validateIntentInterpretation(tooManyNodes)).toThrow(/node limit/);
+  });
+
+  it("rejects malformed interpretation envelopes and inherited interpretation fields", () => {
+    for (const value of [null, [], new Date(), Object.create({ schemaVersion: 1 })]) {
+      expect(() => validateIntentInterpretation(value)).toThrow(IntentContractValidationError);
+    }
+  });
+
+  it("rejects question choices on non-choice answer types and malformed fact origins", () => {
+    const questionWithChoices = validClarification();
+    questionWithChoices.questions[0]!.answerType = "text";
+    questionWithChoices.questions[0]!.choices = ["A", "B"];
+    expect(() => validateIntentInterpretation(questionWithChoices)).toThrow(/only valid for single_choice/);
+
+    const invalidOrigin = validClarification();
+    invalidOrigin.knownFacts[0]!.origin = "system" as never;
+    expect(() => validateIntentInterpretation(invalidOrigin)).toThrow(/origin must be/);
+  });
+
+  it("rejects invalid locale tags and unsupported primitive request values", () => {
+    expect(() => validateFounderIntentRequest({
+      message: "Start a business",
+      conversationId: "c1",
+      locale: "en--IN",
+    })).toThrow(/BCP-47/);
+    for (const value of ["message", 42, true, undefined]) {
+      expect(() => validateFounderIntentRequest(value)).toThrow(IntentContractValidationError);
+    }
+  });
+\n  it("rejects unsupported interpretation fields rather than silently trusting them", () => {
     const result = { ...validClarification(), tenantId: "tenant-from-model" };
     expect(() => validateIntentInterpretation(result)).toThrow(/unsupported fields/);
   });
