@@ -144,7 +144,7 @@ describe("BudgetedIntelligenceModelGateway", () => {
     const gateway = new BudgetedIntelligenceModelGateway(
       { providerId: "fake", async generate() { return { output: { ok: true }, usage: { costMicros: 40 } }; } },
       store,
-      async () => policy(),
+      async () => policy({ maxCostMicros: 50 }),
     );
     await expect(gateway.invoke(context(), "interpret_intent", { message: "hello" }))
       .rejects.toBeInstanceOf(IntelligenceBudgetExceededError);
