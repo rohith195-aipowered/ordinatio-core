@@ -103,6 +103,15 @@ describe("OperatorRecoveryService saga resume admission", () => {
       expect.objectContaining({ status: 409 }), [expect.any(String)], "rejected",
     );
     expect(ledger.acceptOperation).not.toHaveBeenCalled();
+    ledger.claim.mockResolvedValueOnce({
+      kind: "replay", response: { status: 409, payload: result.payload as unknown as Record<string, unknown> },
+    });
+    const replayed = await service.resumeSaga(context, {
+      idempotencyKey: "123e4567-e89b-42d3-a456-426614174002", runId: "run-a", reason: "run already settled",
+    });
+    expect(replayed).toEqual(result);
+    expect(execution.appendOperatorActionEventInTransaction).toHaveBeenCalledTimes(1);
+    expect(ledger.complete).toHaveBeenCalledTimes(1);
   });
 
   it("does not inspect or claim an idempotency key when authorization is denied", async () => {
