@@ -10,3 +10,4 @@ export * from "./db/postgres-recovery-projection-store.js";
 export * from "./db/postgres-operator-action-ledger.js";
 export * from "./core/operator-saga-resume-worker.js";
 
+export * from "./intelligence/index.js";
