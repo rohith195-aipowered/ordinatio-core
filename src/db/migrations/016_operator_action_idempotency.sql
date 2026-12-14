@@ -56,6 +56,29 @@ CREATE POLICY ordinatio_tenant_isolation ON ordinatio_operator_action_idempotenc
   USING (tenant_id=current_setting('ordinatio.tenant_id',true))
   WITH CHECK (tenant_id=current_setting('ordinatio.tenant_id',true));
 
+-- A runtime insert can create only an empty claim; lifecycle state is assigned by
+-- the transaction-aware ledger methods after the request has been claimed.
+CREATE OR REPLACE FUNCTION ordinatio_operator_action_insert_guard()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  IF NEW.state <> 'accepted' OR NEW.operation_id IS NOT NULL
+     OR NEW.response_status IS NOT NULL OR NEW.response_payload IS NOT NULL
+     OR NEW.operation_result_status IS NOT NULL OR NEW.operation_result_payload IS NOT NULL
+     OR NEW.result_event_ids <> '[]'::jsonb OR NEW.claim_generation <> 0
+     OR NEW.terminal_at IS NOT NULL OR NEW.response_redacted_at IS NOT NULL
+     OR NEW.lease_owner IS NOT NULL OR NEW.lease_expires_at IS NOT NULL
+     OR NEW.blocked_after_event_sequence IS NOT NULL OR NEW.completed_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Operator action idempotency rows must begin as empty accepted claims';
+  END IF;
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS ordinatio_operator_action_insert_guard_trigger
+  ON ordinatio_operator_action_idempotency;
+CREATE TRIGGER ordinatio_operator_action_insert_guard_trigger
+BEFORE INSERT ON ordinatio_operator_action_idempotency
+FOR EACH ROW EXECUTE FUNCTION ordinatio_operator_action_insert_guard();
+
 -- Immutable request identity and one-way response/tombstone transitions.
 CREATE OR REPLACE FUNCTION ordinatio_operator_action_identity_immutable()
 RETURNS trigger LANGUAGE plpgsql AS $$
@@ -127,7 +150,7 @@ BEGIN
     REVOKE INSERT,UPDATE,DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app;
     GRANT INSERT (
       tenant_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,
-      request_schema_version,request_hash,state,result_event_ids,claim_generation,created_at,updated_at
+      request_schema_version,request_hash
     ) ON ordinatio_operator_action_idempotency TO ordinatio_app;
     GRANT UPDATE (
       state,operation_id,response_status,response_payload,operation_result_status,
