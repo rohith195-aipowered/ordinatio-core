@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS ordinatio_intelligence_requests (
 
 CREATE INDEX IF NOT EXISTS ordinatio_intelligence_requests_window_idx
   ON ordinatio_intelligence_requests(tenant_id,principal_id,window_id,created_at);
+CREATE INDEX IF NOT EXISTS ordinatio_intelligence_requests_tenant_window_idx
+  ON ordinatio_intelligence_requests(tenant_id,window_id,created_at);
 
 CREATE OR REPLACE FUNCTION ordinatio_intelligence_tenant_budget_window_guard()
 RETURNS trigger LANGUAGE plpgsql AS $$
