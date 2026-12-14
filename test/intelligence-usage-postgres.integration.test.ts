@@ -27,9 +27,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
   });
 
   afterAll(async () => {
-    await adminPool.query("DELETE FROM ordinatio_intelligence_audit_events WHERE tenant_id=$1", [tenantId]);
-    await adminPool.query("DELETE FROM ordinatio_intelligence_requests WHERE tenant_id=$1", [tenantId]);
-    await adminPool.query("DELETE FROM ordinatio_intelligence_budget_windows WHERE tenant_id=$1", [tenantId]);
+    // Audit rows are intentionally append-only; this test uses a unique tenant namespace.
     if (appPool) await appPool.end();
     await adminPool.end();
   });
