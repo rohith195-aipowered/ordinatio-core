@@ -333,17 +333,20 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
     const reservation = request.reservation;
     const windowKey = `${reservation.tenantId}\u0000${reservation.principalId}\u0000${reservation.windowId}`;
     const window = this.windows.get(windowKey);
-    if (!window || window.reservedCostMicros < reservation.reservedCostMicros) {
+    const tenantWindow = this.tenantWindows.get(`${reservation.tenantId}\u0000${reservation.windowId}`);
+    if (!window || window.reservedCostMicros < reservation.reservedCostMicros ||
+        !tenantWindow || tenantWindow.reservedCostMicros < reservation.reservedCostMicros) {
       throw new Error("Intelligence budget reservation ledger is inconsistent.");
     }
-    window.reservedCostMicros -= reservation.reservedCostMicros;
-    window.settledCostMicros += settlement.actualCostMicros;
-    const tenantWindow = this.tenantWindows.get(`${reservation.tenantId}\u0000${reservation.windowId}`);
-    if (!tenantWindow || tenantWindow.reservedCostMicros < reservation.reservedCostMicros) {
-      throw new Error("Tenant intelligence budget reservation ledger is inconsistent.");
+    const principalSettled = window.settledCostMicros + settlement.actualCostMicros;
+    const tenantSettled = tenantWindow.settledCostMicros + settlement.actualCostMicros;
+    if (!Number.isSafeInteger(principalSettled) || !Number.isSafeInteger(tenantSettled)) {
+      throw new Error("Intelligence settled-cost counter exceeded the safe integer range.");
     }
+    window.reservedCostMicros -= reservation.reservedCostMicros;
+    window.settledCostMicros = principalSettled;
     tenantWindow.reservedCostMicros -= reservation.reservedCostMicros;
-    tenantWindow.settledCostMicros += settlement.actualCostMicros;
+    tenantWindow.settledCostMicros = tenantSettled;
     request.settlement = cloneAndFreezeJson(settlement);
     this.events.push(cloneAndFreezeJson({
       event: "request_settled",
