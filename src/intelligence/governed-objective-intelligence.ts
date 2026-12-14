@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
-import type { ExecutionPlan, Objective } from "../core/types.js";
+import type { ExecutionPlan } from "../core/types.js";
 import type { TenantContext } from "../core/tenant-identity.js";
 import { validateBusinessContextSelection } from "../core/business-context.js";
 import type { BusinessContextSelection } from "../core/business-context.js";
@@ -293,6 +293,15 @@ export class GovernedObjectiveIntelligence {
       successCriteria: [...objectiveDraft.successCriteria],
       ...(objectiveDraft.constraints ? { constraints: [...objectiveDraft.constraints] } : {}),
       ...(objectiveDraft.context ? { context: objectiveDraft.context } : {}),
+      provenance: {
+        schemaVersion: 1,
+        source: "governed_intelligence",
+        catalogueVersion: feasible.catalogueVersion,
+        assignments: feasible.assignments,
+        assumptions: [...interpretation.assumptions, ...feasible.assumptions],
+        unresolvedRisks: [...interpretation.unresolvedRisks, ...feasible.unresolvedRisks],
+        modelAudit: audit,
+      },
     };
     stage = "core_submission";
     try {
