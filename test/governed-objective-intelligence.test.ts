@@ -35,7 +35,12 @@ const budgetPolicy: IntelligenceBudgetPolicy = {
   timeoutMs: 1_000,
 };
 
-function setup(options: { clarification?: boolean; invalidProposal?: boolean; authorityInjection?: boolean } = {}) {
+function setup(options: {
+  clarification?: boolean;
+  invalidProposal?: boolean;
+  authorityInjection?: boolean;
+  mutateContextDuringPlanning?: boolean;
+} = {}) {
   const store = new MemoryExecutionStore();
   const contextStore = new MemoryBusinessContextStore("tenant-a");
   const catalogue = new SpecialistCatalogue("1.0.0", [{
@@ -146,6 +151,19 @@ function setup(options: { clarification?: boolean; invalidProposal?: boolean; au
         }, usage: { costMicros: 3 } };
       }
       const request = payload as { objectiveId: string };
+      if (options.mutateContextDuringPlanning) {
+        const fact = await factPromise;
+        await contextStore.reviseFact(fact.id, fact.version, {
+          entityType: "business",
+          entityId: "acme",
+          key: "service_area",
+          value: "Financial District",
+          source: { type: "user", reference: "onboarding:service-area-revised" },
+          status: "verified",
+          recordedBy: "founder-a",
+          requiredPermissions: ["business.profile.read"],
+        });
+      }
       return { output: options.invalidProposal ? {
         schemaVersion: 1,
         objectiveId: request.objectiveId,
@@ -261,6 +279,23 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(runEvents.find((event) => event.type === "run.created")?.payload).toMatchObject({
       objectiveProvenanceHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
+  });
+
+
+  it("blocks submission when Business Context changes after model planning but before Core snapshot persistence", async () => {
+    const state = setup({ mutateContextDuringPlanning: true });
+    const createRun = vi.spyOn(state.store, "createRun");
+    await state.host.start();
+    const result = await state.service.process({
+      request: { message: "Prepare a market brief for my cleaning business.", conversationId: "conversation-stale-context" },
+      idempotencyKey: "turn-stale-context",
+    });
+    expect(result).toMatchObject({
+      status: "blocked",
+      stage: "core_submission",
+      reason: "Business Context changed between governed planning and execution submission.",
+    });
+    expect(createRun).not.toHaveBeenCalled();
   });
 
   it("blocks unsupported capability proposals before creating any execution run", async () => {
