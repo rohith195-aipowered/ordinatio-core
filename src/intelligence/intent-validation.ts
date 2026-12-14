@@ -28,7 +28,18 @@ function fail(message: string): never {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function assertJsonPayload(value: unknown, label: string): string {
+  try {
+    return canonicalJson(value);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "invalid JSON value";
+    fail(`${label} is not valid JSON data: ${message}`);
+  }
 }
 
 function exactKeys(value: Record<string, unknown>, allowed: readonly string[], label: string): void {
@@ -52,7 +63,7 @@ function stringList(value: unknown, label: string, maxItems = MAX_LIST_ITEMS): a
 
 function assertBoundedPayload(value: unknown): void {
   let serialized: string;
-  try { serialized = canonicalJson(value); } catch { fail("Intent interpretation must contain only valid JSON values."); }
+  serialized = assertJsonPayload(value, "Intent interpretation");
   if (Buffer.byteLength(serialized, "utf8") > MAX_INTENT_PAYLOAD_BYTES) {
     fail(`Intent interpretation exceeds the ${MAX_INTENT_PAYLOAD_BYTES}-byte payload limit.`);
   }
@@ -132,6 +143,7 @@ function validateAssumption(value: unknown, label: string): void {
 /** Validate user-authored intake data and reject authority-bearing/unknown fields. */
 export function validateFounderIntentRequest(value: unknown): asserts value is FounderIntentRequest {
   if (!isRecord(value)) fail("Founder intent request must be an object.");
+  assertJsonPayload(value, "Founder intent request");
   exactKeys(value, ["message", "conversationId", "locale"], "Founder intent request");
   requiredString(value.message, "Founder intent request.message", MAX_MESSAGE_LENGTH);
   requiredString(value.conversationId, "Founder intent request.conversationId", MAX_CONVERSATION_ID_LENGTH);
@@ -145,7 +157,8 @@ export function validateFounderIntentRequest(value: unknown): asserts value is F
 
 /** Validate a model/adapter interpretation without granting it execution authority. */
 export function validateIntentInterpretation(value: unknown): asserts value is IntentInterpretation {
-  if (!isRecord(value)) fail("Intent interpretation must be an object.");
+  if (!isRecord(value)) fail("Intent interpretation must be a plain JSON object.");
+  assertJsonPayload(value, "Intent interpretation");
   if (value.schemaVersion !== 1) fail("Intent interpretation schemaVersion must be 1.");
 
   if (value.status === "needs_clarification") {
