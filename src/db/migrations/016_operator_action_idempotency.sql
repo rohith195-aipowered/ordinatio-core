@@ -51,6 +51,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ordinatio_operator_action_operation_uidx
 CREATE INDEX IF NOT EXISTS ordinatio_operator_action_runnable_idx
   ON ordinatio_operator_action_idempotency(tenant_id,available_at,updated_at,operation_id)
   WHERE action_type='resume_saga' AND state='in_progress' AND available_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ordinatio_operator_action_parked_idx
+  ON ordinatio_operator_action_idempotency(tenant_id,target_run_id,operation_id)
+  WHERE action_type='resume_saga' AND state='in_progress' AND available_at IS NULL AND lease_owner IS NULL;
 
 ALTER TABLE ordinatio_operator_action_idempotency ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ordinatio_operator_action_idempotency FORCE ROW LEVEL SECURITY;
