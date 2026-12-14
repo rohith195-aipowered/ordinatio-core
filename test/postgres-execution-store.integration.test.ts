@@ -219,6 +219,24 @@ integration("PostgresExecutionStore integration", () => {
       expect(await store.withTransaction(client=>ledger.wakeOperationsForRun(client,isolatedRunId))).toBe(1);
       expect(await store.withTransaction(client=>ledger.listRunnableOperations(client))).toContain(parkedOperationId);
 
+      const lateCompletionKey=crypto.randomUUID(),lateCompletionOperationId=crypto.randomUUID();
+      const lateCompletionIdentity={...operationIdentity,idempotencyKey:lateCompletionKey,requestHash:"9".repeat(64)};
+      await store.withTransaction(client=>ledger.claim(client,lateCompletionIdentity));
+      await store.withTransaction(client=>ledger.acceptOperation(client,lateCompletionKey,lateCompletionOperationId,
+        {status:202,payload:{action:"resume_saga",operationId:lateCompletionOperationId,runId:isolatedRunId,state:"accepted"}}));
+      const lateGeneration=await store.withTransaction(client=>ledger.claimOperation(client,lateCompletionKey,"worker-late",5000));
+      expect(lateGeneration).not.toBeNull();
+      const lateCheckpoint=await store.getJournalCheckpoint(isolatedRunId);
+      expect(await store.withTransaction(client=>ledger.blockOperation(client,lateCompletionKey,"worker-late",lateGeneration!,lateCheckpoint.sequence))).toBe(true);
+      expect(await store.withTransaction(client=>ledger.listRunnableOperations(client))).not.toContain(lateCompletionOperationId);
+      await store.appendRunEvent(isolatedRun,{
+        id:`${isolatedRunId}-late-saga-completed`,runId:isolatedRunId,type:"saga.completed",
+        occurredAt:new Date().toISOString(),subject:{type:"saga",id:isolatedRunId},
+        payload:{operationId:lateCompletionOperationId,status:"compensated"},
+      });
+      expect(await store.withTransaction(client=>ledger.wakeCompletedOperations(client))).toBe(1);
+      expect(await store.withTransaction(client=>ledger.listRunnableOperations(client))).toContain(lateCompletionOperationId);
+
       const runBId=`operator-ledger-tenant-b-${crypto.randomUUID()}`;
       const runB:RunRecord={...isolatedRun,id:runBId,objective:{...isolatedRun.objective,id:`obj-${runBId}`,tenantId:"tenant-b"}};
       await pool.query(
