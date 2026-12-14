@@ -140,6 +140,32 @@ integration("PostgresIntelligenceUsageStore integration", () => {
   });
 
 
+
+  it("enforces tenant-wide spend ceilings across distinct principals", async () => {
+    const first = reservation({
+      principalId: "founder-cost-a",
+      windowId: "tenant-cost-limit",
+      tenantMaxCostMicros: 30,
+      reservedCostMicros: 20,
+    });
+    await store.reserve(first);
+    await store.settle({
+      tenantId,
+      principalId: first.principalId,
+      requestId: first.requestId,
+      outcome: "succeeded",
+      actualCostMicros: 20,
+      completedAt: new Date().toISOString(),
+    });
+    const second = reservation({
+      principalId: "founder-cost-b",
+      windowId: "tenant-cost-limit",
+      tenantMaxCostMicros: 30,
+      reservedCostMicros: 25,
+    });
+    await expect(store.reserve(second)).rejects.toThrow(/Tenant intelligence spend ceiling/);
+  });
+
   it("enforces a tenant-wide quota across distinct principals", async () => {
     const first = reservation({
       principalId: "founder-a",
