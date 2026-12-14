@@ -52,8 +52,8 @@ export class PostgresOperatorActionLedger {
     const inserted = await client.query<{ idempotency_key: string }>(
       `INSERT INTO ordinatio_operator_action_idempotency
        (tenant_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,
-        request_schema_version,request_hash,state,result_event_ids,claim_generation,created_at,updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'accepted','[]'::jsonb,0,NOW(),NOW())
+        request_schema_version,request_hash)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (tenant_id,idempotency_key) DO NOTHING
        RETURNING idempotency_key`,
       [this.tenantId,identity.idempotencyKey,identity.actionType,identity.principalId,identity.targetRunId,
