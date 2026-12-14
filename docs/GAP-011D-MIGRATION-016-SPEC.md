@@ -56,11 +56,11 @@ Constraints and indexes:
 - Unique partial index on `(tenant_id, operation_id)` where operation_id is not null.
 - Check that lease owner and expiry are either both null or both non-null.
 - Check that terminal states have a terminal response and completion timestamp; nonterminal states cannot claim completion.
-- `terminal_at` is the authoritative closure timestamp, set only when the consequential action is durably terminal.
+- `terminal_at` is the authoritative closure timestamp, set by the database lifecycle trigger only when a saga operation transitions to terminal with a persisted operation result. Reconciliation request completion stamps `completed_at` but leaves `terminal_at` unset until the associated run/recovery work is actually settled.
 - `response_redacted_at` is nullable and records explicit response-payload redaction. It does not clear the key, request hash, principal, action, target, terminal outcome, terminal timestamp, or journal event references.
 - The row itself is the tombstone after redaction; do not move identity into a deletable side table or change the primary key.
 - Immutable identity trigger for tenant/key/action/principal/target/schema-version/request-hash/created-at.
-- Runtime role receives only the minimum SELECT/INSERT/UPDATE privileges required; no DELETE. Column-level restrictions prevent rewriting immutable identity.
+- Runtime role receives SELECT, identity-column-only INSERT, and lifecycle-column UPDATE privileges; no DELETE. New rows are forced to begin as empty `accepted` claims by a `BEFORE INSERT` guard. The runtime cannot directly set `terminal_at`, `completed_at`, response-redaction markers, or the initial operation/result payload.
 - ENABLE and FORCE ROW LEVEL SECURITY with tenant predicate using `current_setting('ordinatio.tenant_id', true)`.
 - No TTL index or expiry-driven deletion.
 
