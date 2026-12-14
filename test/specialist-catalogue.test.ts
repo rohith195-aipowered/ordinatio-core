@@ -28,6 +28,14 @@ describe("versioned specialist catalogue", () => {
     expect(() => catalogue.resolve("research.strategy", "")).toThrow(/non-empty/);
   });
 
+  it("keeps the backing catalogue map inaccessible at runtime", () => {
+    const catalogue = new SpecialistCatalogue("1.0.0", [runtimeSpecialist()]);
+    expect(Object.isFrozen(catalogue)).toBe(true);
+    expect(Object.hasOwn(catalogue, "definitions")).toBe(false);
+    expect(Reflect.get(catalogue, "definitions")).toBeUndefined();
+    expect(catalogue.resolve("research.strategy", "1.0.0").id).toBe("research.strategy");
+  });
+
   it("rejects duplicate specialist identities and duplicate exact capability bindings", () => {
     const definition = runtimeSpecialist();
     expect(() => new SpecialistCatalogue("1.0.0", [definition, definition])).toThrow(/already defined/);
