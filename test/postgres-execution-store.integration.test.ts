@@ -283,17 +283,19 @@ integration("PostgresExecutionStore integration", () => {
   });
 
   it("forces tenant RLS and prevents runtime deletion or identity mutation of operator idempotency rows", async () => {
-    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean;canUpdateHash:boolean;canUpdateAvailableAt:boolean;canUpdateTerminalAt:boolean;canInsertOperationId:boolean;canInsertResponsePayload:boolean}>(
+    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean;canUpdateHash:boolean;canUpdateAvailableAt:boolean;canUpdateTerminalAt:boolean;canInsertState:boolean;canInsertTerminalAt:boolean;canInsertOperationId:boolean;canInsertResponsePayload:boolean}>(
       `SELECT c.relrowsecurity AS rls,c.relforcerowsecurity AS forced,
         has_table_privilege('ordinatio_app',c.oid,'DELETE') AS "canDelete",
         has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','request_hash','UPDATE') AS "canUpdateHash",
         has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','available_at','UPDATE') AS "canUpdateAvailableAt",
         has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','terminal_at','UPDATE') AS "canUpdateTerminalAt",
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','state','INSERT') AS "canInsertState",
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','terminal_at','INSERT') AS "canInsertTerminalAt",
         has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','operation_id','INSERT') AS "canInsertOperationId",
         has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','response_payload','INSERT') AS "canInsertResponsePayload"
        FROM pg_class c WHERE c.relname='ordinatio_operator_action_idempotency'`);
     expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false,canUpdateHash:false,canUpdateAvailableAt:true,
-      canUpdateTerminalAt:false,canInsertOperationId:false,canInsertResponsePayload:false});
+      canUpdateTerminalAt:false,canInsertState:false,canInsertTerminalAt:false,canInsertOperationId:false,canInsertResponsePayload:false});
   });
 
   it("enforces tenant isolation in PostgreSQL for a non-superuser application role", async () => {
