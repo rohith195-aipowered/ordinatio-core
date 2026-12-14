@@ -331,7 +331,14 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
       throw new Error("Intelligence request reservation does not exist for this principal.");
     }
     if (request.settlement) {
-      if (canonicalJson(request.settlement) !== canonicalJson(settlement)) {
+      const existing = request.settlement;
+      const same = existing.outcome === settlement.outcome &&
+        existing.actualCostMicros === settlement.actualCostMicros &&
+        existing.outputHash === settlement.outputHash &&
+        existing.outputBytes === settlement.outputBytes &&
+        existing.inputTokens === settlement.inputTokens &&
+        existing.outputTokens === settlement.outputTokens;
+      if (!same) {
         throw new IntelligenceRequestConflictError("Intelligence request has already been settled with a different result.");
       }
       return;
