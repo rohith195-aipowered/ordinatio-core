@@ -65,10 +65,9 @@ export interface ContextSnapshotQuery extends BusinessFactQuery {
 export interface BusinessContextSelection {
   /** Exact fact IDs. An empty list intentionally selects no facts. */
   factIds?: string[];
-  /** Structured alternative; entityType and entityId must be supplied together. */
+  /** Structured alternative; all three fields identify one exact business fact. */
   entityType?: string;
   entityId?: string;
-  /** Optional exact fact key within the selected entity. */
   key?: string;
 }
 
@@ -106,17 +105,11 @@ export function validateBusinessContextSelection(value: unknown): BusinessContex
   }
 
   if (typeof record.entityType !== "string" || !record.entityType.trim() || record.entityType.length > 100 ||
-      typeof record.entityId !== "string" || !record.entityId.trim() || record.entityId.length > 256) {
-    throw new Error("Business Context selection requires exact factIds or both entityType and entityId.");
+      typeof record.entityId !== "string" || !record.entityId.trim() || record.entityId.length > 256 ||
+      typeof record.key !== "string" || !record.key.trim() || record.key.length > 200) {
+    throw new Error("Business Context selection requires exact factIds or an exact entityType, entityId, and key tuple.");
   }
-  if (record.key !== undefined && (typeof record.key !== "string" || !record.key.trim() || record.key.length > 200)) {
-    throw new Error("Business Context selection key must be a non-empty string of at most 200 characters.");
-  }
-  return Object.freeze({
-    entityType: record.entityType,
-    entityId: record.entityId,
-    ...(record.key === undefined ? {} : { key: record.key as string }),
-  });
+  return Object.freeze({ entityType: record.entityType, entityId: record.entityId, key: record.key });
 }
 
 export interface BusinessContextStore {
