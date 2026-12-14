@@ -214,10 +214,17 @@ export class OperatorRecoveryService {
       });
       if(claim.kind==="response_expired")throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED","The original response was redacted; this action will not be repeated.",410);
       if(claim.kind==="conflict")throw new OperatorActionError("IDEMPOTENCY_KEY_CONFLICT","This idempotency key belongs to a different operator action.",409);
-      if(claim.kind==="replay"||claim.kind==="in_progress")return {
-        status:claim.response.status as 202|409,
-        payload:claim.response.payload as unknown as OperatorSagaResumeAdmissionResult["payload"],
-      };
+      if(claim.kind==="replay"||claim.kind==="in_progress") {
+        if(claim.response.status===202) return {
+          status:202,
+          payload:claim.response.payload as unknown as Extract<OperatorSagaResumeAdmissionResult,{status:202}>["payload"],
+        };
+        if(claim.response.status===409) return {
+          status:409,
+          payload:claim.response.payload as unknown as Extract<OperatorSagaResumeAdmissionResult,{status:409}>["payload"],
+        };
+        throw new Error("Stored saga-resume admission response has an unsupported status.");
+      }
       await this.ledger.lockParkedOperationsForRun(client,request.runId);
       const run=await this.execution.getRunInTransaction(client,request.runId);
       if(!run)throw new OperatorActionError("NOT_FOUND","Run not found.",404);
