@@ -371,7 +371,7 @@ export class PostgresExecutionStore implements ExecutionStore {
         logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;
         status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;
         created_at:Date;updated_at:Date;
-      }>("SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2",[key,attempt]);
+      }>("SELECT * FROM ordinatio_capability_receipts WHERE tenant_id=$3 AND logical_key=$1 AND attempt=$2",[key,attempt,this.tenantId]);
       const row=result.rows[0];
       if(!row)throw new Error("Capability receipt could not be read after insertion.");
       if(row.payload_hash!==payloadHash||row.run_id!==runId||row.step_id!==stepId) {
@@ -500,9 +500,9 @@ export class PostgresExecutionStore implements ExecutionStore {
     try {
       const result = attempt === undefined
         ? await client.query<{ logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string; status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null; created_at: Date; updated_at: Date }>(
-            "SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 ORDER BY attempt DESC LIMIT 1", [key])
+            "SELECT * FROM ordinatio_capability_receipts WHERE tenant_id=$2 AND logical_key = $1 ORDER BY attempt DESC LIMIT 1", [key,this.tenantId])
         : await client.query<{ logical_key: string; attempt: number; run_id: string; step_id: string; payload_hash: string; status: CapabilityReceipt["status"]; result: CapabilityResult | null; error: string | null; created_at: Date; updated_at: Date }>(
-            "SELECT * FROM ordinatio_capability_receipts WHERE logical_key = $1 AND attempt = $2", [key, attempt]);
+            "SELECT * FROM ordinatio_capability_receipts WHERE tenant_id=$3 AND logical_key = $1 AND attempt = $2", [key, attempt,this.tenantId]);
       return result.rows[0] ? this.mapReceipt(result.rows[0]) : null;
     } finally { client.release(); }
   }
@@ -600,7 +600,7 @@ export class PostgresExecutionStore implements ExecutionStore {
   async getCapabilityReceiptInTransaction(client: TenantSqlClient, key: string, attempt?: number): Promise<CapabilityReceipt | null> {
     const result = attempt === undefined
       ? await client.query<{ logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;created_at:Date;updated_at:Date }>(
-          "SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 ORDER BY attempt DESC LIMIT 1",[key])
+          "SELECT * FROM ordinatio_capability_receipts WHERE tenant_id=$2 AND logical_key=$1 ORDER BY attempt DESC LIMIT 1",[key,this.tenantId])
       : await client.query<{ logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;created_at:Date;updated_at:Date }>(
           "SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2",[key,attempt]);
     return result.rows[0] ? this.mapReceipt(result.rows[0]) : null;
@@ -610,7 +610,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
-        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id = $1", [runId],
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE id = $1 AND tenant_id = $2", [runId,this.tenantId],
       );
       const row = result.rows[0];
       return row ? upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version)) : null;
@@ -621,7 +621,7 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
-        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE status IN ('running', 'awaiting_approval', 'interrupted', 'failed') ORDER BY updated_at",
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE tenant_id=$1 AND status IN ('running', 'awaiting_approval', 'interrupted', 'failed') ORDER BY updated_at", [this.tenantId],
       );
       return result.rows.map((row) => upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version)));
     } finally { client.release(); }
@@ -631,8 +631,8 @@ export class PostgresExecutionStore implements ExecutionStore {
     const client = await this.connect();
     try {
       const result = await client.query<{ sequence: string | null; event_id: string | null }>(
-        "SELECT MAX(sequence)::text AS sequence,(ARRAY_AGG(id ORDER BY sequence DESC))[1] AS event_id FROM ordinatio_execution_events WHERE run_id=$1",
-        [runId],
+        "SELECT MAX(sequence)::text AS sequence,(ARRAY_AGG(id ORDER BY sequence DESC))[1] AS event_id FROM ordinatio_execution_events WHERE run_id=$1 AND tenant_id=$2",
+        [runId,this.tenantId],
       );
       return { sequence: Number(result.rows[0]?.sequence ?? 0), eventId: result.rows[0]?.event_id ?? null };
     } finally { client.release(); }
@@ -653,8 +653,8 @@ export class PostgresExecutionStore implements ExecutionStore {
       }>(
         `SELECT id,run_id,sequence,event_type,occurred_at,recorded_at,schema_version,correlation_id,causation_id,
                 actor_type,actor_id,subject_type,subject_id,fencing_context,step_id,payload
-         FROM ordinatio_execution_events WHERE run_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3`,
-        [runId,afterSequence,limit+1],
+         FROM ordinatio_execution_events WHERE run_id=$1 AND tenant_id=$4 AND sequence>$2 ORDER BY sequence LIMIT $3`,
+        [runId,afterSequence,limit+1,this.tenantId],
       );
       const hasMore=result.rows.length>limit;
       const rows=result.rows.slice(0,limit);
@@ -685,8 +685,8 @@ export class PostgresExecutionStore implements ExecutionStore {
         `SELECT id, run_id, sequence, event_type, occurred_at, recorded_at, schema_version,
                 correlation_id, causation_id, actor_type, actor_id, subject_type, subject_id,
                 fencing_context, step_id, payload
-         FROM ordinatio_execution_events WHERE run_id = $1 ORDER BY sequence`,
-        [runId],
+         FROM ordinatio_execution_events WHERE run_id = $1 AND tenant_id = $2 ORDER BY sequence`,
+        [runId,this.tenantId],
       );
       return result.rows.map((row) => ({
         id: row.id, runId: row.run_id, sequence: Number(row.sequence), type: row.event_type,
