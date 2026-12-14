@@ -30,7 +30,7 @@ export interface OperatorActionResult {
   status: number;
   payload: {
     action: "reconcile_forward_step" | "reconcile_compensation";
-    runId: string; subjectId: string; outcome: OperatorResolution["outcome"];
+    runId: string; subjectId: string; outcome: OperatorResolution["outcome"] | "rejected";
     eventIds: string[]; updatedAt: string;
   };
 }
@@ -43,8 +43,8 @@ export interface OperatorAuditEntry {
   metadata: Record<string, string | number | boolean>;
 }
 export class OperatorActionError extends Error {
-  constructor(readonly code: "FORBIDDEN" | "NOT_FOUND" | "IDEMPOTENCY_KEY_CONFLICT" | "IDEMPOTENCY_RESPONSE_EXPIRED",
-    message: string, readonly status: number) { super(message); this.name = "OperatorActionError"; }
+  constructor(readonly code: "FORBIDDEN" | "NOT_FOUND" | "IDEMPOTENCY_KEY_CONFLICT" | "IDEMPOTENCY_RESPONSE_EXPIRED" | "ACTION_REJECTED",
+    message: string, readonly status: number, readonly reasonCode?: string) { super(message); this.name = "OperatorActionError"; }
 }
 function assertContext(context: OperatorContext, tenantId: string): void {
   if (context[OPERATOR_CONTEXT_BRAND] !== true || !context.principalId.trim() || context.tenantId !== tenantId) {
@@ -271,9 +271,9 @@ export class OperatorRecoveryService {
     }, async (client) => {
       const run = await this.execution.getRunInTransaction(client, request.runId);
       if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
-      if (run.objective.tenantId !== context.tenantId || run.status !== "interrupted") throw new Error("Only an interrupted run in the authenticated tenant can be reconciled.");
+      if (run.objective.tenantId !== context.tenantId || run.status !== "interrupted") throw new OperatorActionError("ACTION_REJECTED","Run is not in an interrupted state.",409,"run_not_interrupted");
       const step = run.steps.find((item) => item.step.id === request.stepId);
-      if (!step || step.status !== "interrupted") throw new Error("Only an interrupted step can be reconciled.");
+      if (!step || step.status !== "interrupted") throw new OperatorActionError("ACTION_REJECTED","Step is not in an interrupted state.",409,"step_not_interrupted");
       const originalAttempt = step.attempt ?? 1;
       const expectedRunUpdatedAt = run.updatedAt;
       run.updatedAt = new Date(Math.max(Date.now(), Date.parse(run.updatedAt) + 1)).toISOString();
@@ -315,16 +315,16 @@ export class OperatorRecoveryService {
       const run = await this.execution.getRunInTransaction(client, request.runId);
       if (!run) throw new OperatorActionError("NOT_FOUND", "Run not found.", 404);
       if (run.objective.tenantId !== context.tenantId || !["failed", "interrupted"].includes(run.status)) {
-        throw new Error("Only a failed or interrupted run in the authenticated tenant can reconcile compensation.");
+        throw new OperatorActionError("ACTION_REJECTED","Run is not recoverable for compensation reconciliation.",409,"run_not_recoverable_for_compensation");
       }
       const original = run.steps.find((item) => item.step.id === request.originalStepId);
-      if (!original || original.status !== "succeeded") throw new Error("The original forward step must be persisted as successful.");
+      if (!original || original.status !== "succeeded") throw new OperatorActionError("ACTION_REJECTED","The original forward step is not durably successful.",409,"forward_step_not_succeeded");
       const key = `${run.id}:${request.originalStepId}:compensation`;
       const currentReceipt = await this.execution.getCapabilityReceiptInTransaction(client, key);
       const retryingKnownFailure = request.resolution.outcome === "retry" && currentReceipt?.status === "failed";
       if (!currentReceipt || currentReceipt.stepId !== `${request.originalStepId}::compensation` ||
           (!["started", "uncertain"].includes(currentReceipt.status) && !retryingKnownFailure)) {
-        throw new Error("No reconcilable compensation receipt exists for this forward step.");
+        throw new OperatorActionError("ACTION_REJECTED","No reconcilable compensation receipt exists.",409,"compensation_receipt_not_reconcilable");
       }
       const expectedRunUpdatedAt = run.updatedAt;
       const event = createEvent(run,
@@ -356,7 +356,29 @@ export class OperatorRecoveryService {
         throw new OperatorActionError("IDEMPOTENCY_KEY_CONFLICT", "This idempotency key belongs to a different operator action.", 409);
       }
       if (claim.kind === "replay" || claim.kind === "in_progress") return fromStoredResponse(claim.response);
-      const result = await operation(client);
+      let result: OperatorActionResult;
+      try {
+        result = await operation(client);
+      } catch (error) {
+        if (!(error instanceof OperatorActionError) || error.code !== "ACTION_REJECTED") throw error;
+        const event = await this.execution.appendOperatorActionEventInTransaction(client, {
+          id: crypto.randomUUID(), runId: identity.targetRunId, type: "operator.action_rejected",
+          occurredAt: new Date().toISOString(),
+          actor: { type: "operator", id: context.principalId },
+          subject: { type: "run", id: identity.targetRunId },
+          payload: { operatorId: context.principalId, reasonCode: error.reasonCode ?? "operator_action_rejected" },
+        });
+        result = {
+          status: error.status,
+          payload: {
+            action: identity.actionType, runId: identity.targetRunId,
+            subjectId: identity.targetSubjectId, outcome: "rejected",
+            eventIds: [event.id], updatedAt: event.occurredAt,
+          },
+        };
+        await this.ledger.complete(client, identity.idempotencyKey, toStoredResponse(result), [event.id], "rejected");
+        return result;
+      }
       await this.ledger.complete(client, identity.idempotencyKey, toStoredResponse(result), result.payload.eventIds);
       return result;
     });
