@@ -26,6 +26,9 @@ import type {
   RunRecord,
 } from "../core/types.js";
 import { CapabilityRegistry } from "../core/capability-registry.js";
+import { assessIntelligencePlanFeasibility } from "../intelligence/plan-feasibility.js";
+import { validateSpecialistEnablement, type SpecialistCatalogue, type SpecialistIdentity } from "../intelligence/specialist-catalogue.js";
+import type { FeasibleIntelligencePlan } from "../intelligence/plan-feasibility.js";
 import { WorkerRuntime } from "../core/worker-runtime.js";
 import type { SagaRecoveryOutcome } from "../core/recovery.js";
 
@@ -58,6 +61,10 @@ export interface ReferenceHostOptions {
   /** Trusted operational availability resolver; degraded remains executable, disabled/unavailable fail closed. */
   capabilityAvailability?(context: TenantContext, capability: import("../core/types.js").Capability): Promise<CapabilityAvailability>;
   capabilities: CapabilityRegistration[];
+  /** Static application routing catalogue; required together with enabledSpecialists. */
+  specialistCatalogue?: SpecialistCatalogue;
+  /** Trusted tenant enablement overlay; never model supplied. */
+  enabledSpecialists?: readonly SpecialistIdentity[];
   planner: Planner;
   evaluator: Evaluator;
   policyEngine: PolicyEngine;
@@ -111,6 +118,12 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   }
   if (options.capabilities.some((capability) => capability.rateLimit) && !options.capabilityAdmissionStore) {
     throw new Error("A tenant-bound durable CapabilityAdmissionStore is required when capability rate limits are enabled.");
+  }
+  if ((options.specialistCatalogue === undefined) !== (options.enabledSpecialists === undefined)) {
+    throw new Error("Specialist catalogue and trusted enabled-specialist overlay must be configured together.");
+  }
+  if (options.specialistCatalogue && options.enabledSpecialists) {
+    validateSpecialistEnablement(options.specialistCatalogue, options.enabledSpecialists);
   }
   const registry = new CapabilityRegistry(options.capabilities);
   const orchestrator = new Orchestrator({
@@ -167,6 +180,8 @@ export function createReferenceHost(options: ReferenceHostOptions) {
 
   return {
     context,
+    businessContextEnabled: options.businessContextStore !== undefined,
+    ...(options.specialistCatalogue ? { catalogueVersion: options.specialistCatalogue.version } : {}),
 
     /** Run forward and saga recovery before accepting new work or claiming runs. */
     async start(): Promise<ReferenceHostStartup> {
@@ -199,6 +214,26 @@ export function createReferenceHost(options: ReferenceHostOptions) {
      * default planner. Tenant/principal and context snapshot remain host-owned;
      * Core revalidates the plan and applies every execution governance control.
      */
+    /** Deterministically validate an untrusted proposal against this host's exact registry. */
+    assessPlan(
+      proposal: unknown,
+      expectedObjectiveId: string,
+      expectedCriteria?: readonly string[],
+    ): FeasibleIntelligencePlan {
+      assertStarted();
+      if (!options.specialistCatalogue || !options.enabledSpecialists) {
+        throw new Error("A specialist catalogue and trusted tenant enablement overlay are required for governed plan assessment.");
+      }
+      return assessIntelligencePlanFeasibility({
+        proposal,
+        expectedObjectiveId,
+        catalogue: options.specialistCatalogue,
+        capabilityRegistry: registry,
+        enabledSpecialists: options.enabledSpecialists,
+        ...(expectedCriteria ? { expectedCriteria } : {}),
+      });
+    },
+
     async submitPlanned(
       submission: ObjectiveSubmission,
       plan: import("../core/types.js").ExecutionPlan,
