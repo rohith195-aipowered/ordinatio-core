@@ -116,12 +116,14 @@ function validateProposal(value: unknown, expectedObjectiveId: string): asserts 
     for (const field of ["id", "specialistId", "specialistVersion", "description", "capabilityId", "capabilityVersion"] as const) {
       requireString(candidate[field], `${label}.${field}`, field === "description" ? 4_096 : 256);
     }
-    if (taskIds.has(candidate.id)) throw new Error(`Intelligence plan proposal contains duplicate task id ${candidate.id}.`);
-    taskIds.add(candidate.id);
+    const taskId = candidate.id as string;
+    if (taskIds.has(taskId)) throw new Error(`Intelligence plan proposal contains duplicate task id ${taskId}.`);
+    taskIds.add(taskId);
     if (!isPlainRecord(candidate.input)) throw new Error(`${label}.input must be a plain JSON object.`);
     canonicalJson(candidate.input);
-    validateStringList(candidate.dependsOn, `${label}.dependsOn`, MAX_PLAN_STEPS, true);
-    if (candidate.dependsOn.includes(candidate.id)) throw new Error(`${label} cannot depend on itself.`);
+    const dependencies = candidate.dependsOn;
+    validateStringList(dependencies, `${label}.dependsOn`, MAX_PLAN_STEPS, true);
+    if (dependencies.includes(taskId)) throw new Error(`${label} cannot depend on itself.`);
     validateStringList(candidate.expectedEvidence, `${label}.expectedEvidence`, MAX_EVIDENCE_ITEMS);
   }
   for (const [index, candidate] of value.tasks.entries()) {
