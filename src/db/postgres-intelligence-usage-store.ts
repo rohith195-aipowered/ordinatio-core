@@ -90,6 +90,14 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
     try {
     await this.transactions.run(async (client) => {
       await client.query(
+        `INSERT INTO ordinatio_intelligence_tenant_budget_windows
+         (tenant_id,window_id,policy_id,policy_version,max_requests,max_cost_micros)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (tenant_id,window_id) DO NOTHING`,
+        [this.tenantId, request.windowId, request.policyId, request.policyVersion,
+          request.tenantMaxRequests, request.tenantMaxCostMicros],
+      );
+      await client.query(
         `INSERT INTO ordinatio_intelligence_budget_windows
          (tenant_id,principal_id,window_id,policy_id,policy_version,max_requests,max_cost_micros)
          VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -97,6 +105,21 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         [this.tenantId, request.principalId, request.windowId, request.policyId, request.policyVersion,
           request.maxRequests, request.maxCostMicros],
       );
+      const tenantSelected = await client.query<BudgetWindowRow>(
+        `SELECT policy_id,policy_version,max_requests,max_cost_micros,request_count,
+                reserved_cost_micros,settled_cost_micros
+         FROM ordinatio_intelligence_tenant_budget_windows
+         WHERE tenant_id=$1 AND window_id=$2
+         FOR UPDATE`,
+        [this.tenantId, request.windowId],
+      );
+      const tenantWindow = tenantSelected.rows[0];
+      if (!tenantWindow) throw new Error("Tenant intelligence budget window could not be initialized.");
+      if (tenantWindow.policy_id !== request.policyId || tenantWindow.policy_version !== request.policyVersion ||
+          integer(tenantWindow.max_requests, "tenant max_requests") !== request.tenantMaxRequests ||
+          integer(tenantWindow.max_cost_micros, "tenant max_cost_micros") !== request.tenantMaxCostMicros) {
+        throw new IntelligenceBudgetPolicyError("Tenant intelligence budget policy changed inside an existing billing window.");
+      }
       const selected = await client.query<BudgetWindowRow>(
         `SELECT policy_id,policy_version,max_requests,max_cost_micros,request_count,
                 reserved_cost_micros,settled_cost_micros
@@ -111,6 +134,15 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
           integer(window.max_requests, "max_requests") !== request.maxRequests ||
           integer(window.max_cost_micros, "max_cost_micros") !== request.maxCostMicros) {
         throw new IntelligenceBudgetPolicyError("Intelligence budget policy changed inside an existing billing window.");
+      }
+      const tenantRequestCount = integer(tenantWindow.request_count, "tenant request_count");
+      const tenantReserved = integer(tenantWindow.reserved_cost_micros, "tenant reserved_cost_micros");
+      const tenantSettled = integer(tenantWindow.settled_cost_micros, "tenant settled_cost_micros");
+      if (tenantRequestCount + 1 > request.tenantMaxRequests) {
+        throw new IntelligenceBudgetExceededError("Tenant intelligence request quota is exhausted for this billing window.");
+      }
+      if (tenantSettled + tenantReserved + request.reservedCostMicros > request.tenantMaxCostMicros) {
+        throw new IntelligenceBudgetExceededError("Tenant intelligence spend ceiling would be exceeded by this request.");
       }
       const requestCount = integer(window.request_count, "request_count");
       const reserved = integer(window.reserved_cost_micros, "reserved_cost_micros");
@@ -137,6 +169,14 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
              updated_at=NOW()
          WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3`,
         [this.tenantId, request.principalId, request.windowId, request.reservedCostMicros],
+      );
+      await client.query(
+        `UPDATE ordinatio_intelligence_tenant_budget_windows
+         SET request_count=request_count+1,
+             reserved_cost_micros=reserved_cost_micros+$3,
+             updated_at=NOW()
+         WHERE tenant_id=$1 AND window_id=$2`,
+        [this.tenantId, request.windowId, request.reservedCostMicros],
       );
       await client.query(
         `INSERT INTO ordinatio_intelligence_audit_events
@@ -172,6 +212,15 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       const requestIdentity = identity.rows[0];
       if (!requestIdentity) throw new Error("Intelligence request reservation does not exist.");
 
+      const tenantWindow = await client.query<BudgetWindowRow>(
+        `SELECT policy_id,policy_version,max_requests,max_cost_micros,request_count,
+                reserved_cost_micros,settled_cost_micros
+         FROM ordinatio_intelligence_tenant_budget_windows
+         WHERE tenant_id=$1 AND window_id=$2
+         FOR UPDATE`,
+        [this.tenantId, requestIdentity.window_id],
+      );
+      if (!tenantWindow.rows[0]) throw new Error("Tenant intelligence budget window is missing during settlement.");
       const window = await client.query<BudgetWindowRow>(
         `SELECT policy_id,policy_version,max_requests,max_cost_micros,request_count,
                 reserved_cost_micros,settled_cost_micros
@@ -226,6 +275,14 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
              updated_at=NOW()
          WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3`,
         [this.tenantId, request.principal_id, request.window_id, reservation, settlement.actualCostMicros],
+      );
+      await client.query(
+        `UPDATE ordinatio_intelligence_tenant_budget_windows
+         SET reserved_cost_micros=reserved_cost_micros-$3,
+             settled_cost_micros=settled_cost_micros+$4,
+             updated_at=NOW()
+         WHERE tenant_id=$1 AND window_id=$2`,
+        [this.tenantId, request.window_id, reservation, settlement.actualCostMicros],
       );
       const event: IntelligenceAuditEvent = {
         event: "request_settled",
