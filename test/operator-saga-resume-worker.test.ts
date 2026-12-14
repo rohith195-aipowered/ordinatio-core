@@ -33,14 +33,15 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
     listRunnableOperations: vi.fn(async () => [operation.operationId]),
     wakeCompletedOperations: vi.fn(async () => 0),
   };
+  const nextSequence = () => Math.max(0, ...events.map((event) => typeof event.sequence === "number" ? event.sequence : 0)) + 1;
   const resume = vi.fn(async (_store: unknown, request: Record<string, unknown>) => {
     events.push({
-      id: "saga-start-event", runId: "run-a", sequence: events.length + 1, type: "saga.started",
+      id: "saga-start-event", runId: "run-a", sequence: nextSequence(), type: "saga.started",
       payload: { operationId: request.operationId, trigger: "operator_reconciliation" },
     });
     events.push({
       id: result.status === "compensated" ? "saga-completed-event" : "saga-interrupted-event",
-      runId: "run-a", sequence: events.length + 1,
+      runId: "run-a", sequence: nextSequence(),
       type: result.status === "compensated" ? "saga.completed" : "saga.interrupted",
       payload: { status: result.status, operationId: request.operationId },
     });
