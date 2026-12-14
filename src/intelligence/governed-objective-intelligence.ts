@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
 import type { ExecutionPlan } from "../core/types.js";
 import type { TenantContext } from "../core/tenant-identity.js";
-import { hashBusinessContextContent, validateBusinessContextSelection } from "../core/business-context.js";
+import { BusinessContextChangedError, hashBusinessContextContent, validateBusinessContextSelection } from "../core/business-context.js";
 import type { BusinessContextSelection } from "../core/business-context.js";
 import type { ContextSnapshot, RunRecord } from "../core/types.js";
 import type { ObjectiveSubmission } from "../examples/reference-host.js";
@@ -167,9 +167,11 @@ function blocked(
   error: unknown,
   audit: GovernedModelAuditReference[],
 ): GovernedObjectiveResult {
-  const reason = stage === "context_selection" || stage === "core_submission"
-    ? "Trusted host infrastructure could not complete this step; no successful submission is confirmed."
-    : error instanceof Error ? error.message : "Governed objective processing failed.";
+  const reason = error instanceof BusinessContextChangedError
+    ? error.message
+    : stage === "context_selection" || stage === "core_submission"
+      ? "Trusted host infrastructure could not complete this step; no successful submission is confirmed."
+      : error instanceof Error ? error.message : "Governed objective processing failed.";
   return {
     status: "blocked",
     correlationId,
