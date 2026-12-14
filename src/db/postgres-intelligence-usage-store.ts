@@ -156,6 +156,7 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
 
   async settle(settlement: IntelligenceRequestSettlement): Promise<void> {
     if (settlement.tenantId !== this.tenantId) throw new Error("Intelligence settlement tenant does not match the PostgreSQL usage store.");
+    requireString(settlement.principalId, "Intelligence settlement principalId");
     if (!Number.isSafeInteger(settlement.actualCostMicros) || settlement.actualCostMicros < 0) {
       throw new Error("Actual intelligence cost must be a non-negative safe integer.");
     }
@@ -165,8 +166,8 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       // the same order, preventing duplicate-request/settlement deadlocks.
       const identity = await client.query<{ principal_id: string; window_id: string }>(
         `SELECT principal_id,window_id FROM ordinatio_intelligence_requests
-         WHERE tenant_id=$1 AND request_id=$2::uuid`,
-        [this.tenantId, settlement.requestId],
+         WHERE tenant_id=$1 AND request_id=$2::uuid AND principal_id=$3`,
+        [this.tenantId, settlement.requestId, settlement.principalId],
       );
       const requestIdentity = identity.rows[0];
       if (!requestIdentity) throw new Error("Intelligence request reservation does not exist.");
@@ -190,9 +191,9 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
                 principal_id,window_id,reserved_cost_micros,correlation_id,operation,provider,model,
                 prompt_version,request_hash,input_bytes
          FROM ordinatio_intelligence_requests
-         WHERE tenant_id=$1 AND request_id=$2::uuid
+         WHERE tenant_id=$1 AND request_id=$2::uuid AND principal_id=$3
          FOR UPDATE`,
-        [this.tenantId, settlement.requestId],
+        [this.tenantId, settlement.requestId, settlement.principalId],
       );
       const request = locked.rows[0];
       if (!request) throw new Error("Intelligence request reservation disappeared during settlement.");
