@@ -156,7 +156,7 @@ function validateObjectiveDraft(value: unknown): GovernedObjectiveDraft {
       throw new Error("Objective draft context exceeds the 32 KiB limit.");
     }
   }
-  return cloneAndFreezeJson(value);
+  return cloneAndFreezeJson(value) as GovernedObjectiveDraft;
 }
 
 function blocked(
