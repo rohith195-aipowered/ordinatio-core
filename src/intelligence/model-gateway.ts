@@ -412,7 +412,7 @@ export class BudgetedIntelligenceModelGateway {
           actualCostMicros: policy.maxRequestCostMicros,
           completedAt: this.now().toISOString(),
         });
-      } catch (settlementError) {
+      } catch {
         throw new IntelligenceAuditPersistenceError("Provider call failed and conservative budget settlement could not be confirmed.");
       }
       if (timedOut) throw error;
@@ -455,6 +455,7 @@ export class BudgetedIntelligenceModelGateway {
     try {
       await this.usageStore.settle({
         tenantId: context.tenantId,
+        principalId: context.principalId,
         requestId: context.requestId,
         outcome,
         actualCostMicros: validUsage ? actualCost : policy.maxRequestCostMicros,
