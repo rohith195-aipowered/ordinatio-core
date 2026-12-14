@@ -477,6 +477,7 @@ export class Orchestrator {
         businessContextContentHash: safeObjective.businessContext.contentHash,
       } : {}),
       ...(budgetPolicy ? { resourceBudget: budgetPolicy } : {}),
+      ...(safeObjective.provenance ? { objectiveProvenanceHash: hashCapabilityPayload(safeObjective.provenance) } : {}),
     });
 
     let activeCapabilitySlot: CapabilitySlotReservation | undefined;
