@@ -412,7 +412,10 @@ export class Orchestrator {
     proposedPlan: ExecutionPlan,
     contextSelection?: BusinessContextSelection,
   ): Promise<RunRecord> {
-    return this.runWithPlanSource(objective, { plan: proposedPlan, contextSelection });
+    return this.runWithPlanSource(objective, {
+      plan: proposedPlan,
+      ...(contextSelection === undefined ? {} : { contextSelection }),
+    });
   }
 
   private async runWithPlanSource(
