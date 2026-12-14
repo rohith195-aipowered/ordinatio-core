@@ -301,10 +301,7 @@ export class GovernedObjectiveIntelligence {
         objective: objectiveDraft,
         interpretation,
         ...(selection ? { contextSelection: selection } : {}),
-        ...(contextSnapshot ? {
-          businessContextFacts: modelContextFacts,
-          businessContextFactsHash: contextFactsHash,
-        } : {}),
+        ...(contextSnapshot ? { businessContextFacts: modelContextFacts } : {}),
         catalogueVersion: host.catalogueVersion,
       });
     } catch (error) {
