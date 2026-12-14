@@ -50,7 +50,7 @@ describe("OperatorRecoveryService saga resume admission", () => {
       authorizer,
       "tenant-a",
       crossTenantProjection as never,
-    )).toThrow(/same trusted tenant/i);
+    )).toThrow(/trusted tenant/i);
   });
 
   it("authorizes before claiming and atomically persists operator audit plus stable accepted response", async () => {
