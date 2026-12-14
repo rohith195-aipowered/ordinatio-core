@@ -1,0 +1,455 @@
+import { createHash } from "node:crypto";
+import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
+
+export type IntelligenceModelOperation =
+  | "interpret_intent"
+  | "compose_objective"
+  | "propose_plan";
+
+export type IntelligenceCallOutcome =
+  | "succeeded"
+  | "provider_error"
+  | "timed_out"
+  | "invalid_output"
+  | "budget_overrun";
+
+export interface IntelligenceModelContext {
+  tenantId: string;
+  principalId: string;
+  correlationId: string;
+  /** Stable across retries of the same logical operation. */
+  requestId: string;
+}
+
+export interface IntelligenceBudgetPolicy {
+  policyId: string;
+  policyVersion: string;
+  windowId: string;
+  allowedModels: string[];
+  modelByOperation: Record<IntelligenceModelOperation, string>;
+  promptVersionByOperation: Record<IntelligenceModelOperation, string>;
+  maxRequests: number;
+  maxCostMicros: number;
+  maxRequestCostMicros: number;
+  maxInputBytes: number;
+  maxOutputBytes: number;
+  timeoutMs: number;
+}
+
+export interface IntelligenceModelUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  /** Provider-reported USD microdollars. Missing usage is charged at the reservation. */
+  costMicros?: number;
+}
+
+export interface IntelligenceModelAdapter {
+  readonly providerId: string;
+  generate(input: {
+    operation: IntelligenceModelOperation;
+    model: string;
+    promptVersion: string;
+    payload: unknown;
+    signal: AbortSignal;
+  }): Promise<{ output: unknown; usage?: IntelligenceModelUsage }>;
+}
+
+export interface IntelligenceRequestReservation {
+  tenantId: string;
+  principalId: string;
+  correlationId: string;
+  requestId: string;
+  operation: IntelligenceModelOperation;
+  provider: string;
+  model: string;
+  promptVersion: string;
+  windowId: string;
+  policyId: string;
+  policyVersion: string;
+  requestHash: string;
+  inputBytes: number;
+  reservedCostMicros: number;
+  maxRequests: number;
+  maxCostMicros: number;
+  createdAt: string;
+}
+
+export interface IntelligenceRequestSettlement {
+  tenantId: string;
+  requestId: string;
+  outcome: IntelligenceCallOutcome;
+  actualCostMicros: number;
+  outputHash?: string;
+  outputBytes?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  completedAt: string;
+}
+
+export interface IntelligenceUsageStore {
+  /** Atomically reserve request quota and spend before the provider is invoked. */
+  reserve(request: IntelligenceRequestReservation): Promise<void>;
+  /** Settle once; implementations must preserve the reservation if settlement fails. */
+  settle(request: IntelligenceRequestSettlement): Promise<void>;
+}
+
+export interface IntelligenceAuditEvent {
+  event: "request_reserved" | "request_settled";
+  tenantId: string;
+  principalId: string;
+  correlationId: string;
+  requestId: string;
+  operation: IntelligenceModelOperation;
+  provider: string;
+  model: string;
+  promptVersion: string;
+  requestHash: string;
+  inputBytes: number;
+  reservedCostMicros: number;
+  outcome?: IntelligenceCallOutcome;
+  actualCostMicros?: number;
+  outputHash?: string;
+  outputBytes?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  recordedAt: string;
+}
+
+export class IntelligenceBudgetExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IntelligenceBudgetExceededError";
+  }
+}
+
+export class IntelligenceModelTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IntelligenceModelTimeoutError";
+  }
+}
+
+export class IntelligenceAuditPersistenceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IntelligenceAuditPersistenceError";
+  }
+}
+
+function requireString(value: unknown, label: string, max = 256): asserts value is string {
+  if (typeof value !== "string" || !value.trim() || value.length > max) {
+    throw new Error(`${label} must be a non-empty string no longer than ${max} characters.`);
+  }
+}
+
+function requireSafeInteger(value: unknown, label: string, minimum = 0): asserts value is number {
+  if (!Number.isSafeInteger(value) || (value as number) < minimum) {
+    throw new Error(`${label} must be a safe integer greater than or equal to ${minimum}.`);
+  }
+}
+
+function validatePolicy(policy: IntelligenceBudgetPolicy): void {
+  requireString(policy.policyId, "Intelligence policy id");
+  requireString(policy.policyVersion, "Intelligence policy version");
+  requireString(policy.windowId, "Intelligence budget window id");
+  if (!Array.isArray(policy.allowedModels) || policy.allowedModels.length === 0 ||
+      policy.allowedModels.some((model) => typeof model !== "string" || !model.trim()) ||
+      new Set(policy.allowedModels).size !== policy.allowedModels.length) {
+    throw new Error("Intelligence policy must allow at least one unique model.");
+  }
+  for (const operation of ["interpret_intent", "compose_objective", "propose_plan"] as const) {
+    requireString(policy.modelByOperation[operation], `modelByOperation.${operation}`);
+    requireString(policy.promptVersionByOperation[operation], `promptVersionByOperation.${operation}`);
+    if (!policy.allowedModels.includes(policy.modelByOperation[operation])) {
+      throw new Error(`Model ${policy.modelByOperation[operation]} is not in the intelligence allowlist.`);
+    }
+  }
+  requireSafeInteger(policy.maxRequests, "Intelligence maxRequests", 1);
+  requireSafeInteger(policy.maxCostMicros, "Intelligence maxCostMicros", 1);
+  requireSafeInteger(policy.maxRequestCostMicros, "Intelligence maxRequestCostMicros", 1);
+  requireSafeInteger(policy.maxInputBytes, "Intelligence maxInputBytes", 1);
+  requireSafeInteger(policy.maxOutputBytes, "Intelligence maxOutputBytes", 1);
+  requireSafeInteger(policy.timeoutMs, "Intelligence timeoutMs", 1);
+  if (policy.maxRequestCostMicros > policy.maxCostMicros) {
+    throw new Error("Per-request intelligence reservation cannot exceed the total window budget.");
+  }
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function requestKey(tenantId: string, requestId: string): string {
+  return `${tenantId}\u0000${requestId}`;
+}
+
+/**
+ * In-memory reference implementation for tests and local development.
+ * Production hosts should use a durable tenant-RLS implementation.
+ */
+export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
+  private readonly windows = new Map<string, {
+    policyId: string;
+    policyVersion: string;
+    maxRequests: number;
+    maxCostMicros: number;
+    requestCount: number;
+    reservedCostMicros: number;
+    settledCostMicros: number;
+  }>();
+  private readonly requests = new Map<string, {
+    reservation: IntelligenceRequestReservation;
+    settlement?: IntelligenceRequestSettlement;
+  }>();
+  private readonly events: IntelligenceAuditEvent[] = [];
+
+  async reserve(request: IntelligenceRequestReservation): Promise<void> {
+    const key = requestKey(request.tenantId, request.requestId);
+    if (this.requests.has(key)) throw new Error("Intelligence request id has already been used; provider replay is forbidden.");
+    const windowKey = `${request.tenantId}\u0000${request.principalId}\u0000${request.windowId}`;
+    let window = this.windows.get(windowKey);
+    if (!window) {
+      window = {
+        policyId: request.policyId,
+        policyVersion: request.policyVersion,
+        maxRequests: request.maxRequests,
+        maxCostMicros: request.maxCostMicros,
+        requestCount: 0,
+        reservedCostMicros: 0,
+        settledCostMicros: 0,
+      };
+      this.windows.set(windowKey, window);
+    }
+    if (window.policyId !== request.policyId || window.policyVersion !== request.policyVersion ||
+        window.maxRequests !== request.maxRequests || window.maxCostMicros !== request.maxCostMicros) {
+      throw new Error("Intelligence budget policy changed inside an existing billing window.");
+    }
+    if (window.requestCount + 1 > window.maxRequests) {
+      throw new IntelligenceBudgetExceededError("Intelligence request quota is exhausted for this billing window.");
+    }
+    if (window.settledCostMicros + window.reservedCostMicros + request.reservedCostMicros > window.maxCostMicros) {
+      throw new IntelligenceBudgetExceededError("Intelligence spend ceiling would be exceeded by this request.");
+    }
+    window.requestCount += 1;
+    window.reservedCostMicros += request.reservedCostMicros;
+    this.requests.set(key, { reservation: cloneAndFreezeJson(request) });
+    this.events.push(cloneAndFreezeJson({
+      event: "request_reserved",
+      tenantId: request.tenantId,
+      principalId: request.principalId,
+      correlationId: request.correlationId,
+      requestId: request.requestId,
+      operation: request.operation,
+      provider: request.provider,
+      model: request.model,
+      promptVersion: request.promptVersion,
+      requestHash: request.requestHash,
+      inputBytes: request.inputBytes,
+      reservedCostMicros: request.reservedCostMicros,
+      recordedAt: request.createdAt,
+    }));
+  }
+
+  async settle(settlement: IntelligenceRequestSettlement): Promise<void> {
+    const key = requestKey(settlement.tenantId, settlement.requestId);
+    const request = this.requests.get(key);
+    if (!request) throw new Error("Intelligence request reservation does not exist.");
+    if (request.settlement) {
+      if (canonicalJson(request.settlement) !== canonicalJson(settlement)) {
+        throw new Error("Intelligence request has already been settled with a different result.");
+      }
+      return;
+    }
+    requireSafeInteger(settlement.actualCostMicros, "Actual intelligence cost");
+    const reservation = request.reservation;
+    const windowKey = `${reservation.tenantId}\u0000${reservation.principalId}\u0000${reservation.windowId}`;
+    const window = this.windows.get(windowKey);
+    if (!window || window.reservedCostMicros < reservation.reservedCostMicros) {
+      throw new Error("Intelligence budget reservation ledger is inconsistent.");
+    }
+    window.reservedCostMicros -= reservation.reservedCostMicros;
+    window.settledCostMicros += settlement.actualCostMicros;
+    request.settlement = cloneAndFreezeJson(settlement);
+    this.events.push(cloneAndFreezeJson({
+      event: "request_settled",
+      tenantId: reservation.tenantId,
+      principalId: reservation.principalId,
+      correlationId: reservation.correlationId,
+      requestId: reservation.requestId,
+      operation: reservation.operation,
+      provider: reservation.provider,
+      model: reservation.model,
+      promptVersion: reservation.promptVersion,
+      requestHash: reservation.requestHash,
+      inputBytes: reservation.inputBytes,
+      reservedCostMicros: reservation.reservedCostMicros,
+      outcome: settlement.outcome,
+      actualCostMicros: settlement.actualCostMicros,
+      ...(settlement.outputHash ? { outputHash: settlement.outputHash } : {}),
+      ...(settlement.outputBytes === undefined ? {} : { outputBytes: settlement.outputBytes }),
+      ...(settlement.inputTokens === undefined ? {} : { inputTokens: settlement.inputTokens }),
+      ...(settlement.outputTokens === undefined ? {} : { outputTokens: settlement.outputTokens }),
+      recordedAt: settlement.completedAt,
+    }));
+  }
+
+  listAuditEvents(tenantId?: string): IntelligenceAuditEvent[] {
+    return this.events
+      .filter((event) => tenantId === undefined || event.tenantId === tenantId)
+      .map((event) => cloneAndFreezeJson(event));
+  }
+}
+
+/**
+ * Provider-neutral gateway. It reserves quota/spend before every call and
+ * writes hash/usage-only audit records; raw prompts and outputs are not stored.
+ */
+export class BudgetedIntelligenceModelGateway {
+  constructor(
+    private readonly adapter: IntelligenceModelAdapter,
+    private readonly usageStore: IntelligenceUsageStore,
+    private readonly resolvePolicy: (identity: { tenantId: string; principalId: string }) => Promise<IntelligenceBudgetPolicy>,
+    private readonly now: () => Date = () => new Date(),
+  ) {
+    requireString(adapter.providerId, "Intelligence provider id");
+  }
+
+  async invoke(
+    context: IntelligenceModelContext,
+    operation: IntelligenceModelOperation,
+    payload: unknown,
+  ): Promise<{ output: unknown; requestHash: string; resultHash: string; provider: string; model: string }> {
+    requireString(context.tenantId, "Intelligence tenant id");
+    requireString(context.principalId, "Intelligence principal id");
+    requireString(context.correlationId, "Intelligence correlation id");
+    requireString(context.requestId, "Intelligence request id");
+    const policy = await this.resolvePolicy({ tenantId: context.tenantId, principalId: context.principalId });
+    validatePolicy(policy);
+    const model = policy.modelByOperation[operation];
+    const promptVersion = policy.promptVersionByOperation[operation];
+    const encodedInput = canonicalJson(payload);
+    const inputBytes = Buffer.byteLength(encodedInput, "utf8");
+    if (inputBytes > policy.maxInputBytes) throw new Error("Intelligence model input exceeds the configured byte limit.");
+    const requestHash = sha256(canonicalJson({ operation, model, promptVersion, payload }));
+    const createdAt = this.now().toISOString();
+    await this.usageStore.reserve({
+      ...context,
+      operation,
+      provider: this.adapter.providerId,
+      model,
+      promptVersion,
+      windowId: policy.windowId,
+      policyId: policy.policyId,
+      policyVersion: policy.policyVersion,
+      requestHash,
+      inputBytes,
+      reservedCostMicros: policy.maxRequestCostMicros,
+      maxRequests: policy.maxRequests,
+      maxCostMicros: policy.maxCostMicros,
+      createdAt,
+    });
+
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let providerResult: { output: unknown; usage?: IntelligenceModelUsage };
+    try {
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => {
+          controller.abort();
+          reject(new IntelligenceModelTimeoutError("Intelligence provider call exceeded its configured timeout."));
+        }, policy.timeoutMs);
+      });
+      providerResult = await Promise.race([
+        this.adapter.generate({
+          operation,
+          model,
+          promptVersion,
+          payload: cloneAndFreezeJson(payload),
+          signal: controller.signal,
+        }),
+        timeoutPromise,
+      ]);
+    } catch (error) {
+      const timedOut = error instanceof IntelligenceModelTimeoutError;
+      try {
+        await this.usageStore.settle({
+          tenantId: context.tenantId,
+          requestId: context.requestId,
+          outcome: timedOut ? "timed_out" : "provider_error",
+          actualCostMicros: policy.maxRequestCostMicros,
+          completedAt: this.now().toISOString(),
+        });
+      } catch (settlementError) {
+        throw new IntelligenceAuditPersistenceError(
+          `Provider call failed and conservative budget settlement could not be persisted: ${settlementError instanceof Error ? settlementError.message : String(settlementError)}`,
+        );
+      }
+      throw error;
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+
+    let encodedOutput: string;
+    try {
+      encodedOutput = canonicalJson(providerResult.output);
+    } catch (error) {
+      const actualCost = providerResult.usage?.costMicros ?? policy.maxRequestCostMicros;
+      await this.usageStore.settle({
+        tenantId: context.tenantId,
+        requestId: context.requestId,
+        outcome: "invalid_output",
+        actualCostMicros: Number.isSafeInteger(actualCost) && actualCost >= 0 ? actualCost : policy.maxRequestCostMicros,
+        completedAt: this.now().toISOString(),
+      });
+      throw new Error(`Intelligence provider returned non-JSON output: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const outputBytes = Buffer.byteLength(encodedOutput, "utf8");
+    const usage = providerResult.usage;
+    const validUsage = usage === undefined ||
+      ((usage.costMicros === undefined || (Number.isSafeInteger(usage.costMicros) && usage.costMicros >= 0)) &&
+       (usage.inputTokens === undefined || (Number.isSafeInteger(usage.inputTokens) && usage.inputTokens >= 0)) &&
+       (usage.outputTokens === undefined || (Number.isSafeInteger(usage.outputTokens) && usage.outputTokens >= 0)));
+    const actualCost = usage?.costMicros ?? policy.maxRequestCostMicros;
+    const resultHash = sha256(encodedOutput);
+    const outputValid = validUsage && outputBytes <= policy.maxOutputBytes;
+    const outcome: IntelligenceCallOutcome = !outputValid
+      ? "invalid_output"
+      : actualCost > policy.maxRequestCostMicros ? "budget_overrun" : "succeeded";
+    await this.usageStore.settle({
+      tenantId: context.tenantId,
+      requestId: context.requestId,
+      outcome,
+      actualCostMicros: validUsage ? actualCost : policy.maxRequestCostMicros,
+      outputHash: resultHash,
+      outputBytes,
+      ...(usage?.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+      ...(usage?.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+      completedAt: this.now().toISOString(),
+    });
+    if (!outputValid) {
+      throw new Error(outputBytes > policy.maxOutputBytes
+        ? "Intelligence provider output exceeds the configured byte limit."
+        : "Intelligence provider usage metadata is invalid.");
+    }
+    if (actualCost > policy.maxRequestCostMicros) {
+      throw new IntelligenceBudgetExceededError("Provider-reported model cost exceeded the reserved per-request ceiling; further inference is blocked.");
+    }
+    return {
+      output: cloneAndFreezeJson(providerResult.output),
+      requestHash,
+      resultHash,
+      provider: this.adapter.providerId,
+      model,
+    };
+  }
+}
+
+/** Stable UUID-shaped request identities make provider retries fail closed. */
+export function deriveIntelligenceRequestId(idempotencyKey: string, operation: IntelligenceModelOperation): string {
+  requireString(idempotencyKey, "Intelligence idempotency key", 256);
+  const hex = sha256(`${idempotencyKey}\u0000${operation}`).slice(0, 32).split("");
+  hex[12] = "5";
+  hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  const value = hex.join("");
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
