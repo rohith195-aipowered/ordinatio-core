@@ -6,7 +6,6 @@ import {
   MemoryIntelligenceUsageStore,
   type IntelligenceBudgetPolicy,
   type IntelligenceModelAdapter,
-  type IntelligenceModelOperation,
 } from "../src/intelligence/model-gateway.js";
 
 const policy = (overrides: Partial<IntelligenceBudgetPolicy> = {}): IntelligenceBudgetPolicy => ({
