@@ -459,15 +459,30 @@ GAP-012 is complete only when:
 - CI passes on the final PR head, with evidence recorded.
 - Documentation accurately distinguishes implemented behavior from future product scope.
 
-## 15. Open design decisions before implementation
+## 15. Resolved design decisions
 
-These decisions require explicit resolution during design review:
+The five design decisions below are resolved and govern implementation. They are not pending review items.
 
-1. Whether the context-selection hook belongs directly in `ReferenceHostOptions` or in a separate application service injected by the host. Preference: separate service unless a Core change is essential.
-2. Whether the first specialist catalogue is static configuration or tenant-versioned persistence. Preference: static, version-controlled configuration for the first vertical slice.
-3. Whether the initial planner returns the existing `ExecutionPlan` directly or an enriched `IntelligencePlanProposal` that is converted after feasibility checks. Preference: enriched proposal, then deterministic conversion.
-4. The exact model gateway and intelligence audit persistence contract. Preference: provider-neutral adapter, no vendor-specific dependency in Core.
-5. The minimum clarification fields for the cleaning-startup scenario. Keep them adaptive; do not force a long generic business questionnaire.
+1. **Context-selection boundary — separate application service.** Implement a trusted application-layer context-selection service and inject it into the host/application integration. Do not add intent interpretation or selection policy to Core. The service receives trusted tenant/principal identity and a bounded objective draft; authorization and fact visibility are still enforced by the authoritative Business Context store. Exact selected facts are rechecked before snapshot persistence. No model-generated permissions or caller-supplied snapshots are accepted.
+
+2. **Specialist catalogue — static, version-controlled configuration initially.** The first vertical slice uses a small static catalogue with explicit catalogue version and exact capability ID/version bindings. Tenant-specific enablement is an authorization/configuration overlay supplied by trusted host code, not a mutable model-selected catalogue. Move to tenant-versioned persistence only when operational requirements justify it.
+
+3. **Plan representation — enriched proposal followed by deterministic conversion.** The intelligence layer emits an `IntelligencePlanProposal`. A deterministic feasibility gate resolves exact specialist and capability bindings, validates capability input schemas and dependency structure, and constructs the existing Core `ExecutionPlan`. The LLM never constructs authoritative risk, permission, approval, cost, timeout, rate, or concurrency metadata. Core revalidates the converted plan.
+
+4. **Model gateway and audit — provider-neutral application boundary.** Model calls go through a host-owned provider-neutral gateway interface. A separate intelligence budget policy enforces tenant/principal quotas, per-request spend ceilings, model allowlists, input/output bounds, and timeouts before provider calls. The host persists append-only intelligence audit records containing correlation ID, tenant/principal identity, provider/model identifier, prompt/template version, usage/cost, timestamps, outcome classification, and request/result hashes. Raw prompts and outputs are not retained by default; any retention is explicit, minimized, and governed by application policy. This accounting is separate from Core execution capability budgets and the Core execution journal.
+
+5. **Clarification — adaptive and decision-driven.** No fixed mandatory questionnaire. The interpreter asks only questions whose answers materially change objective scope, constraints, risk, or feasibility. For the cleaning-startup example, candidate dimensions are target customer, service model, launch geography, available capital, and desired launch scope; the interpreter may ask fewer or sequence them across turns. Partial answers are valid. User-stated facts, inferences, assumptions, missing information, and conflicts remain distinct. An assumption requiring confirmation prevents a `ready_for_objective` result when it materially affects safe objective formation.
+
+## 16. GAP-012A contract decisions
+
+GAP-012A introduces application-layer TypeScript contracts and deterministic validation only.
+
+- Intake requests contain user-authored message content and a conversation correlation identifier. Tenant and principal identity are deliberately absent and must be supplied by a trusted host in later slices.
+- Interpretation results are a discriminated union: `needs_clarification` or `ready_for_objective`. A clarification result cannot be treated as an executable objective.
+- Extracted facts identify whether they were explicitly user-stated or inferred. Inferences do not become verified Business Context facts.
+- Conflicts reference the fact identifiers involved; assumptions remain explicit and cannot be silently promoted to facts.
+- Validation is deterministic, bounded, rejects unknown/authority-bearing request fields, rejects malformed JSON values, enforces unique identifiers and valid conflict references, and returns immutable validated interpretation data.
+- GAP-012A does not call an LLM, persist conversational sessions, select Business Context, compose Core objectives, invoke capabilities, or create execution runs.
 
 ## 16. Architecture invariants
 
