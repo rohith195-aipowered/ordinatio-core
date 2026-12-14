@@ -27,7 +27,7 @@ export interface IntelligencePlanTaskProposal {
   input: Record<string, unknown>;
   dependsOn: string[];
   expectedEvidence: string[];
-  coversCriteria: string[];
+  coversCriteria?: string[];
 }
 
 export interface IntelligencePlanProposal {
@@ -130,7 +130,9 @@ function validateProposal(value: unknown, expectedObjectiveId: string): asserts 
     validateStringList(dependencies, `${label}.dependsOn`, MAX_PLAN_STEPS, true);
     if (dependencies.includes(taskId)) throw new Error(`${label} cannot depend on itself.`);
     validateStringList(candidate.expectedEvidence, `${label}.expectedEvidence`, MAX_EVIDENCE_ITEMS);
-    validateStringList(candidate.coversCriteria, `${label}.coversCriteria`, MAX_TEXT_ITEMS);
+    if (candidate.coversCriteria !== undefined) {
+      validateStringList(candidate.coversCriteria, `${label}.coversCriteria`, MAX_TEXT_ITEMS);
+    }
   }
   for (const [index, candidate] of value.tasks.entries()) {
     const task = candidate as IntelligencePlanTaskProposal;
@@ -195,7 +197,7 @@ export function assessIntelligencePlanFeasibility(input: {
     const expected = new Set(input.expectedCriteria);
     const covered = new Set<string>();
     for (const task of proposal.tasks) {
-      for (const criterion of task.coversCriteria) {
+      for (const criterion of task.coversCriteria ?? []) {
         if (!expected.has(criterion)) throw new Error(`Task ${task.id} references unknown objective criterion: ${criterion}.`);
         covered.add(criterion);
       }
@@ -225,7 +227,7 @@ export function assessIntelligencePlanFeasibility(input: {
       capabilityId: capability.id,
       capabilityVersion: capability.version,
       expectedEvidence: [...task.expectedEvidence],
-      coversCriteria: [...task.coversCriteria],
+      coversCriteria: [...(task.coversCriteria ?? [])],
     });
     return {
       id: task.id,
