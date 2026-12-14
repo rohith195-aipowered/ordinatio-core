@@ -56,6 +56,7 @@ const proposal = (overrides: Partial<IntelligencePlanProposal> = {}): Intelligen
     input: { topic: "Hyderabad home services" },
     dependsOn: [],
     expectedEvidence: ["A sourced competitor brief"],
+    coversCriteria: ["Market brief delivered"],
   }],
   assumptions: [],
   unresolvedRisks: [],
@@ -100,6 +101,7 @@ describe("intelligence plan feasibility", () => {
       capabilityId: "research.brief",
       capabilityVersion: "1.2.0",
       expectedEvidence: ["A sourced competitor brief"],
+      coversCriteria: ["Market brief delivered"],
     }]);
     expect(result.assumptions).toEqual([]);
     expect(result.unresolvedRisks).toEqual([]);
@@ -325,6 +327,28 @@ describe("intelligence plan feasibility", () => {
     expect(result.unresolvedRisks).toEqual(unresolvedRisks);
     expect(Object.isFrozen(result.assumptions[0])).toBe(true);
     expect(Object.isFrozen(result.unresolvedRisks)).toBe(true);
+  });
+
+  it("requires every objective success criterion to be covered by at least one task", () => {
+    const state = setup();
+    const args = {
+      proposal: proposal(),
+      expectedObjectiveId: "objective-1",
+      catalogue: state.catalogue,
+      capabilityRegistry: state.registry,
+      enabledSpecialists: state.enabledSpecialists,
+    };
+    expect(() => assessIntelligencePlanFeasibility({
+      ...args, expectedCriteria: ["Market brief delivered", "Pricing model validated"],
+    })).toThrow(/do not cover objective success criteria: Pricing model validated/);
+    expect(() => assessIntelligencePlanFeasibility({
+      ...args,
+      proposal: proposal({ tasks: [{ ...proposal().tasks[0]!, coversCriteria: ["unrelated"] }] }),
+      expectedCriteria: ["Market brief delivered"],
+    })).toThrow(/unknown objective criterion/);
+    expect(assessIntelligencePlanFeasibility({
+      ...args, expectedCriteria: ["Market brief delivered"],
+    }).assignments[0]?.coversCriteria).toEqual(["Market brief delivered"]);
   });
 
 });
