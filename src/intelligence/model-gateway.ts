@@ -137,6 +137,13 @@ export class DuplicateIntelligenceRequestError extends Error {
   }
 }
 
+export class IntelligenceRequestConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IntelligenceRequestConflictError";
+  }
+}
+
 export class IntelligenceBudgetPolicyError extends Error {
   constructor(message: string) {
     super(message);
@@ -325,7 +332,7 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
     }
     if (request.settlement) {
       if (canonicalJson(request.settlement) !== canonicalJson(settlement)) {
-        throw new Error("Intelligence request has already been settled with a different result.");
+        throw new IntelligenceRequestConflictError("Intelligence request has already been settled with a different result.");
       }
       return;
     }
