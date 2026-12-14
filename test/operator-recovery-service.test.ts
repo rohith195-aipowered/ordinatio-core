@@ -71,7 +71,7 @@ describe("OperatorRecoveryService saga resume admission", () => {
 
   it("does not invoke resource authorization or disclose status for a missing operation", async () => {
     const { service, ledger, authorizer } = createService();
-    ledger.getOperation.mockResolvedValueOnce(null);
+    ledger.getOperation.mockResolvedValueOnce(null as never);
     await expect(service.getSagaResumeOperationStatus(context, "missing-operation"))
       .rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
     expect(authorizer.authorize).not.toHaveBeenCalled();
