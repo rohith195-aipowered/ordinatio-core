@@ -111,6 +111,18 @@ describe("founder intent contracts", () => {
     expect(() => validateIntentInterpretation(result)).toThrow(/valid bounded JSON value/);
   });
 
+
+  it("rejects an interpretation whose aggregate serialized payload exceeds the bound", () => {
+    const result = validClarification();
+    result.knownFacts = Array.from({ length: 100 }, (_, index) => ({
+      id: `fact-${index}`,
+      key: `key-${index}`,
+      value: "x".repeat(4_096),
+      origin: "user_stated",
+    }));
+    expect(() => validateIntentInterpretation(result)).toThrow(/payload limit/);
+  });
+
   it("rejects unsupported interpretation fields rather than silently trusting them", () => {
     const result = { ...validClarification(), tenantId: "tenant-from-model" };
     expect(() => validateIntentInterpretation(result)).toThrow(/unsupported fields/);
