@@ -101,6 +101,8 @@ describe("intelligence plan feasibility", () => {
       capabilityVersion: "1.2.0",
       expectedEvidence: ["A sourced competitor brief"],
     }]);
+    expect(result.assumptions).toEqual([]);
+    expect(result.unresolvedRisks).toEqual([]);
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(result.plan.steps[0]!.input)).toBe(true);
     expect(state.cap.execute).not.toHaveBeenCalled();
@@ -301,6 +303,28 @@ describe("intelligence plan feasibility", () => {
       capabilityRegistry: state.registry,
       enabledSpecialists: state.enabledSpecialists,
     })).toThrow(/No capability registered with id: operations.schedule/);
+  });
+
+  it("preserves non-blocking assumptions and unresolved risks for governed review", () => {
+    const state = setup();
+    const assumptions = [{
+      id: "market-size",
+      statement: "The initial serviceable market is concentrated in the selected area.",
+      rationale: "A planning assumption pending research.",
+      requiresConfirmation: false,
+    }];
+    const unresolvedRisks = ["Worker availability may constrain launch capacity."];
+    const result = assessIntelligencePlanFeasibility({
+      proposal: proposal({ assumptions, unresolvedRisks }),
+      expectedObjectiveId: "objective-1",
+      catalogue: state.catalogue,
+      capabilityRegistry: state.registry,
+      enabledSpecialists: state.enabledSpecialists,
+    });
+    expect(result.assumptions).toEqual(assumptions);
+    expect(result.unresolvedRisks).toEqual(unresolvedRisks);
+    expect(Object.isFrozen(result.assumptions[0])).toBe(true);
+    expect(Object.isFrozen(result.unresolvedRisks)).toBe(true);
   });
 
 });
