@@ -1,2 +1,5 @@
 export * from "./intent-contracts.js";
 export * from "./intent-validation.js";
+
+export * from "./specialist-catalogue.js";
+export * from "./plan-feasibility.js";

@@ -3,7 +3,7 @@
 **Status:** Proposed technical design  
 **Date:** 2026-12-14  
 **Target:** Bridge founder intent and business context to the existing ORDINATIO Core execution boundary.  
-**Implementation status:** GAP-012A is merged. GAP-012B trusted intent-aware context selection is in implementation; GAP-012C–012E remain unimplemented.
+**Implementation status:** GAP-012A and GAP-012B are merged. GAP-012C specialist catalogue and deterministic feasibility gate are in implementation; GAP-012D–012E remain unimplemented.
 
 ## 1. Executive decision
 
@@ -500,7 +500,24 @@ GAP-012B adds an optional trusted application selector at the reference-host bou
 
 GAP-012B does not add semantic search, an LLM provider, conversational session persistence, or execution authority to the selector. Provider-backed interpretation and intent-to-objective composition remain later slices.
 
-## 18. Architecture invariants
+
+## 19. GAP-012C implementation contract
+
+GAP-012C adds only the application-level specialist routing catalogue and deterministic feasibility gate:
+
+- The catalogue is static, version-controlled configuration with its own semantic version.
+- Each specialist has an exact specialist ID/version, domain, description, execution mode, and a list of exact capability ID/version bindings.
+- Specialist metadata does not duplicate capability schemas, permissions, risk, side-effect, timeout, cost, rate, concurrency, idempotency, or availability metadata. Those remain authoritative in `CapabilityRegistry` and trusted host policy.
+- A tenant enablement overlay is supplied separately by trusted application code as exact specialist ID/version identities. No model-generated or proposal-supplied enablement is accepted.
+- A proposal is bounded JSON and contains an objective ID, rationale, tasks, explicit assumptions, and unresolved risks. Each task names an exact specialist version and exact capability version, input, dependencies, and expected evidence.
+- The gate rejects unknown fields, malformed JSON, authority-bearing proposal data, mismatched objective IDs, unconfirmed assumptions, duplicate IDs, missing dependencies, cycles, and empty evidence expectations.
+- Every catalogue binding is preflighted against an exact registered capability version; stale or missing references anywhere in the static catalogue fail closed. Every task must then resolve to a tenant-enabled specialist in `runtime_capability` mode, match one of its exact declared bindings, and pass that capability's registered input schema.
+- The gate converts accepted tasks into the existing Core `ExecutionPlan`. Compatibility risk fields are copied only from trusted capability metadata (or conservatively set to high); approval remains determined by Core policy, never by proposal flags.
+- The result includes the catalogue version, a bounded specialist/capability assignment trace, and preserves assumptions and unresolved risks for the governed application layer; it does not silently discard them. It does not execute capabilities, create runs, call models, or authorize external actions.
+
+Planning-only specialists may exist in the catalogue for later coordination use, but cannot be assigned to runtime execution tasks by this gate. No automatic latest-version selection or capability fallback is allowed.
+
+## 20. Architecture invariants
 
 - Central governance with specialist execution remains the accepted AD-001 architecture.
 - Core owns authoritative execution state and all consequential-action gates.
