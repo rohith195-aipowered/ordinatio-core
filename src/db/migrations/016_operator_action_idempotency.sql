@@ -34,7 +34,10 @@ CREATE TABLE IF NOT EXISTS ordinatio_operator_action_idempotency (
   CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL)),
   CHECK (operation_id IS NULL OR action_type='resume_saga'),
   CHECK ((operation_result_status IS NULL) = (operation_result_payload IS NULL)),
-  CHECK (action_type <> 'resume_saga' OR state NOT IN ('completed','rejected','failed') OR
+  CHECK (action_type <> 'resume_saga' OR state NOT IN ('completed','failed') OR
+    (operation_id IS NOT NULL AND operation_result_status IS NOT NULL
+      AND operation_result_payload IS NOT NULL AND terminal_at IS NOT NULL)),
+  CHECK (action_type <> 'resume_saga' OR state <> 'rejected' OR operation_id IS NULL OR
     (operation_result_status IS NOT NULL AND operation_result_payload IS NOT NULL AND terminal_at IS NOT NULL)),
   CHECK (state <> 'in_progress' OR
     (action_type='resume_saga' AND operation_id IS NOT NULL AND response_status IS NOT NULL AND response_payload IS NOT NULL)),
