@@ -169,6 +169,7 @@ export function validateIntentInterpretation(value: unknown): asserts value is I
         fail(`Conflict ${conflict.id} references a fact that is not present in knownFacts.`);
       }
     }
+    assertBoundedPayload(value);
     return;
   }
 
@@ -187,6 +188,7 @@ export function validateIntentInterpretation(value: unknown): asserts value is I
       fail("A ready interpretation cannot contain assumptions that still require confirmation.");
     }
     stringList(value.unresolvedRisks, "unresolvedRisks");
+    assertBoundedPayload(value);
     return;
   }
 
