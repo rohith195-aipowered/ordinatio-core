@@ -32,7 +32,7 @@ const budgetPolicy: IntelligenceBudgetPolicy = {
   timeoutMs: 1_000,
 };
 
-function setup(options: { clarification?: boolean; invalidProposal?: boolean } = {}) {
+function setup(options: { clarification?: boolean; invalidProposal?: boolean; authorityInjection?: boolean } = {}) {
   const store = new MemoryExecutionStore();
   const contextStore = new MemoryBusinessContextStore("tenant-a");
   const catalogue = new SpecialistCatalogue("1.0.0", [{
@@ -74,7 +74,7 @@ function setup(options: { clarification?: boolean; invalidProposal?: boolean } =
       return { summary: "Research brief produced", output: { brief: `Research for ${input.topic as string}` }, usage: { costMicros: 1 } };
     },
   };
-  const planner: Planner = { async createPlan() { throw new Error("Default planner must not be invoked by governed submission."); } };
+  const planner: Planner = { createPlan: vi.fn(async () => { throw new Error("Default planner must not be invoked by governed submission."); }) };
   const evaluator: Evaluator = {
     async evaluate() {
       return { passed: true, satisfiedCriteria: ["Market brief delivered"], unmetCriteria: [], explanation: "The research capability returned a brief." };
@@ -134,6 +134,7 @@ function setup(options: { clarification?: boolean; invalidProposal?: boolean } =
           successCriteria: ["Market brief delivered"],
           constraints: ["Use synthetic business data"],
           context: { launchArea: "Hyderabad" },
+          ...(options.authorityInjection ? { tenantId: "attacker-tenant", requestedBy: "attacker-principal" } : {}),
         }, usage: { costMicros: 3 } };
       }
       const request = payload as { objectiveId: string };
@@ -234,7 +235,7 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(result.unresolvedRisks).toContain("Worker availability may constrain launch capacity.");
     expect(result.audit).toHaveLength(3);
     expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective", "propose_plan"]);
-    expect(state.planner).not.toHaveBeenCalled();
+    expect(state.planner.createPlan).not.toHaveBeenCalled();
     expect(state.usageStore.listAuditEvents().filter((event) => event.event === "request_reserved")).toHaveLength(3);
     expect((await state.store.listEvents(result.run.id)).map((event) => event.type)).toContain("policy.allowed");
   });
@@ -267,12 +268,14 @@ describe("GovernedObjectiveIntelligence", () => {
   });
 
   it("rejects model attempts to inject tenant or principal authority into objective composition", async () => {
-    const state = setup();
-    const raw = state.service;
-    const result = await raw.process({
+    const state = setup({ authorityInjection: true });
+    await state.host.start();
+    const result = await state.service.process({
       request: { message: "Prepare a market brief.", conversationId: "conversation-5" },
       idempotencyKey: "turn-authority",
     });
-    expect(result.status).toBe("submitted");
+    expect(result).toMatchObject({ status: "blocked", stage: "objective_composition" });
+    expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective"]);
+    expect(await state.store.listEvents("objective-governed-1")).toEqual([]);
   });
 });
