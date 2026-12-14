@@ -15,6 +15,21 @@ CREATE TABLE IF NOT EXISTS ordinatio_intelligence_budget_windows (
   PRIMARY KEY (tenant_id,principal_id,window_id)
 );
 
+CREATE TABLE IF NOT EXISTS ordinatio_intelligence_tenant_budget_windows (
+  tenant_id TEXT NOT NULL,
+  window_id TEXT NOT NULL CHECK (length(btrim(window_id)) > 0),
+  policy_id TEXT NOT NULL CHECK (length(btrim(policy_id)) > 0),
+  policy_version TEXT NOT NULL CHECK (length(btrim(policy_version)) > 0),
+  max_requests BIGINT NOT NULL CHECK (max_requests > 0),
+  max_cost_micros BIGINT NOT NULL CHECK (max_cost_micros > 0),
+  request_count BIGINT NOT NULL DEFAULT 0 CHECK (request_count >= 0),
+  reserved_cost_micros BIGINT NOT NULL DEFAULT 0 CHECK (reserved_cost_micros >= 0),
+  settled_cost_micros BIGINT NOT NULL DEFAULT 0 CHECK (settled_cost_micros >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id,window_id)
+);
+
 CREATE TABLE IF NOT EXISTS ordinatio_intelligence_requests (
   tenant_id TEXT NOT NULL,
   request_id UUID NOT NULL,
@@ -42,12 +57,50 @@ CREATE TABLE IF NOT EXISTS ordinatio_intelligence_requests (
   PRIMARY KEY (tenant_id,request_id),
   FOREIGN KEY (tenant_id,principal_id,window_id)
     REFERENCES ordinatio_intelligence_budget_windows(tenant_id,principal_id,window_id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id,window_id)
+    REFERENCES ordinatio_intelligence_tenant_budget_windows(tenant_id,window_id) ON DELETE RESTRICT,
   CHECK ((state='reserved' AND outcome IS NULL AND actual_cost_micros IS NULL AND completed_at IS NULL)
       OR (state='settled' AND outcome IS NOT NULL AND actual_cost_micros IS NOT NULL AND completed_at IS NOT NULL))
 );\n\nCREATE OR REPLACE FUNCTION ordinatio_intelligence_budget_window_guard()\nRETURNS trigger LANGUAGE plpgsql AS $$\nDECLARE\n  expected_requests BIGINT;\n  expected_reserved BIGINT;\n  expected_settled BIGINT;\nBEGIN\n  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id\n     OR NEW.principal_id IS DISTINCT FROM OLD.principal_id\n     OR NEW.window_id IS DISTINCT FROM OLD.window_id\n     OR NEW.policy_id IS DISTINCT FROM OLD.policy_id\n     OR NEW.policy_version IS DISTINCT FROM OLD.policy_version\n     OR NEW.max_requests IS DISTINCT FROM OLD.max_requests\n     OR NEW.max_cost_micros IS DISTINCT FROM OLD.max_cost_micros\n     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN\n    RAISE EXCEPTION 'Intelligence budget window policy identity is immutable';\n  END IF;\n  SELECT COUNT(*),\n         COALESCE(SUM(CASE WHEN state='reserved' THEN reserved_cost_micros ELSE 0 END),0),\n         COALESCE(SUM(CASE WHEN state='settled' THEN actual_cost_micros ELSE 0 END),0)\n    INTO expected_requests,expected_reserved,expected_settled\n    FROM ordinatio_intelligence_requests\n   WHERE tenant_id=NEW.tenant_id AND principal_id=NEW.principal_id AND window_id=NEW.window_id;\n  IF NEW.request_count <> expected_requests\n     OR NEW.reserved_cost_micros <> expected_reserved\n     OR NEW.settled_cost_micros <> expected_settled THEN\n    RAISE EXCEPTION 'Intelligence budget counters must equal the durable request ledger';\n  END IF;\n  RETURN NEW;\nEND;\n$$;\nDROP TRIGGER IF EXISTS ordinatio_intelligence_budget_window_guard_trigger\n  ON ordinatio_intelligence_budget_windows;\nCREATE TRIGGER ordinatio_intelligence_budget_window_guard_trigger\nBEFORE UPDATE ON ordinatio_intelligence_budget_windows\nFOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_budget_window_guard();\n
 
 CREATE INDEX IF NOT EXISTS ordinatio_intelligence_requests_window_idx
   ON ordinatio_intelligence_requests(tenant_id,principal_id,window_id,created_at);
+
+CREATE OR REPLACE FUNCTION ordinatio_intelligence_tenant_budget_window_guard()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  expected_requests BIGINT;
+  expected_reserved BIGINT;
+  expected_settled BIGINT;
+BEGIN
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.window_id IS DISTINCT FROM OLD.window_id
+     OR NEW.policy_id IS DISTINCT FROM OLD.policy_id
+     OR NEW.policy_version IS DISTINCT FROM OLD.policy_version
+     OR NEW.max_requests IS DISTINCT FROM OLD.max_requests
+     OR NEW.max_cost_micros IS DISTINCT FROM OLD.max_cost_micros
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Tenant intelligence budget window policy identity is immutable';
+  END IF;
+  SELECT COUNT(*),
+         COALESCE(SUM(CASE WHEN state='reserved' THEN reserved_cost_micros ELSE 0 END),0),
+         COALESCE(SUM(CASE WHEN state='settled' THEN actual_cost_micros ELSE 0 END),0)
+    INTO expected_requests,expected_reserved,expected_settled
+    FROM ordinatio_intelligence_requests
+   WHERE tenant_id=NEW.tenant_id AND window_id=NEW.window_id;
+  IF NEW.request_count <> expected_requests
+     OR NEW.reserved_cost_micros <> expected_reserved
+     OR NEW.settled_cost_micros <> expected_settled THEN
+    RAISE EXCEPTION 'Tenant intelligence budget counters must equal the durable request ledger';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS ordinatio_intelligence_tenant_budget_window_guard_trigger
+  ON ordinatio_intelligence_tenant_budget_windows;
+CREATE TRIGGER ordinatio_intelligence_tenant_budget_window_guard_trigger
+BEFORE UPDATE ON ordinatio_intelligence_tenant_budget_windows
+FOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_tenant_budget_window_guard();
 
 CREATE TABLE IF NOT EXISTS ordinatio_intelligence_audit_events (
   tenant_id TEXT NOT NULL,
@@ -62,6 +115,8 @@ CREATE TABLE IF NOT EXISTS ordinatio_intelligence_audit_events (
   CHECK ((sequence=1 AND event_type='request_reserved') OR (sequence=2 AND event_type='request_settled'))
 );
 
+ALTER TABLE ordinatio_intelligence_tenant_budget_windows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ordinatio_intelligence_tenant_budget_windows FORCE ROW LEVEL SECURITY;
 ALTER TABLE ordinatio_intelligence_budget_windows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ordinatio_intelligence_budget_windows FORCE ROW LEVEL SECURITY;
 ALTER TABLE ordinatio_intelligence_requests ENABLE ROW LEVEL SECURITY;
@@ -69,6 +124,10 @@ ALTER TABLE ordinatio_intelligence_requests FORCE ROW LEVEL SECURITY;
 ALTER TABLE ordinatio_intelligence_audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ordinatio_intelligence_audit_events FORCE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS ordinatio_tenant_isolation ON ordinatio_intelligence_tenant_budget_windows;
+CREATE POLICY ordinatio_tenant_isolation ON ordinatio_intelligence_tenant_budget_windows
+  USING (tenant_id=current_setting('ordinatio.tenant_id',true))
+  WITH CHECK (tenant_id=current_setting('ordinatio.tenant_id',true));
 DROP POLICY IF EXISTS ordinatio_tenant_isolation ON ordinatio_intelligence_budget_windows;
 CREATE POLICY ordinatio_tenant_isolation ON ordinatio_intelligence_budget_windows
   USING (tenant_id=current_setting('ordinatio.tenant_id',true))
@@ -98,6 +157,14 @@ BEGIN
        AND NEW.reserved_cost_micros <= max_cost_micros
   ) THEN
     RAISE EXCEPTION 'Intelligence request does not match its pinned budget policy';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ordinatio_intelligence_tenant_budget_windows
+     WHERE tenant_id=NEW.tenant_id AND window_id=NEW.window_id
+       AND policy_id=NEW.policy_id AND policy_version=NEW.policy_version
+       AND NEW.reserved_cost_micros <= max_cost_micros
+  ) THEN
+    RAISE EXCEPTION 'Intelligence request does not match its tenant budget policy';
   END IF;
   RETURN NEW;
 END;
@@ -158,6 +225,10 @@ FOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_audit_immutable();
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app') THEN
+    GRANT SELECT, INSERT ON ordinatio_intelligence_tenant_budget_windows TO ordinatio_app;
+    REVOKE UPDATE ON ordinatio_intelligence_tenant_budget_windows FROM ordinatio_app;
+    GRANT UPDATE (request_count,reserved_cost_micros,settled_cost_micros,updated_at)
+      ON ordinatio_intelligence_tenant_budget_windows TO ordinatio_app;
     GRANT SELECT, INSERT ON ordinatio_intelligence_budget_windows TO ordinatio_app;
     REVOKE UPDATE ON ordinatio_intelligence_budget_windows FROM ordinatio_app;
     GRANT UPDATE (request_count,reserved_cost_micros,settled_cost_micros,updated_at)
