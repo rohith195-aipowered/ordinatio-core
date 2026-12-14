@@ -204,4 +204,103 @@ describe("GAP-003 reference host", () => {
       resolution: { outcome: "failed" },
     })).rejects.toThrow("not authorized for operator control-plane actions");
   });
+  it("selects only exact trusted-context facts while identity and permissions remain host-owned", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const selected = await contextStore.createFact({
+      entityType: "business", entityId: "acme", key: "service_area", value: "Kokapet",
+      source: { type: "user", reference: "onboarding:service-area" }, status: "verified",
+      recordedBy: "user-1", requiredPermissions: ["business.profile.read"],
+    });
+    await contextStore.createFact({
+      entityType: "business", entityId: "acme", key: "billing_currency", value: "INR",
+      source: { type: "user", reference: "onboarding:billing" }, status: "verified",
+      recordedBy: "user-1", requiredPermissions: ["business.finance.read"],
+    });
+    const selector = vi.fn(async (context: { tenantId: string; principalId: string }, objective: { tenantId: string; requestedBy: string }) => {
+      expect(context).toMatchObject({ tenantId: "tenant-a", principalId: "user-1" });
+      expect(objective).toMatchObject({ tenantId: "tenant-a", requestedBy: "user-1" });
+      return { factIds: [selected.id] };
+    });
+    let plannerFacts: unknown;
+    const { host } = fixture({
+      businessContextStore: contextStore,
+      businessContextPermissions: async () => ["business.profile.read"],
+      businessContextSelection: selector,
+      planner: {
+        async createPlan(objective) {
+          plannerFacts = objective.businessContext?.facts;
+          return {
+            objectiveId: objective.id, rationale: "Use only selected context.",
+            steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low", requiresApproval: false }],
+          };
+        },
+      },
+    });
+    await host.start();
+    const run = await host.submit({
+      id: "objective-selective-context", description: "Create a report", successCriteria: ["Report exists"],
+      tenantId: "attacker-tenant", requestedBy: "attacker-principal",
+    } as Parameters<typeof host.submit>[0]);
+    expect(run.status).toBe("succeeded");
+    expect(selector).toHaveBeenCalledOnce();
+    expect(plannerFacts).toMatchObject([{ id: selected.id, key: "service_area", value: "Kokapet" }]);
+    expect((plannerFacts as unknown[]).length).toBe(1);
+    expect(run.objective.businessContext?.permissions).toEqual(["business.profile.read"]);
+  });
+
+  it("fails closed when an explicitly selected fact is inaccessible", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const restricted = await contextStore.createFact({
+      entityType: "business", entityId: "acme", key: "bank_account", value: "secret",
+      source: { type: "user" }, status: "verified", recordedBy: "user-1",
+      requiredPermissions: ["business.finance.read"],
+    });
+    const planner = vi.fn(async () => ({
+      objectiveId: "objective-fail-closed", rationale: "must not run",
+      steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low" as const, requiresApproval: false }],
+    }));
+    const { host } = fixture({
+      businessContextStore: contextStore,
+      businessContextPermissions: async () => ["business.profile.read"],
+      businessContextSelection: async () => ({ factIds: [restricted.id] }),
+      planner,
+    });
+    await host.start();
+    await expect(host.submit({
+      id: "objective-fail-closed", description: "Create a report", successCriteria: ["Report exists"],
+    })).rejects.toThrow(/missing, rejected, or inaccessible/);
+    expect(planner).not.toHaveBeenCalled();
+  });
+
+  it("rejects selector attempts to supply permissions, proposed-fact access, or broad filters", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const planner = vi.fn(async () => ({
+      objectiveId: "objective-invalid-selection", rationale: "must not run", steps: [],
+    }));
+    for (const selection of [
+      { factIds: ["fact-1"], permissions: ["business.finance.read"] },
+      { factIds: ["fact-1"], includeProposed: true },
+      {},
+      { entityType: "business" },
+    ]) {
+      const { host } = fixture({
+        businessContextStore: contextStore,
+        businessContextPermissions: async () => [],
+        businessContextSelection: async () => selection as never,
+        planner,
+      });
+      await host.start();
+      await expect(host.submit({
+        id: "objective-invalid-selection", description: "Create a report", successCriteria: ["Report exists"],
+      })).rejects.toThrow(/unsupported fields|requires exact factIds or both entityType and entityId/);
+    }
+    expect(planner).not.toHaveBeenCalled();
+  });
+
+  it("requires an authoritative Business Context store when selection is configured", () => {
+    expect(() => fixture({
+      businessContextSelection: async () => ({ factIds: [] }),
+    })).toThrow(/Business Context store is required/);
+  });
+
 });
