@@ -116,6 +116,24 @@ describe("BudgetedIntelligenceModelGateway", () => {
   });
 
 
+
+  it("enforces tenant-wide spend ceilings across different principals", async () => {
+    const store = new MemoryIntelligenceUsageStore();
+    const generate = vi.fn(async () => ({ output: { ok: true }, usage: { costMicros: 20 } }));
+    const gateway = new BudgetedIntelligenceModelGateway(
+      { providerId: "fake", generate },
+      store,
+      async () => policy({ tenantMaxCostMicros: 30, maxRequestCostMicros: 25 }),
+    );
+    await gateway.invoke({
+      tenantId: "tenant-a", principalId: "founder-a", correlationId: "conversation-a", requestId: "tenant-cost-a",
+    }, "interpret_intent", { message: "first" });
+    await expect(gateway.invoke({
+      tenantId: "tenant-a", principalId: "founder-b", correlationId: "conversation-b", requestId: "tenant-cost-b",
+    }, "interpret_intent", { message: "second" })).rejects.toThrow(/Tenant intelligence spend ceiling/);
+    expect(generate).toHaveBeenCalledOnce();
+  });
+
   it("enforces a tenant-wide quota across different principals", async () => {
     const store = new MemoryIntelligenceUsageStore();
     const generate = vi.fn(async () => ({ output: { ok: true }, usage: { costMicros: 1 } }));
