@@ -1,7 +1,7 @@
 import type { CapabilityRegistration } from "../core/capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "../core/capability-admission.js";
 import type { CapabilityConcurrencyStore } from "../core/capability-concurrency.js";
-import { BusinessContextResolver } from "../core/business-context.js";
+import { BusinessContextResolver, validateBusinessContextSelection } from "../core/business-context.js";
 import type { BusinessContextSelection, BusinessContextStore } from "../core/business-context.js";
 import type { ResourceBudgetStore, ResourceBudgetBinding } from "../core/resource-budget.js";
 import type { ExecutionStore } from "../core/execution-store.js";
@@ -24,6 +24,7 @@ import type {
   Objective,
   Planner,
   RunRecord,
+  ContextSnapshot,
 } from "../core/types.js";
 import { CapabilityRegistry } from "../core/capability-registry.js";
 import { assessIntelligencePlanFeasibility } from "../intelligence/plan-feasibility.js";
@@ -136,6 +137,9 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   }
   const businessContextEnabled = options.businessContextStore !== undefined;
   const registry = new CapabilityRegistry(options.capabilities);
+  const businessContextResolver = options.businessContextStore
+    ? new BusinessContextResolver(options.businessContextStore)
+    : undefined;
   const orchestrator = new Orchestrator({
     planner: options.planner,
     evaluator: options.evaluator,
@@ -149,8 +153,8 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
       return options.capabilityAvailability!(context, capability);
     } } : {}),
-    ...(options.businessContextStore ? {
-      businessContextResolver: new BusinessContextResolver(options.businessContextStore),
+    ...(businessContextResolver ? {
+      businessContextResolver,
       businessContextPermissions: async () => options.businessContextPermissions
         ? options.businessContextPermissions(context)
         : [],
@@ -244,10 +248,27 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       });
     },
 
+    async previewBusinessContext(selection: BusinessContextSelection): Promise<ContextSnapshot> {
+      assertStarted();
+      if (!businessContextResolver) {
+        throw new Error("Business Context preview requires a configured tenant-bound Business Context store.");
+      }
+      const validated = validateBusinessContextSelection(selection);
+      const permissions = options.businessContextPermissions
+        ? await options.businessContextPermissions(context)
+        : [];
+      return businessContextResolver.preview({
+        ...validated,
+        permissions,
+        includeProposed: false,
+      });
+    },
+
     async submitPlanned(
       submission: ObjectiveSubmission,
       plan: import("../core/types.js").ExecutionPlan,
       selection?: BusinessContextSelection,
+      expectedContextFactsHash?: string,
     ): Promise<RunRecord> {
       assertStarted();
       const { businessContext: _untrustedSnapshot, ...safeSubmission } =
@@ -257,7 +278,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
         tenantId: context.tenantId,
         requestedBy: context.principalId,
       };
-      return orchestrator.runWithPlan(objective, plan, selection);
+      return orchestrator.runWithPlan(objective, plan, selection, expectedContextFactsHash);
     },
 
     /** Claim and resume one eligible interrupted run; null means no work is ready. */
