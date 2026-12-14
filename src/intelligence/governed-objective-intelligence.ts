@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
-import type { Objective } from "../core/types.js";
+import type { ExecutionPlan, Objective } from "../core/types.js";
 import type { TenantContext } from "../core/tenant-identity.js";
 import { validateBusinessContextSelection } from "../core/business-context.js";
 import type { BusinessContextSelection } from "../core/business-context.js";
@@ -45,7 +45,7 @@ export interface GovernedObjectiveHost {
   ): FeasibleIntelligencePlan;
   submitPlanned(
     submission: ObjectiveSubmission,
-    plan: Objective["businessContext"] extends never ? never : import("../core/types.js").ExecutionPlan,
+    plan: ExecutionPlan,
     selection?: BusinessContextSelection,
   ): Promise<RunRecord>;
 }
