@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
 import type { ExecutionPlan } from "../core/types.js";
 import type { TenantContext } from "../core/tenant-identity.js";
-import { validateBusinessContextSelection } from "../core/business-context.js";
+import { hashBusinessContextContent, validateBusinessContextSelection } from "../core/business-context.js";
 import type { BusinessContextSelection } from "../core/business-context.js";
-import type { RunRecord } from "../core/types.js";
+import type { ContextSnapshot, RunRecord } from "../core/types.js";
 import type { ObjectiveSubmission } from "../examples/reference-host.js";
 import {
   parseIntentInterpretation,
@@ -43,20 +43,21 @@ export interface GovernedObjectiveHost {
     expectedObjectiveId: string,
     expectedCriteria?: readonly string[],
   ): FeasibleIntelligencePlan;
+  previewBusinessContext(selection: BusinessContextSelection): Promise<ContextSnapshot>;
   submitPlanned(
     submission: ObjectiveSubmission,
     plan: ExecutionPlan,
     selection?: BusinessContextSelection,
+    expectedContextFactsHash?: string,
   ): Promise<RunRecord>;
 }
 
 export interface GovernedObjectiveIntelligenceOptions {
   host: GovernedObjectiveHost;
   gateway: BudgetedIntelligenceModelGateway;
-  /** Trusted deterministic selector; returned fact IDs are rechecked by Core's authoritative store. */
+  /** Trusted intent-aware selector; returned fact IDs and values are rechecked by Core before snapshot persistence. */
   selectContext?(input: {
     identity: TenantContext;
-    objective: GovernedObjectiveDraft;
     interpretation: ReadyForObjectiveInterpretation;
   }): Promise<BusinessContextSelection>;
   createId?: () => string;
@@ -95,6 +96,7 @@ export type GovernedObjectiveResult =
       assumptions: FeasibleIntelligencePlan["assumptions"];
       unresolvedRisks: string[];
       contextSelection?: BusinessContextSelection;
+      contextFactsHash?: string;
       audit: GovernedModelAuditReference[];
     };
 
@@ -242,30 +244,38 @@ export class GovernedObjectiveIntelligence {
       };
     }
 
-    let objectiveDraft: GovernedObjectiveDraft;
     const objectiveId = this.createId();
+    let selection: BusinessContextSelection | undefined;
+    let contextSnapshot: ContextSnapshot | undefined;
+    let contextFactsHash: string | undefined;
+    stage = "context_selection";
+    if (host.businessContextEnabled) {
+      try {
+        const proposed = this.options.selectContext
+          ? await this.options.selectContext({ identity, interpretation })
+          : { factIds: [] };
+        selection = validateBusinessContextSelection(proposed);
+        contextSnapshot = await host.previewBusinessContext(selection);
+        contextFactsHash = hashBusinessContextContent(contextSnapshot);
+      } catch (error) {
+        return blocked(correlationId, stage, error, audit);
+      }
+    }
+
+    let objectiveDraft: GovernedObjectiveDraft;
     stage = "objective_composition";
     try {
       const raw = await invoke("compose_objective", {
         objectiveId,
         interpretation,
+        ...(contextSnapshot ? {
+          businessContextFacts: contextSnapshot.facts,
+          businessContextFactsHash: contextFactsHash,
+        } : {}),
       });
       objectiveDraft = validateObjectiveDraft(raw);
     } catch (error) {
       return blocked(correlationId, stage, error, audit);
-    }
-
-    let selection: BusinessContextSelection | undefined;
-    stage = "context_selection";
-    if (host.businessContextEnabled) {
-      try {
-        const proposed = this.options.selectContext
-          ? await this.options.selectContext({ identity, objective: objectiveDraft, interpretation })
-          : { factIds: [] };
-        selection = validateBusinessContextSelection(proposed);
-      } catch (error) {
-        return blocked(correlationId, stage, error, audit);
-      }
     }
 
     stage = "planning";
@@ -276,6 +286,10 @@ export class GovernedObjectiveIntelligence {
         objective: objectiveDraft,
         interpretation,
         ...(selection ? { contextSelection: selection } : {}),
+        ...(contextSnapshot ? {
+          businessContextFacts: contextSnapshot.facts,
+          businessContextFactsHash: contextFactsHash,
+        } : {}),
         catalogueVersion: host.catalogueVersion,
       });
     } catch (error) {
@@ -304,11 +318,12 @@ export class GovernedObjectiveIntelligence {
         assumptions: [...interpretation.assumptions, ...feasible.assumptions],
         unresolvedRisks: [...interpretation.unresolvedRisks, ...feasible.unresolvedRisks],
         modelAudit: audit,
+        ...(contextFactsHash ? { businessContextFactsHash: contextFactsHash } : {}),
       },
     };
     stage = "core_submission";
     try {
-      const run = await host.submitPlanned(submission, feasible.plan, selection);
+      const run = await host.submitPlanned(submission, feasible.plan, selection, contextFactsHash);
       return {
         status: "submitted",
         correlationId,
@@ -319,6 +334,7 @@ export class GovernedObjectiveIntelligence {
         assumptions: [...interpretation.assumptions, ...feasible.assumptions],
         unresolvedRisks: [...interpretation.unresolvedRisks, ...feasible.unresolvedRisks],
         ...(selection ? { contextSelection: selection } : {}),
+        ...(contextFactsHash ? { contextFactsHash } : {}),
         audit,
       };
     } catch (error) {
