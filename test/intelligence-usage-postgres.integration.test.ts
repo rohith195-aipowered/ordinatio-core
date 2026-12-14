@@ -113,6 +113,27 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     expect(outcomes.filter((item) => item.status === "rejected")).toHaveLength(1);
   });
 
+  it("uses a consistent lock order when a duplicate reservation races settlement", async () => {
+    const request = reservation({ windowId: "settlement-lock-order" });
+    await store.reserve(request);
+    const settlement = {
+      tenantId,
+      requestId: request.requestId,
+      outcome: "succeeded" as const,
+      actualCostMicros: 5,
+      outputHash: "c".repeat(64),
+      outputBytes: 64,
+      completedAt: new Date().toISOString(),
+    };
+    const outcomes = await Promise.allSettled([
+      store.settle(settlement),
+      store.reserve(request),
+    ]);
+    expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.filter((item) => item.status === "rejected")).toHaveLength(1);
+    expect((await store.listAuditEvents()).filter((event) => event.requestId === request.requestId)).toHaveLength(2);
+  });
+
   it("fails closed when policy changes inside an existing window or request IDs are reused", async () => {
     const first = reservation({ windowId: "fixed-policy-window" });
     await store.reserve(first);
