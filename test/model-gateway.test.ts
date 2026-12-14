@@ -202,6 +202,24 @@ describe("BudgetedIntelligenceModelGateway", () => {
       .rejects.toThrow(/spend ceiling/);
   });
 
+
+  it("rejects provider-reported output token counts above the configured limit", async () => {
+    const store = new MemoryIntelligenceUsageStore();
+    const gateway = new BudgetedIntelligenceModelGateway(
+      { providerId: "fake", async generate() {
+        return { output: { ok: true }, usage: { costMicros: 1, outputTokens: 2_001 } };
+      } },
+      store,
+      async () => policy(),
+    );
+    await expect(gateway.invoke(context(), "interpret_intent", { message: "hello" }))
+      .rejects.toThrow(/configured token limit/);
+    expect(store.listAuditEvents().at(-1)).toMatchObject({
+      outcome: "invalid_output",
+      actualCostMicros: 1,
+    });
+  });
+
   it("rejects disallowed models and oversized input before reservation", async () => {
     const store = new MemoryIntelligenceUsageStore();
     const generate = vi.fn(async () => ({ output: { ok: true } }));
