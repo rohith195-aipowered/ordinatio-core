@@ -511,7 +511,7 @@ GAP-012C adds only the application-level specialist routing catalogue and determ
 - A tenant enablement overlay is supplied separately by trusted application code as exact specialist ID/version identities. No model-generated or proposal-supplied enablement is accepted.
 - A proposal is bounded JSON and contains an objective ID, rationale, tasks, explicit assumptions, and unresolved risks. Each task names an exact specialist version and exact capability version, input, dependencies, and expected evidence.
 - The gate rejects unknown fields, malformed JSON, authority-bearing proposal data, mismatched objective IDs, unconfirmed assumptions, duplicate IDs, missing dependencies, cycles, and empty evidence expectations.
-- Every task must resolve to a tenant-enabled specialist in `runtime_capability` mode, match one of its exact declared bindings, resolve the exact capability version in `CapabilityRegistry`, and pass that capability's registered input schema.
+- Every catalogue binding is preflighted against an exact registered capability version; stale or missing references anywhere in the static catalogue fail closed. Every task must then resolve to a tenant-enabled specialist in `runtime_capability` mode, match one of its exact declared bindings, and pass that capability's registered input schema.
 - The gate converts accepted tasks into the existing Core `ExecutionPlan`. Compatibility risk fields are copied only from trusted capability metadata (or conservatively set to high); approval remains determined by Core policy, never by proposal flags.
 - The result includes the catalogue version and a bounded specialist/capability assignment trace. It does not execute capabilities, create runs, call models, or authorize external actions.
 
