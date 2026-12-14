@@ -3,7 +3,7 @@
 **Status:** Proposed technical design  
 **Date:** 2026-12-14  
 **Target:** Bridge founder intent and business context to the existing ORDINATIO Core execution boundary.  
-**Implementation status:** Not implemented by this design document.
+**Implementation status:** GAP-012A contracts and deterministic validation implemented on the `gap-012a-objective-intake-clarification` branch; GAP-012B–012E remain unimplemented.
 
 ## 1. Executive decision
 
