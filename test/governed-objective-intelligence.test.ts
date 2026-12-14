@@ -226,6 +226,12 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(result.run.objective.tenantId).toBe("tenant-a");
     expect(result.run.objective.requestedBy).toBe("founder-a");
     expect(result.run.objective.businessContext?.facts.map((fact) => fact.key)).toEqual(["service_area"]);
+    expect(result.run.objective.provenance).toMatchObject({
+      source: "governed_intelligence",
+      catalogueVersion: "1.0.0",
+      assignments: [{ specialistId: "research.strategy", coversCriteria: ["Market brief delivered"] }],
+      unresolvedRisks: ["Worker availability may constrain launch capacity."],
+    });
     expect(result.assignments[0]).toMatchObject({
       specialistId: "research.strategy",
       capabilityId: "research.brief",
