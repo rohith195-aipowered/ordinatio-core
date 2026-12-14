@@ -35,7 +35,10 @@ export class OperatorSagaResumeWorker {
 
   async processNext(workerId: string, limit = 10): Promise<SagaResumeWorkerResult[]> {
     if (!workerId.trim()) throw new Error("A host-configured worker identity is required.");
-    const operationIds = await this.execution.withTransaction((client) => this.ledger.listRunnableOperations(client, limit));
+    const operationIds = await this.execution.withTransaction(async (client) => {
+      await this.ledger.wakeCompletedOperations(client);
+      return this.ledger.listRunnableOperations(client, limit);
+    });
     const results: SagaResumeWorkerResult[] = [];
     for (const operationId of operationIds) results.push(await this.processOperation(operationId, workerId));
     return results;
