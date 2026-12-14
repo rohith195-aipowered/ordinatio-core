@@ -518,7 +518,7 @@ GAP-012C adds only the application-level specialist routing catalogue and determ
 Planning-only specialists may exist in the catalogue for later coordination use, but cannot be assigned to runtime execution tasks by this gate. No automatic latest-version selection or capability fallback is allowed.
 
 
-## 21. GAP-012D governed objective submission contract
+## 20. GAP-012D governed objective submission contract
 
 GAP-012D connects the previously separate intake, context, specialist, feasibility, and Core execution boundaries without transferring execution authority to the model.
 
@@ -557,7 +557,7 @@ GAP-012D connects the previously separate intake, context, specialist, feasibili
 - A stable idempotency key must be reused unchanged across retries of the same intake turn. Reuse fails closed at the first model operation; this slice does not replay a prior completed run.
 - The reference host remains a library composition root. This does not add an HTTP server, web UI, built-in commercial provider integration, or automatic worker deployment.
 
-## 20. Architecture invariants
+## 21. Architecture invariants
 
 - Central governance with specialist execution remains the accepted AD-001 architecture.
 - Core owns authoritative execution state and all consequential-action gates.
