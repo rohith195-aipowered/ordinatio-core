@@ -253,7 +253,12 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(result.run.objective.requestedBy).toBe("founder-a");
     expect(result.run.objective.businessContext?.facts.map((fact) => fact.key)).toEqual(["service_area"]);
     expect(state.observedContextFacts).toHaveLength(2);
-    expect((state.observedContextFacts[0]?.[0] as { key?: string })?.key).toBe("service_area");
+    const modelFact = state.observedContextFacts[0]?.[0] as Record<string, unknown>;
+    expect(modelFact.key).toBe("service_area");
+    expect(modelFact.sourceType).toBe("user");
+    expect(modelFact).not.toHaveProperty("recordedBy");
+    expect(modelFact).not.toHaveProperty("requiredPermissions");
+    expect(modelFact).not.toHaveProperty("source");
     expect((state.observedContextFacts[1]?.[0] as { key?: string })?.key).toBe("service_area");
     expect(result.contextFactsHash).toMatch(/^[a-f0-9]{64}$/);
     expect(result.run.objective.provenance).toMatchObject({
