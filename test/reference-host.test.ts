@@ -357,4 +357,21 @@ describe("GAP-003 reference host", () => {
     expect(planner).not.toHaveBeenCalled();
   });
 
+  it("fails closed when an exact structured selector resolves no accessible fact", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const planner = vi.fn(async () => ({
+      objectiveId: "objective-missing-structured-fact", rationale: "must not run", steps: [],
+    }));
+    const { host } = fixture({
+      businessContextStore: contextStore,
+      businessContextSelection: async () => ({ entityType: "business", entityId: "missing", key: "service_area" }),
+      planner,
+    });
+    await host.start();
+    await expect(host.submit({
+      id: "objective-missing-structured-fact", description: "Create a report", successCriteria: ["Report exists"],
+    })).rejects.toThrow(/did not resolve exactly one accessible verified fact/);
+    expect(planner).not.toHaveBeenCalled();
+  });
+
 });
