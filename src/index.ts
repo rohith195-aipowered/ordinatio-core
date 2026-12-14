@@ -11,3 +11,4 @@ export * from "./db/postgres-operator-action-ledger.js";
 export * from "./core/operator-saga-resume-worker.js";
 
 export * from "./intelligence/index.js";
+export * from "./db/postgres-intelligence-usage-store.js";

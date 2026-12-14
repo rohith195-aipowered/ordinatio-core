@@ -27,6 +27,7 @@ export interface IntelligencePlanTaskProposal {
   input: Record<string, unknown>;
   dependsOn: string[];
   expectedEvidence: string[];
+  coversCriteria?: string[];
 }
 
 export interface IntelligencePlanProposal {
@@ -45,6 +46,7 @@ export interface FeasibleTaskAssignment {
   capabilityId: string;
   capabilityVersion: string;
   expectedEvidence: string[];
+  coversCriteria: string[];
 }
 
 export interface FeasibleIntelligencePlan {
@@ -114,7 +116,7 @@ function validateProposal(value: unknown, expectedObjectiveId: string): asserts 
     if (!isPlainRecord(candidate)) throw new Error(`${label} must be a plain object.`);
     exactKeys(candidate, [
       "id", "specialistId", "specialistVersion", "description",
-      "capabilityId", "capabilityVersion", "input", "dependsOn", "expectedEvidence",
+      "capabilityId", "capabilityVersion", "input", "dependsOn", "expectedEvidence", "coversCriteria",
     ], label);
     for (const field of ["id", "specialistId", "specialistVersion", "description", "capabilityId", "capabilityVersion"] as const) {
       requireString(candidate[field], `${label}.${field}`, field === "description" ? 4_096 : 256);
@@ -128,6 +130,9 @@ function validateProposal(value: unknown, expectedObjectiveId: string): asserts 
     validateStringList(dependencies, `${label}.dependsOn`, MAX_PLAN_STEPS, true);
     if (dependencies.includes(taskId)) throw new Error(`${label} cannot depend on itself.`);
     validateStringList(candidate.expectedEvidence, `${label}.expectedEvidence`, MAX_EVIDENCE_ITEMS);
+    if (candidate.coversCriteria !== undefined) {
+      validateStringList(candidate.coversCriteria, `${label}.coversCriteria`, MAX_TEXT_ITEMS);
+    }
   }
   for (const [index, candidate] of value.tasks.entries()) {
     const task = candidate as IntelligencePlanTaskProposal;
@@ -172,6 +177,8 @@ export function assessIntelligencePlanFeasibility(input: {
   catalogue: SpecialistCatalogue;
   capabilityRegistry: CapabilityRegistry;
   enabledSpecialists: readonly SpecialistIdentity[];
+  /** Exact objective success criteria that the task graph must cover. */
+  expectedCriteria?: readonly string[];
 }): FeasibleIntelligencePlan {
   requireString(input.expectedObjectiveId, "Expected objective id", 256);
   validateProposal(input.proposal, input.expectedObjectiveId);
@@ -185,6 +192,19 @@ export function assessIntelligencePlanFeasibility(input: {
   }
   const enabled = validateSpecialistEnablement(input.catalogue, input.enabledSpecialists);
   assertAcyclic(proposal.tasks);
+  if (input.expectedCriteria !== undefined) {
+    validateStringList([...input.expectedCriteria], "Expected objective criteria", MAX_TEXT_ITEMS);
+    const expected = new Set(input.expectedCriteria);
+    const covered = new Set<string>();
+    for (const task of proposal.tasks) {
+      for (const criterion of task.coversCriteria ?? []) {
+        if (!expected.has(criterion)) throw new Error(`Task ${task.id} references unknown objective criterion: ${criterion}.`);
+        covered.add(criterion);
+      }
+    }
+    const missing = [...expected].filter((criterion) => !covered.has(criterion));
+    if (missing.length) throw new Error(`Plan tasks do not cover objective success criteria: ${missing.join(", ")}.`);
+  }
 
   const assignments: FeasibleTaskAssignment[] = [];
   const steps: PlannedStep[] = proposal.tasks.map((task) => {
@@ -207,6 +227,7 @@ export function assessIntelligencePlanFeasibility(input: {
       capabilityId: capability.id,
       capabilityVersion: capability.version,
       expectedEvidence: [...task.expectedEvidence],
+      coversCriteria: [...(task.coversCriteria ?? [])],
     });
     return {
       id: task.id,

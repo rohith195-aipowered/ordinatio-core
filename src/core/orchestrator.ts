@@ -399,6 +399,31 @@ export class Orchestrator {
   }
 
   async run(objective: Objective): Promise<RunRecord> {
+    return this.runWithPlanSource(objective);
+  }
+
+  /**
+   * Submit an already-feasibility-checked plan through the same authoritative
+   * Core policy, approval, budget, receipt, execution, and evidence path.
+   * This bypasses only the injected planner; Core still validates the plan.
+   */
+  async runWithPlan(
+    objective: Objective,
+    proposedPlan: ExecutionPlan,
+    contextSelection?: BusinessContextSelection,
+    expectedContextFactsHash?: string,
+  ): Promise<RunRecord> {
+    return this.runWithPlanSource(objective, {
+      plan: proposedPlan,
+      ...(contextSelection === undefined ? {} : { contextSelection }),
+      ...(expectedContextFactsHash === undefined ? {} : { expectedContextFactsHash }),
+    });
+  }
+
+  private async runWithPlanSource(
+    objective: Objective,
+    supplied?: { plan: ExecutionPlan; contextSelection?: BusinessContextSelection; expectedContextFactsHash?: string },
+  ): Promise<RunRecord> {
     validateObjective(objective);
     const runId = this.createId();
     let objectiveWithContext = objective;
@@ -407,15 +432,17 @@ export class Orchestrator {
         throw new Error("Business context snapshots must be resolved by the configured tenant context resolver.");
       }
       const permissions = await (this.dependencies.businessContextPermissions?.(objective) ?? Promise.resolve([]));
-      const selection = this.dependencies.businessContextSelection
-        ? validateBusinessContextSelection(await this.dependencies.businessContextSelection(objective))
-        : undefined;
+      const selection = supplied?.contextSelection !== undefined
+        ? validateBusinessContextSelection(supplied.contextSelection)
+        : this.dependencies.businessContextSelection
+          ? validateBusinessContextSelection(await this.dependencies.businessContextSelection(objective))
+          : undefined;
       const snapshot = await this.dependencies.businessContextResolver.resolve({
         ...(selection ?? {}),
         runId,
         permissions,
         includeProposed: false,
-      });
+      }, supplied?.expectedContextFactsHash);
       if (selection && !("factIds" in selection) && snapshot.facts.length !== 1) {
         throw new Error("Structured Business Context selection did not resolve exactly one accessible verified fact.");
       }
@@ -426,7 +453,13 @@ export class Orchestrator {
       throw new Error("A business context snapshot cannot be supplied without a configured context resolver.");
     }
     const safeObjective = cloneAndFreezeJson(objectiveWithContext);
-    const plannerOutput = await this.dependencies.planner.createPlan(safeObjective);
+    if (supplied?.contextSelection !== undefined && !this.dependencies.businessContextResolver) {
+      throw new Error("A tenant-bound Business Context resolver is required for explicit context selection.");
+    }
+    if (supplied?.expectedContextFactsHash !== undefined && !this.dependencies.businessContextResolver) {
+      throw new Error("A planning-time Business Context hash requires an authoritative tenant resolver.");
+    }
+    const plannerOutput = supplied ? supplied.plan : await this.dependencies.planner.createPlan(safeObjective);
     validatePlan(plannerOutput, safeObjective.id);
     const plan = cloneAndFreezeJson(plannerOutput);
     const budgetPolicy = await this.dependencies.resourceBudgetPolicy?.(safeObjective);
@@ -452,6 +485,7 @@ export class Orchestrator {
         businessContextContentHash: safeObjective.businessContext.contentHash,
       } : {}),
       ...(budgetPolicy ? { resourceBudget: budgetPolicy } : {}),
+      ...(safeObjective.provenance ? { objectiveProvenanceHash: hashCapabilityPayload(safeObjective.provenance) } : {}),
     });
 
     let activeCapabilitySlot: CapabilitySlotReservation | undefined;

@@ -71,6 +71,29 @@ describe("Orchestrator", () => {
     expect(result.status).toBe("rejected");
   });
 
+  it("runs a supplied governed plan without invoking the injected planner", async () => {
+    const planner = vi.fn(async () => { throw new Error("default planner must not run"); });
+    const execute = vi.fn(async () => ({ output: { done: true }, summary: "Done" }));
+    const orchestrator = makeOrchestrator({
+      planner: { createPlan: planner },
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+    });
+    const result = await orchestrator.runWithPlan(objective, basePlan);
+    expect(result.status).toBe("succeeded");
+    expect(planner).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("validates supplied plans before creating a durable run", async () => {
+    const store = new MemoryExecutionStore();
+    const malformed = {
+      ...basePlan,
+      steps: [{ ...basePlan.steps[0]!, dependsOn: "not-an-array" }],
+    } as unknown as ExecutionPlan;
+    await expect(makeOrchestrator({ store }).runWithPlan(objective, malformed)).rejects.toThrow(/dependsOn/);
+    expect(await store.getRun("run-1")).toBeNull();
+  });
+
   it("runs dependencies before dependents even when plan order is reversed", async () => {
     const order: string[] = [];
     const dependentFirst: ExecutionPlan = {

@@ -16,6 +16,8 @@ export interface Objective {
   context?: Record<string, unknown>;
   /** Immutable, tenant-authorized business facts used to interpret and execute this objective. */
   businessContext?: ContextSnapshot;
+  /** Bounded, non-authoritative provenance supplied by trusted application services. */
+  provenance?: Record<string, unknown>;
 }
 export interface PlannedStep {
   id: string;

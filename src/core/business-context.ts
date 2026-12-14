@@ -216,10 +216,28 @@ export function makeContextSnapshot(
 }
 
 /** Resolves authorized business facts and persists the exact immutable context used by a task. */
+export class BusinessContextChangedError extends Error {
+  constructor() {
+    super("Business Context changed between governed planning and execution submission.");
+    this.name = "BusinessContextChangedError";
+  }
+}
+
+export function hashBusinessContextContent(
+  snapshot: Pick<ContextSnapshot, "tenantId" | "facts" | "permissions">,
+): string {
+  return createHash("sha256").update(canonicalJson({
+    tenantId: snapshot.tenantId,
+    facts: snapshot.facts,
+    permissions: [...snapshot.permissions].sort(),
+  })).digest("hex");
+}
+
 export class BusinessContextResolver {
   constructor(private readonly store: BusinessContextStore, private readonly createId: () => string = randomUUID) {}
 
-  async resolve(query: ContextSnapshotQuery = {}): Promise<ContextSnapshot> {
+  /** Resolve authorized facts without persisting a run snapshot. */
+  async preview(query: ContextSnapshotQuery = {}): Promise<ContextSnapshot> {
     const facts = await this.store.listFacts(query);
     if (query.factIds) {
       const found = new Set(facts.map((fact) => fact.id));
@@ -231,6 +249,19 @@ export class BusinessContextResolver {
       permissions: query.permissions ?? [],
       ...(query.runId ? { runId: query.runId } : {}),
     });
+    validateContextSnapshot(snapshot, this.store.tenantId);
+    return snapshot;
+  }
+
+  /** Re-resolve facts, optionally compare them to planning-time content, then persist. */
+  async resolve(query: ContextSnapshotQuery = {}, expectedContentHash?: string): Promise<ContextSnapshot> {
+    const snapshot = await this.preview(query);
+    if (expectedContentHash !== undefined) {
+      if (!/^[0-9a-f]{64}$/.test(expectedContentHash) ||
+          hashBusinessContextContent(snapshot) !== expectedContentHash) {
+        throw new BusinessContextChangedError();
+      }
+    }
     return this.store.saveSnapshot(snapshot);
   }
 }

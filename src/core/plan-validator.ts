@@ -98,6 +98,12 @@ export function validateObjective(value: unknown): asserts value is Objective {
   if (value.context !== undefined && Buffer.byteLength(canonicalJson(value.context), "utf8") > MAX_PLAN_INPUT_BYTES) {
     fail(`Objective context exceeds the maximum serialized size of ${MAX_PLAN_INPUT_BYTES} bytes.`);
   }
+  if (value.provenance !== undefined) {
+    if (!isRecord(value.provenance)) fail("Objective provenance must be a JSON object.");
+    if (Buffer.byteLength(canonicalJson(value.provenance), "utf8") > 64 * 1024) {
+      fail("Objective provenance exceeds the maximum serialized size of 65536 bytes.");
+    }
+  }
 }
 
 export function validatePlan(value: unknown, expectedObjectiveId?: string): asserts value is ExecutionPlan {

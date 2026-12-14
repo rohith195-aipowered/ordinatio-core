@@ -1,7 +1,8 @@
 import type { CapabilityRegistration } from "../core/capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "../core/capability-admission.js";
 import type { CapabilityConcurrencyStore } from "../core/capability-concurrency.js";
-import { BusinessContextResolver } from "../core/business-context.js";
+import { BusinessContextResolver, validateBusinessContextSelection } from "../core/business-context.js";
+import type { ContextSnapshot } from "../core/business-context.js";
 import type { BusinessContextSelection, BusinessContextStore } from "../core/business-context.js";
 import type { ResourceBudgetStore, ResourceBudgetBinding } from "../core/resource-budget.js";
 import type { ExecutionStore } from "../core/execution-store.js";
@@ -26,6 +27,9 @@ import type {
   RunRecord,
 } from "../core/types.js";
 import { CapabilityRegistry } from "../core/capability-registry.js";
+import { assessIntelligencePlanFeasibility } from "../intelligence/plan-feasibility.js";
+import { validateSpecialistEnablement, type SpecialistCatalogue, type SpecialistIdentity } from "../intelligence/specialist-catalogue.js";
+import type { FeasibleIntelligencePlan } from "../intelligence/plan-feasibility.js";
 import { WorkerRuntime } from "../core/worker-runtime.js";
 import type { SagaRecoveryOutcome } from "../core/recovery.js";
 
@@ -58,6 +62,10 @@ export interface ReferenceHostOptions {
   /** Trusted operational availability resolver; degraded remains executable, disabled/unavailable fail closed. */
   capabilityAvailability?(context: TenantContext, capability: import("../core/types.js").Capability): Promise<CapabilityAvailability>;
   capabilities: CapabilityRegistration[];
+  /** Static application routing catalogue; required together with enabledSpecialists. */
+  specialistCatalogue?: SpecialistCatalogue;
+  /** Trusted tenant enablement overlay; never model supplied. */
+  enabledSpecialists?: readonly SpecialistIdentity[];
   planner: Planner;
   evaluator: Evaluator;
   policyEngine: PolicyEngine;
@@ -112,7 +120,26 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   if (options.capabilities.some((capability) => capability.rateLimit) && !options.capabilityAdmissionStore) {
     throw new Error("A tenant-bound durable CapabilityAdmissionStore is required when capability rate limits are enabled.");
   }
+  if ((options.specialistCatalogue === undefined) !== (options.enabledSpecialists === undefined)) {
+    throw new Error("Specialist catalogue and trusted enabled-specialist overlay must be configured together.");
+  }
+  // Capture and freeze trusted enablement at host construction; callers cannot mutate
+  // the tenant's specialist authorization overlay after validation.
+  const specialistCatalogue = options.specialistCatalogue;
+  const enabledSpecialists = options.enabledSpecialists
+    ? Object.freeze(options.enabledSpecialists.map((identity) => Object.freeze({
+        specialistId: identity.specialistId,
+        specialistVersion: identity.specialistVersion,
+      })))
+    : undefined;
+  if (specialistCatalogue && enabledSpecialists) {
+    validateSpecialistEnablement(specialistCatalogue, enabledSpecialists);
+  }
+  const businessContextEnabled = options.businessContextStore !== undefined;
   const registry = new CapabilityRegistry(options.capabilities);
+  const businessContextResolver = options.businessContextStore
+    ? new BusinessContextResolver(options.businessContextStore)
+    : undefined;
   const orchestrator = new Orchestrator({
     planner: options.planner,
     evaluator: options.evaluator,
@@ -126,8 +153,8 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
       return options.capabilityAvailability!(context, capability);
     } } : {}),
-    ...(options.businessContextStore ? {
-      businessContextResolver: new BusinessContextResolver(options.businessContextStore),
+    ...(businessContextResolver ? {
+      businessContextResolver,
       businessContextPermissions: async () => options.businessContextPermissions
         ? options.businessContextPermissions(context)
         : [],
@@ -167,6 +194,8 @@ export function createReferenceHost(options: ReferenceHostOptions) {
 
   return {
     context,
+    businessContextEnabled,
+    ...(specialistCatalogue ? { catalogueVersion: specialistCatalogue.version } : {}),
 
     /** Run forward and saga recovery before accepting new work or claiming runs. */
     async start(): Promise<ReferenceHostStartup> {
@@ -192,6 +221,64 @@ export function createReferenceHost(options: ReferenceHostOptions) {
         requestedBy: context.principalId,
       };
       return orchestrator.run(objective);
+    },
+
+    /**
+     * Submit a prevalidated application-layer plan without invoking the host's
+     * default planner. Tenant/principal and context snapshot remain host-owned;
+     * Core revalidates the plan and applies every execution governance control.
+     */
+    /** Deterministically validate an untrusted proposal against this host's exact registry. */
+    assessPlan(
+      proposal: unknown,
+      expectedObjectiveId: string,
+      expectedCriteria?: readonly string[],
+    ): FeasibleIntelligencePlan {
+      assertStarted();
+      if (!specialistCatalogue || !enabledSpecialists) {
+        throw new Error("A specialist catalogue and trusted tenant enablement overlay are required for governed plan assessment.");
+      }
+      return assessIntelligencePlanFeasibility({
+        proposal,
+        expectedObjectiveId,
+        catalogue: specialistCatalogue,
+        capabilityRegistry: registry,
+        enabledSpecialists,
+        ...(expectedCriteria ? { expectedCriteria } : {}),
+      });
+    },
+
+    async previewBusinessContext(selection: BusinessContextSelection): Promise<ContextSnapshot> {
+      assertStarted();
+      if (!businessContextResolver) {
+        throw new Error("Business Context preview requires a configured tenant-bound Business Context store.");
+      }
+      const validated = validateBusinessContextSelection(selection);
+      const permissions = options.businessContextPermissions
+        ? await options.businessContextPermissions(context)
+        : [];
+      return businessContextResolver.preview({
+        ...validated,
+        permissions,
+        includeProposed: false,
+      });
+    },
+
+    async submitPlanned(
+      submission: ObjectiveSubmission,
+      plan: import("../core/types.js").ExecutionPlan,
+      selection?: BusinessContextSelection,
+      expectedContextFactsHash?: string,
+    ): Promise<RunRecord> {
+      assertStarted();
+      const { businessContext: _untrustedSnapshot, ...safeSubmission } =
+        submission as ObjectiveSubmission & { businessContext?: unknown };
+      const objective: Objective = {
+        ...safeSubmission,
+        tenantId: context.tenantId,
+        requestedBy: context.principalId,
+      };
+      return orchestrator.runWithPlan(objective, plan, selection, expectedContextFactsHash);
     },
 
     /** Claim and resume one eligible interrupted run; null means no work is ready. */
