@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -11,7 +12,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
   const adminPool = new Pool({ connectionString });
   let appPool: Pool;
   let store: PostgresIntelligenceUsageStore;
-  const tenantId = `intelligence-test-${crypto.randomUUID()}`;
+  const tenantId = `intelligence-test-${randomUUID()}`;
 
   beforeAll(async () => {
     const role = await adminPool.query("SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app'");
@@ -37,7 +38,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       tenantId,
       principalId: "founder-a",
       correlationId: "conversation-a",
-      requestId: crypto.randomUUID(),
+      requestId: randomUUID(),
       operation: "interpret_intent",
       provider: "integration-provider",
       model: "approved-model",
@@ -60,6 +61,14 @@ integration("PostgresIntelligenceUsageStore integration", () => {
   it("persists reservations and settlements with append-only hash/usage audit records", async () => {
     const request = reservation();
     await store.reserve(request);
+    await expect(store.settle({
+      tenantId,
+      principalId: "another-principal",
+      requestId: request.requestId,
+      outcome: "succeeded",
+      actualCostMicros: 7,
+      completedAt: new Date().toISOString(),
+    })).rejects.toThrow();
     await store.settle({
       tenantId,
       principalId: request.principalId,
@@ -110,8 +119,8 @@ integration("PostgresIntelligenceUsageStore integration", () => {
   });
 
   it("enforces principal-window quota atomically across concurrent reservations", async () => {
-    const first = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: crypto.randomUUID() });
-    const second = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: crypto.randomUUID() });
+    const first = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: randomUUID() });
+    const second = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: randomUUID() });
     const outcomes = await Promise.allSettled([store.reserve(first), store.reserve(second)]);
     expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((item) => item.status === "rejected")).toHaveLength(1);
@@ -124,14 +133,14 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       windowId: "tenant-wide-limit",
       maxRequests: 10,
       tenantMaxRequests: 1,
-      requestId: crypto.randomUUID(),
+      requestId: randomUUID(),
     });
     const second = reservation({
       principalId: "founder-b",
       windowId: "tenant-wide-limit",
       maxRequests: 10,
       tenantMaxRequests: 1,
-      requestId: crypto.randomUUID(),
+      requestId: randomUUID(),
     });
     const outcomes = await Promise.allSettled([store.reserve(first), store.reserve(second)]);
     expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
