@@ -286,7 +286,6 @@ export class GovernedObjectiveIntelligence {
         interpretation,
         ...(contextSnapshot ? {
           businessContextFacts: modelContextFacts,
-          businessContextFactsHash: contextFactsHash,
         } : {}),
       });
       objectiveDraft = validateObjectiveDraft(raw);
