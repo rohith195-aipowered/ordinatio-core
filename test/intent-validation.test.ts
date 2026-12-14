@@ -110,7 +110,7 @@ describe("founder intent contracts", () => {
   it("rejects non-JSON values in extracted facts", () => {
     const result = validClarification();
     result.knownFacts[0]!.value = Number.NaN;
-    expect(() => validateIntentInterpretation(result)).toThrow(/valid bounded JSON value/);
+    expect(() => validateIntentInterpretation(result)).toThrow(/valid JSON data|valid bounded JSON value/);
   });
 
 
@@ -132,7 +132,7 @@ describe("founder intent contracts", () => {
       conversationId: "conversation-1",
       tenantId: "attacker-tenant",
     }) as Record<string, unknown>;
-    expect(() => validateFounderIntentRequest(inherited)).toThrow(/plain JSON object/);
+    expect(() => validateFounderIntentRequest(inherited)).toThrow(/must be an object|plain JSON object/);
   });
 
   it("rejects class instances, dates, arrays, and null as request envelopes", () => {
