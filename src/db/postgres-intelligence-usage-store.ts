@@ -267,10 +267,10 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         `UPDATE ordinatio_intelligence_requests
          SET state='settled',outcome=$3,actual_cost_micros=$4,output_hash=$5,
              output_bytes=$6,input_tokens=$7,output_tokens=$8,completed_at=$9
-         WHERE tenant_id=$1 AND request_id=$2::uuid`,
+         WHERE tenant_id=$1 AND request_id=$2::uuid AND principal_id=$10`,
         [this.tenantId, settlement.requestId, settlement.outcome, settlement.actualCostMicros,
           settlement.outputHash ?? null, settlement.outputBytes ?? null, settlement.inputTokens ?? null,
-          settlement.outputTokens ?? null, settlement.completedAt],
+          settlement.outputTokens ?? null, settlement.completedAt, settlement.principalId],
       );
       await client.query(
         `UPDATE ordinatio_intelligence_budget_windows
