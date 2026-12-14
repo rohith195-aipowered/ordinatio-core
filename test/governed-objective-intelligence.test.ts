@@ -26,6 +26,8 @@ const budgetPolicy: IntelligenceBudgetPolicy = {
   },
   maxRequests: 10,
   maxCostMicros: 100,
+  tenantMaxRequests: 30,
+  tenantMaxCostMicros: 500,
   maxRequestCostMicros: 20,
   maxInputBytes: 32_000,
   maxOutputBytes: 32_000,
