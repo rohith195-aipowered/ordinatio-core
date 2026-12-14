@@ -57,6 +57,68 @@ export interface ContextSnapshotQuery extends BusinessFactQuery {
   runId?: string;
 }
 
+/**
+ * Narrow selector output from a trusted application adapter. It cannot carry
+ * tenant identity, permissions, status overrides, proposed-fact inclusion, or
+ * snapshot/run identifiers.
+ */
+export interface BusinessContextSelection {
+  /** Exact fact IDs. An empty list intentionally selects no facts. */
+  factIds?: string[];
+  /** Structured alternative; entityType and entityId must be supplied together. */
+  entityType?: string;
+  entityId?: string;
+  /** Optional exact fact key within the selected entity. */
+  key?: string;
+}
+
+/** Validate selector output before combining it with trusted authorization. */
+export function validateBusinessContextSelection(value: unknown): BusinessContextSelection {
+  let serialized: string;
+  try {
+    serialized = canonicalJson(value);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "invalid JSON value";
+    throw new Error(`Business Context selection is not valid JSON data: ${message}`);
+  }
+  if (Buffer.byteLength(serialized, "utf8") > 32_768) {
+    throw new Error("Business Context selection exceeds the payload limit.");
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value) ||
+      (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {
+    throw new Error("Business Context selection must be a plain object.");
+  }
+  const record = value as Record<string, unknown>;
+  const allowed = new Set(["factIds", "entityType", "entityId", "key"]);
+  const unknown = Object.keys(record).filter((key) => !allowed.has(key));
+  if (unknown.length) throw new Error(`Business Context selection contains unsupported fields: ${unknown.join(", ")}.`);
+
+  if (record.factIds !== undefined) {
+    if (!Array.isArray(record.factIds) || record.factIds.length > 100 ||
+        record.factIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 256) ||
+        new Set(record.factIds).size !== record.factIds.length) {
+      throw new Error("Business Context selection factIds must contain at most 100 unique non-empty IDs.");
+    }
+    if (record.entityType !== undefined || record.entityId !== undefined || record.key !== undefined) {
+      throw new Error("Business Context selection must use exact factIds or structured entity filters, not both.");
+    }
+    return Object.freeze({ factIds: [...record.factIds] as string[] });
+  }
+
+  if (typeof record.entityType !== "string" || !record.entityType.trim() || record.entityType.length > 100 ||
+      typeof record.entityId !== "string" || !record.entityId.trim() || record.entityId.length > 256) {
+    throw new Error("Business Context selection requires exact factIds or both entityType and entityId.");
+  }
+  if (record.key !== undefined && (typeof record.key !== "string" || !record.key.trim() || record.key.length > 200)) {
+    throw new Error("Business Context selection key must be a non-empty string of at most 200 characters.");
+  }
+  return Object.freeze({
+    entityType: record.entityType,
+    entityId: record.entityId,
+    ...(record.key === undefined ? {} : { key: record.key as string }),
+  });
+}
+
 export interface BusinessContextStore {
   readonly tenantId: string;
   createFact(input: BusinessFactInput): Promise<BusinessFact>;
