@@ -93,7 +93,7 @@ describe("BudgetedIntelligenceModelGateway", () => {
     const gateway = new BudgetedIntelligenceModelGateway(
       { providerId: "fake", generate },
       store,
-      async () => policy(),
+      async () => policy({ maxCostMicros: 50 }),
     );
     await expect(gateway.invoke(context(), "interpret_intent", { message: "hello" }))
       .rejects.toThrow("provider unavailable");
