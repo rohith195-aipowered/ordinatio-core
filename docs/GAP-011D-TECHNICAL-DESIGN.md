@@ -1,6 +1,6 @@
 # GAP-011D: Operator Audit and Recovery APIs — Technical Design
 
-**Status:** Design proposal for approval  
+**Status:** Approved and implemented; verification passed in CI run #676  
 **Base:** `main` at `ae5b85c78470afb419f0d19a2f7ef625d1184ee4` (GAP-011C merged)  
 **Working branch:** `gap-011d-operator-audit-recovery-apis`
 
@@ -193,14 +193,14 @@ The canonical request hash includes schema version, verified tenant, authenticat
 
 For long-running saga resumption, the replay response is a stable operation receipt/handle. Repeated requests return that same handle and never start a second saga attempt; evolving status is read through the operation-status API. Reconciliation operations persist the complete terminal response atomically with receipt/slot/run changes and journal/outbox events.
 
-These decisions are part of the approved contract. They must be reflected in the migration 016 specification and tests before migration 016 is implemented. No TTL, key reuse, silent mismatch acceptance, or exactly-once provider-execution claim is permitted.
+These decisions are part of the approved contract and are reflected in Migration 016, the operator service, and the regression/integration tests. No TTL, key reuse, silent mismatch acceptance, or exactly-once provider-execution claim is permitted.
 
 
 ## 11. Transaction boundary and tombstone refinement
 
-The implementation reuses the existing `PostgresTenantTransactionRunner` convention rather than introducing a second unit-of-work abstraction. `PostgresExecutionStore.withTransaction()` owns a transaction-scoped connection and transaction-local tenant RLS context. Its transaction-aware reconciliation methods accept the caller's `TenantSqlClient`; they do not begin/commit/rollback or release it. This lets a future operator handler claim the idempotency key, reconcile the authoritative run/receipt/slot state, append journal/outbox events, and persist the exact safe response in one commit.
+The implementation reuses the existing `PostgresTenantTransactionRunner` convention rather than introducing a second unit-of-work abstraction. `PostgresExecutionStore.withTransaction()` owns a transaction-scoped connection and transaction-local tenant RLS context. Its transaction-aware reconciliation methods accept the caller's `TenantSqlClient`; they do not begin/commit/rollback or release it. The operator handlers claim the idempotency key, reconcile authoritative run/receipt/slot state, append journal/outbox events, and persist the exact safe response in one commit.
 
-The ledger's future tombstone is the **same row** with a redacted response payload, not a separate table. Migration 016 reserves `terminal_at` and `response_redacted_at`; the immutable key/request identity and event references survive response redaction. The first implementation has no pruning worker and no default retention interval. A future explicit policy can define the duration from terminal closure.
+The ledger tombstone is the **same row** with a redacted response payload, not a separate table. Migration 016 implements `terminal_at` and `response_redacted_at`; the immutable key/request identity and event references survive response redaction. This implementation has no pruning worker and no default retention interval. Any future explicit policy must define the duration from terminal closure.
 
 
 **Lock-order refinement:** Claim the current idempotency key, lock any parked saga operation rows for the target run, then acquire the established run → worker lease → policy → slot → receipt → journal/outbox locks. Reconciliation may wake only those pre-locked parked rows, avoiding a run/operation lock inversion with workers.
