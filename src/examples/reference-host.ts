@@ -2,7 +2,7 @@ import type { CapabilityRegistration } from "../core/capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "../core/capability-admission.js";
 import type { CapabilityConcurrencyStore } from "../core/capability-concurrency.js";
 import { BusinessContextResolver } from "../core/business-context.js";
-import type { BusinessContextStore } from "../core/business-context.js";
+import type { BusinessContextSelection, BusinessContextStore } from "../core/business-context.js";
 import type { ResourceBudgetStore, ResourceBudgetBinding } from "../core/resource-budget.js";
 import type { ExecutionStore } from "../core/execution-store.js";
 import {
@@ -42,6 +42,11 @@ export interface ReferenceHostOptions {
   businessContextStore?: BusinessContextStore;
   /** Trusted authorization adapter; omitted permissions default to least privilege. */
   businessContextPermissions?(context: TenantContext): Promise<string[]>;
+  /**
+   * Optional trusted intent-aware selector. It receives verified identity and
+   * the objective draft; objective text/context remain untrusted content.
+   */
+  businessContextSelection?(context: TenantContext, objective: Objective): Promise<BusinessContextSelection>;
   /** Optional tenant-bound durable budget ledger. */
   resourceBudgetStore?: ResourceBudgetStore & { tenantId?: string };
   /** Trusted per-tenant budget policy; tenantBudgetId identifies its billing window. */
@@ -83,6 +88,9 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   const context = resolveTenantContext(options.identity, options.tenantId);
   const backingStore = options.createStore(context.tenantId);
   const store = new TenantExecutionStore(context.tenantId, backingStore);
+  if (options.businessContextSelection && !options.businessContextStore) {
+    throw new Error("A tenant-bound Business Context store is required when intent-aware selection is enabled.");
+  }
   if (options.businessContextStore && options.businessContextStore.tenantId !== context.tenantId) {
     throw new Error("Business Context store tenant does not match the verified host tenant.");
   }
@@ -123,6 +131,10 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       businessContextPermissions: async () => options.businessContextPermissions
         ? options.businessContextPermissions(context)
         : [],
+      ...(options.businessContextSelection ? {
+        businessContextSelection: async (objective: Objective) =>
+          options.businessContextSelection!(context, objective),
+      } : {}),
     } : {}),
     ...(options.resourceBudgetStore && options.resourceBudgetPolicy ? {
       resourceBudgetStore: options.resourceBudgetStore,
