@@ -6,13 +6,13 @@ import {
   IntelligenceBudgetExceededError,
   IntelligenceBudgetPolicyError,
   IntelligenceRequestConflictError,
-} from "../intelligence/model-gateway.js";
+} from "../intelligence/errors.js";
 import type {
   IntelligenceAuditEvent,
   IntelligenceRequestReservation,
   IntelligenceRequestSettlement,
   IntelligenceUsageStore,
-} from "../intelligence/model-gateway.js";
+} from "../intelligence/usage-store.js";
 
 
 interface BudgetWindowRow {
