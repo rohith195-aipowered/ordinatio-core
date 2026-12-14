@@ -137,15 +137,18 @@ describe("intelligence plan feasibility", () => {
   });
 
   it("requires the specialist to own the exact capability ID and version binding", () => {
-    const state = setup([specialist({
+    const cap = capability();
+    const olderVersion = { ...cap.registration, version: "1.1.0" };
+    const catalogue = new SpecialistCatalogue("1.0.0", [specialist({
       capabilityBindings: [{ capabilityId: "research.brief", capabilityVersion: "1.1.0" }],
     })]);
+    const registry = new CapabilityRegistry([cap.registration, olderVersion]);
     expect(() => assessIntelligencePlanFeasibility({
       proposal: proposal(),
       expectedObjectiveId: "objective-1",
-      catalogue: state.catalogue,
-      capabilityRegistry: state.registry,
-      enabledSpecialists: state.enabledSpecialists,
+      catalogue,
+      capabilityRegistry: registry,
+      enabledSpecialists: [{ specialistId: "research.strategy", specialistVersion: "1.0.0" }],
     })).toThrow(/not bound to capability/);
   });
 
@@ -297,7 +300,7 @@ describe("intelligence plan feasibility", () => {
       catalogue: state.catalogue,
       capabilityRegistry: state.registry,
       enabledSpecialists: state.enabledSpecialists,
-    })).toThrow(/operations.schedule@3.0.0 is not registered/);
+    })).toThrow(/No capability registered with id: operations.schedule/);
   });
 
 });
