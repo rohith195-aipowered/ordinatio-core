@@ -293,10 +293,12 @@ DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app') THEN
     GRANT SELECT, INSERT ON ordinatio_intelligence_tenant_budget_windows TO ordinatio_app;
+    REVOKE DELETE ON ordinatio_intelligence_tenant_budget_windows FROM ordinatio_app;
     REVOKE UPDATE ON ordinatio_intelligence_tenant_budget_windows FROM ordinatio_app;
     GRANT UPDATE (request_count,reserved_cost_micros,settled_cost_micros,updated_at)
       ON ordinatio_intelligence_tenant_budget_windows TO ordinatio_app;
     GRANT SELECT, INSERT ON ordinatio_intelligence_budget_windows TO ordinatio_app;
+    REVOKE DELETE ON ordinatio_intelligence_budget_windows FROM ordinatio_app;
     REVOKE UPDATE ON ordinatio_intelligence_budget_windows FROM ordinatio_app;
     GRANT UPDATE (request_count,reserved_cost_micros,settled_cost_micros,updated_at)
       ON ordinatio_intelligence_budget_windows TO ordinatio_app;
