@@ -103,7 +103,8 @@ export class OperatorRecoveryService {
     readonly tenantId: string,
     private readonly recovery?: RecoveryProjectionStore,
   ) {
-    if (!tenantId.trim() || execution.tenantId !== tenantId || ledger.tenantId !== tenantId) {
+    if (!tenantId.trim() || execution.tenantId !== tenantId || ledger.tenantId !== tenantId ||
+        (recovery !== undefined && recovery.tenantId !== tenantId)) {
       throw new Error("Operator service, execution store, and ledger must share one trusted tenant.");
     }
   }
