@@ -113,7 +113,7 @@ describe("OperatorSagaResumeWorker", () => {
     const { worker, execution, ledger, operation } = setup();
     execution.listEvents.mockRejectedValueOnce(new Error("temporary journal read failure"));
     const result = await worker.processOperation(operation.operationId, "host-worker-read-failure");
-    expect(result).toEqual({ state: "blocked_for_recovery", operationId: operation.operationId });
+    expect(result).toEqual({ state: "retry_scheduled", operationId: operation.operationId });
     expect(ledger.releaseOperationLease).toHaveBeenCalledWith(
       expect.anything(), operation.idempotencyKey, "host-worker-read-failure", 3,
     );
