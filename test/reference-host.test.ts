@@ -269,7 +269,7 @@ describe("GAP-003 reference host", () => {
     await expect(host.submit({
       id: "objective-fail-closed", description: "Create a report", successCriteria: ["Report exists"],
     })).rejects.toThrow(/missing, rejected, or inaccessible/);
-    expect(planner).not.toHaveBeenCalled();
+    expect(planner.createPlan).not.toHaveBeenCalled();
   });
 
   it("rejects selector attempts to supply permissions, proposed-fact access, or broad filters", async () => {
@@ -294,7 +294,7 @@ describe("GAP-003 reference host", () => {
         id: "objective-invalid-selection", description: "Create a report", successCriteria: ["Report exists"],
       })).rejects.toThrow(/unsupported fields|requires exact factIds or an exact entityType/);
     }
-    expect(planner).not.toHaveBeenCalled();
+    expect(planner.createPlan).not.toHaveBeenCalled();
   });
 
   it("requires an authoritative Business Context store when selection is configured", () => {
@@ -354,7 +354,7 @@ describe("GAP-003 reference host", () => {
     await expect(host.submit({
       id: "objective-proposed-fact", description: "Create a report", successCriteria: ["Report exists"],
     })).rejects.toThrow(/missing, rejected, or inaccessible/);
-    expect(planner).not.toHaveBeenCalled();
+    expect(planner.createPlan).not.toHaveBeenCalled();
   });
 
   it("fails closed when an exact structured selector resolves no accessible fact", async () => {
@@ -371,7 +371,7 @@ describe("GAP-003 reference host", () => {
     await expect(host.submit({
       id: "objective-missing-structured-fact", description: "Create a report", successCriteria: ["Report exists"],
     })).rejects.toThrow(/did not resolve exactly one accessible verified fact/);
-    expect(planner).not.toHaveBeenCalled();
+    expect(planner.createPlan).not.toHaveBeenCalled();
   });
 
 });
