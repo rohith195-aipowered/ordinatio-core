@@ -9,7 +9,7 @@ export type SagaResumeWorkerResult =
   | { state: "busy" | "not_found" | "already_terminal"; operationId: string }
   | { state: "completed"; operationId: string; result: SagaCompensationResult }
   | { state: "awaiting_recovery"; operationId: string; sagaStatus: SagaCompensationResult["status"] }
-  | { state: "lease_lost" | "blocked_for_recovery"; operationId: string };
+  | { state: "lease_lost" | "blocked_for_recovery" | "retry_scheduled"; operationId: string };
 
 /**
  * Durable worker for operator-accepted saga resume operations.
@@ -124,10 +124,12 @@ export class OperatorSagaResumeWorker {
         ? events.filter((event) => event.sequence >= start.sequence && event.sequence <= terminalEvent.sequence).map((event) => event.id)
         : operation.resultEventIds;
       if (result.status !== "compensated") {
-        await this.execution.withTransaction((client) =>
+        const parked = await this.execution.withTransaction((client) =>
           this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation, attemptStartSequence ?? 0),
         );
-        return { state: "awaiting_recovery", operationId, sagaStatus: result.status };
+        return parked
+          ? { state: "awaiting_recovery", operationId, sagaStatus: result.status }
+          : { state: "lease_lost", operationId };
       }
       const response = {
         status: 200,
@@ -144,14 +146,16 @@ export class OperatorSagaResumeWorker {
       );
       return finalized ? { state: "completed", operationId, result } : { state: "lease_lost", operationId };
     } catch {
-      if (!leaseLost) {
-        await this.execution.withTransaction((client) =>
-          attemptStartSequence === null
-            ? this.ledger.releaseOperationLease(client, operation.idempotencyKey, workerId, generation)
-            : this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation, attemptStartSequence),
-        ).catch(() => false);
-      }
-      return leaseLost ? { state: "lease_lost", operationId } : { state: "blocked_for_recovery", operationId };
+      if (leaseLost) return { state: "lease_lost", operationId };
+      const persisted = await this.execution.withTransaction((client) =>
+        attemptStartSequence === null
+          ? this.ledger.releaseOperationLease(client, operation.idempotencyKey, workerId, generation)
+          : this.ledger.blockOperation(client, operation.idempotencyKey, workerId, generation, attemptStartSequence),
+      ).catch(() => false);
+      if (!persisted) return { state: "lease_lost", operationId };
+      return attemptStartSequence === null
+        ? { state: "retry_scheduled", operationId }
+        : { state: "blocked_for_recovery", operationId };
     } finally {
       clearInterval(heartbeat);
     }
