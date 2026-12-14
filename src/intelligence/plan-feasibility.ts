@@ -51,6 +51,9 @@ export interface FeasibleIntelligencePlan {
   catalogueVersion: string;
   plan: ExecutionPlan;
   assignments: FeasibleTaskAssignment[];
+  /** Non-blocking assumptions and unresolved risks remain visible to the caller. */
+  assumptions: ExplicitAssumption[];
+  unresolvedRisks: string[];
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -229,5 +232,7 @@ export function assessIntelligencePlanFeasibility(input: {
     catalogueVersion: input.catalogue.version,
     plan,
     assignments,
+    assumptions: proposal.assumptions,
+    unresolvedRisks: [...proposal.unresolvedRisks],
   });
 }
