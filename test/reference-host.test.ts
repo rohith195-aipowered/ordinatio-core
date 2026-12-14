@@ -255,10 +255,10 @@ describe("GAP-003 reference host", () => {
       source: { type: "user" }, status: "verified", recordedBy: "user-1",
       requiredPermissions: ["business.finance.read"],
     });
-    const planner = vi.fn(async () => ({
+    const planner = { createPlan: vi.fn(async () => ({
       objectiveId: "objective-fail-closed", rationale: "must not run",
       steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low" as const, requiresApproval: false }],
-    }));
+    })) };
     const { host } = fixture({
       businessContextStore: contextStore,
       businessContextPermissions: async () => ["business.profile.read"],
@@ -274,9 +274,9 @@ describe("GAP-003 reference host", () => {
 
   it("rejects selector attempts to supply permissions, proposed-fact access, or broad filters", async () => {
     const contextStore = new MemoryBusinessContextStore("tenant-a");
-    const planner = vi.fn(async () => ({
+    const planner = { createPlan: vi.fn(async () => ({
       objectiveId: "objective-invalid-selection", rationale: "must not run", steps: [],
-    }));
+    })) };
     for (const selection of [
       { factIds: ["fact-1"], permissions: ["business.finance.read"] },
       { factIds: ["fact-1"], includeProposed: true },
@@ -340,10 +340,10 @@ describe("GAP-003 reference host", () => {
       entityType: "business", entityId: "acme", key: "estimated_monthly_revenue", value: 50000,
       source: { type: "agent", reference: "research" }, status: "proposed", recordedBy: "agent-1",
     });
-    const planner = vi.fn(async () => ({
+    const planner = { createPlan: vi.fn(async () => ({
       objectiveId: "objective-proposed-fact", rationale: "must not run",
       steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low" as const, requiresApproval: false }],
-    }));
+    })) };
     const { host } = fixture({
       businessContextStore: contextStore,
       businessContextPermissions: async () => [],
@@ -359,9 +359,9 @@ describe("GAP-003 reference host", () => {
 
   it("fails closed when an exact structured selector resolves no accessible fact", async () => {
     const contextStore = new MemoryBusinessContextStore("tenant-a");
-    const planner = vi.fn(async () => ({
+    const planner = { createPlan: vi.fn(async () => ({
       objectiveId: "objective-missing-structured-fact", rationale: "must not run", steps: [],
-    }));
+    })) };
     const { host } = fixture({
       businessContextStore: contextStore,
       businessContextSelection: async () => ({ entityType: "business", entityId: "missing", key: "service_area" }),
