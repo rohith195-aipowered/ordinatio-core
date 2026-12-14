@@ -29,6 +29,7 @@ const budgetPolicy: IntelligenceBudgetPolicy = {
   maxRequestCostMicros: 20,
   maxInputBytes: 32_000,
   maxOutputBytes: 32_000,
+  maxOutputTokens: 4_000,
   timeoutMs: 1_000,
 };
 
