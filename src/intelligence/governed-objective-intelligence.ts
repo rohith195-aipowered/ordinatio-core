@@ -3,7 +3,7 @@ import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
 import type { ExecutionPlan } from "../core/types.js";
 import type { TenantContext } from "../core/tenant-identity.js";
 import { BusinessContextChangedError, hashBusinessContextContent, validateBusinessContextSelection } from "../core/business-context.js";
-import type { BusinessContextSelection } from "../core/business-context.js";
+import type { BusinessContextSelection, BusinessFact } from "../core/business-context.js";
 import type { ContextSnapshot, RunRecord } from "../core/types.js";
 import type { ObjectiveSubmission } from "../examples/reference-host.js";
 import {
@@ -118,6 +118,18 @@ function validateStringArray(value: unknown, label: string, maximum: number): as
       new Set(value).size !== value.length) {
     throw new Error(`${label} must contain between 1 and ${maximum} unique non-empty strings.`);
   }
+}
+
+function projectBusinessContextFacts(facts: readonly BusinessFact[]): Record<string, unknown>[] {
+  return facts.map((fact) => ({
+    id: fact.id,
+    entityType: fact.entityType,
+    entityId: fact.entityId,
+    key: fact.key,
+    version: fact.version,
+    value: fact.value,
+    sourceType: fact.source.type,
+  }));
 }
 
 function validateHistory(value: readonly IntentConversationTurn[] | undefined): IntentConversationTurn[] {
@@ -250,6 +262,7 @@ export class GovernedObjectiveIntelligence {
     let selection: BusinessContextSelection | undefined;
     let contextSnapshot: ContextSnapshot | undefined;
     let contextFactsHash: string | undefined;
+    let modelContextFacts: Record<string, unknown>[] | undefined;
     stage = "context_selection";
     if (host.businessContextEnabled) {
       try {
@@ -259,6 +272,7 @@ export class GovernedObjectiveIntelligence {
         selection = validateBusinessContextSelection(proposed);
         contextSnapshot = await host.previewBusinessContext(selection);
         contextFactsHash = hashBusinessContextContent(contextSnapshot);
+        modelContextFacts = projectBusinessContextFacts(contextSnapshot.facts);
       } catch (error) {
         return blocked(correlationId, stage, error, audit);
       }
@@ -271,7 +285,7 @@ export class GovernedObjectiveIntelligence {
         objectiveId,
         interpretation,
         ...(contextSnapshot ? {
-          businessContextFacts: contextSnapshot.facts,
+          businessContextFacts: modelContextFacts,
           businessContextFactsHash: contextFactsHash,
         } : {}),
       });
@@ -289,7 +303,7 @@ export class GovernedObjectiveIntelligence {
         interpretation,
         ...(selection ? { contextSelection: selection } : {}),
         ...(contextSnapshot ? {
-          businessContextFacts: contextSnapshot.facts,
+          businessContextFacts: modelContextFacts,
           businessContextFactsHash: contextFactsHash,
         } : {}),
         catalogueVersion: host.catalogueVersion,
