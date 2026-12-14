@@ -243,7 +243,11 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective", "propose_plan"]);
     expect(state.planner.createPlan).not.toHaveBeenCalled();
     expect(state.usageStore.listAuditEvents().filter((event) => event.event === "request_reserved")).toHaveLength(3);
-    expect((await state.store.listEvents(result.run.id)).map((event) => event.type)).toContain("policy.allowed");
+    const runEvents = await state.store.listEvents(result.run.id);
+    expect(runEvents.map((event) => event.type)).toContain("policy.allowed");
+    expect(runEvents.find((event) => event.type === "run.created")?.payload).toMatchObject({
+      objectiveProvenanceHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
   });
 
   it("blocks unsupported capability proposals before creating any execution run", async () => {
