@@ -2,9 +2,14 @@ import { randomUUID } from "node:crypto";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
 import type { ExecutionPlan } from "../core/types.js";
 import type { TenantContext } from "../core/tenant-identity.js";
-import { BusinessContextChangedError, hashBusinessContextContent, validateBusinessContextSelection } from "../core/business-context.js";
+import {
+  BusinessContextChangedError,
+  hashBusinessContextContent,
+  validateBusinessContextSelection,
+  type ContextSnapshot,
+} from "../core/business-context.js";
 import type { BusinessContextSelection, BusinessFact } from "../core/business-context.js";
-import type { ContextSnapshot, RunRecord } from "../core/types.js";
+import type { RunRecord } from "../core/types.js";
 import type { ObjectiveSubmission } from "../examples/reference-host.js";
 import {
   parseIntentInterpretation,
