@@ -130,7 +130,7 @@ function validateHistory(value: readonly IntentConversationTurn[] | undefined): 
     if (turn.role !== "user" && turn.role !== "assistant") throw new Error(`Conversation history turn ${index} has an invalid role.`);
     requireString(turn.content, `Conversation history turn ${index}.content`, 20_000);
     totalBytes += Buffer.byteLength(turn.content, "utf8");
-    return { role: turn.role, content: turn.content };
+    return { role: turn.role as "user" | "assistant", content: turn.content };
   });
   if (totalBytes > 64 * 1024) throw new Error("Conversation history exceeds the 64 KiB limit.");
   return history;
@@ -156,7 +156,7 @@ function validateObjectiveDraft(value: unknown): GovernedObjectiveDraft {
       throw new Error("Objective draft context exceeds the 32 KiB limit.");
     }
   }
-  return cloneAndFreezeJson(value) as GovernedObjectiveDraft;
+  return cloneAndFreezeJson(value) as unknown as GovernedObjectiveDraft;
 }
 
 function blocked(
