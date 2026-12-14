@@ -336,6 +336,7 @@ export async function resumeSagaCompensation(
       ? "saga.completed" : `saga.${result.status}`;
     await appendLifecycle(terminalType, {
       sagaAttempt: previousStarts + 1,
+      ...(request.operationId ? { operationId: request.operationId } : {}),
       status: result.status,
       compensatedStepIds: result.compensatedStepIds,
       skippedReadOnlyStepIds: result.skippedReadOnlyStepIds,
@@ -349,6 +350,7 @@ export async function resumeSagaCompensation(
     const message = error instanceof Error ? error.message : String(error);
     await appendLifecycle("saga.failed", {
       sagaAttempt: lifecycle.filter((event) => event.type === "saga.started").length + 1,
+      ...(request.operationId ? { operationId: request.operationId } : {}),
       reason: message,
       orchestrationError: true,
     });
