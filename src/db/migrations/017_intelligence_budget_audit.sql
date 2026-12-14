@@ -15,6 +15,31 @@ CREATE TABLE IF NOT EXISTS ordinatio_intelligence_budget_windows (
   PRIMARY KEY (tenant_id,principal_id,window_id)
 );
 
+CREATE OR REPLACE FUNCTION ordinatio_intelligence_budget_window_guard()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+     OR NEW.window_id IS DISTINCT FROM OLD.window_id
+     OR NEW.policy_id IS DISTINCT FROM OLD.policy_id
+     OR NEW.policy_version IS DISTINCT FROM OLD.policy_version
+     OR NEW.max_requests IS DISTINCT FROM OLD.max_requests
+     OR NEW.max_cost_micros IS DISTINCT FROM OLD.max_cost_micros
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Intelligence budget window policy identity is immutable';
+  END IF;
+  IF NEW.request_count < OLD.request_count OR NEW.settled_cost_micros < OLD.settled_cost_micros THEN
+    RAISE EXCEPTION 'Intelligence budget request and settled-cost counters are monotonic';
+  END IF;
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS ordinatio_intelligence_budget_window_guard_trigger
+  ON ordinatio_intelligence_budget_windows;
+CREATE TRIGGER ordinatio_intelligence_budget_window_guard_trigger
+BEFORE UPDATE ON ordinatio_intelligence_budget_windows
+FOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_budget_window_guard();
+
 CREATE TABLE IF NOT EXISTS ordinatio_intelligence_requests (
   tenant_id TEXT NOT NULL,
   request_id UUID NOT NULL,
@@ -150,7 +175,10 @@ FOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_audit_immutable();
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app') THEN
-    GRANT SELECT, INSERT, UPDATE ON ordinatio_intelligence_budget_windows TO ordinatio_app;
+    GRANT SELECT, INSERT ON ordinatio_intelligence_budget_windows TO ordinatio_app;
+    REVOKE UPDATE ON ordinatio_intelligence_budget_windows FROM ordinatio_app;
+    GRANT UPDATE (request_count,reserved_cost_micros,settled_cost_micros,updated_at)
+      ON ordinatio_intelligence_budget_windows TO ordinatio_app;
     GRANT SELECT ON ordinatio_intelligence_requests TO ordinatio_app;
     REVOKE INSERT, UPDATE, DELETE ON ordinatio_intelligence_requests FROM ordinatio_app;
     GRANT INSERT (
