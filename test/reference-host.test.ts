@@ -183,6 +183,65 @@ describe("GAP-003 reference host", () => {
     expect(createdEvent?.payload).toMatchObject({ businessContextSnapshotId: plannerSnapshotId, businessContextContentHash: run.objective.businessContext?.contentHash });
   });
 
+  it("submits an exact prevalidated plan with trusted identity and model-selected context", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const selected = await contextStore.createFact({
+      entityType: "business", entityId: "acme", key: "service_area", value: "Kokapet",
+      source: { type: "user", reference: "onboarding:service-area" }, status: "verified",
+      recordedBy: "user-1", requiredPermissions: ["business.profile.read"],
+    });
+    const planner = vi.fn(async () => { throw new Error("default planner must not run"); });
+    let observedContext: unknown;
+    const { host, store } = fixture({
+      planner,
+      businessContextStore: contextStore,
+      businessContextPermissions: async () => ["business.profile.read"],
+      capabilities: [{
+        id: "report.create", version: "1.0.0", description: "Create a report",
+        risk: "high", requiredPermissions: ["reports:write"], sideEffect: "reversible",
+        idempotencySupport: "native", timeoutMs: 2_000,
+        inputSchema: { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false },
+        outputSchema: { type: "object", properties: { created: { type: "boolean" }, title: { type: "string" } }, required: ["created", "title"], additionalProperties: false },
+        async execute(_input, execution) {
+          observedContext = execution.objective.businessContext?.facts;
+          return { summary: "Report created", output: { created: true, title: "Governed report" } };
+        },
+      }],
+    });
+    await host.start();
+    const suppliedPlan = {
+      objectiveId: "objective-governed",
+      rationale: "Validated by the application feasibility gate.",
+      steps: [{
+        id: "create", description: "Create report", capability: "report.create",
+        capabilityVersion: "1.0.0", input: { title: "Governed report" },
+        dependsOn: [], risk: "low" as const, requiresApproval: false,
+      }],
+    };
+    const run = await host.submitPlanned({
+      id: "objective-governed", description: "Create a report", successCriteria: ["Report exists"],
+      tenantId: "attacker-tenant", requestedBy: "attacker-principal",
+    } as never, suppliedPlan, { factIds: [selected.id] });
+    expect(run.status).toBe("succeeded");
+    expect(run.objective.tenantId).toBe("tenant-a");
+    expect(run.objective.requestedBy).toBe("user-1");
+    expect(run.objective.businessContext?.facts.map((fact) => fact.id)).toEqual([selected.id]);
+    expect(observedContext).toMatchObject([{ id: selected.id, value: "Kokapet" }]);
+    expect(planner).not.toHaveBeenCalled();
+    expect((await store.listEvents(run.id)).map((event) => event.type)).toContain("run.created");
+  });
+
+  it("rejects explicit context selection without an authoritative Business Context store", async () => {
+    const { host } = fixture();
+    await host.start();
+    await expect(host.submitPlanned({
+      id: "objective-no-context-store", description: "Create a report", successCriteria: ["Report exists"],
+    }, {
+      objectiveId: "objective-no-context-store", rationale: "No context required",
+      steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low", requiresApproval: false }],
+    }, { factIds: [] })).rejects.toThrow(/Business Context resolver is required/);
+  });
+
   it("fails closed when the configured Business Context store belongs to another tenant", () => {
     const contextStore = new MemoryBusinessContextStore("tenant-b");
     expect(() => fixture({ businessContextStore: contextStore })).toThrow(/does not match/);
