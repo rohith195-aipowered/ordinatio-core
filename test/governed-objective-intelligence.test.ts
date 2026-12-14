@@ -274,10 +274,11 @@ describe("GovernedObjectiveIntelligence", () => {
     };
     const first = await state.service.process(request);
     expect(first.status).toBe("submitted");
+    if (first.status !== "submitted") throw new Error("Expected first governed submission.");
     const second = await state.service.process(request);
     expect(second).toMatchObject({ status: "blocked", stage: "interpretation" });
     expect(state.providerCalls).toHaveLength(3);
-    expect((await state.store.listEvents("objective-governed-1")).filter((event) => event.type === "run.created")).toHaveLength(1);
+    expect((await state.store.listEvents(first.run.id)).filter((event) => event.type === "run.created")).toHaveLength(1);
   });
 
   it("rejects model attempts to inject tenant or principal authority into objective composition", async () => {
