@@ -5,6 +5,7 @@ import {
   IntelligenceAuditPersistenceError,
   IntelligenceBudgetExceededError,
   IntelligenceBudgetPolicyError,
+  IntelligenceRequestConflictError,
 } from "../intelligence/model-gateway.js";
 import type {
   IntelligenceAuditEvent,
@@ -257,7 +258,7 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
           integer(request.input_tokens ?? 0, "input_tokens") === (settlement.inputTokens ?? 0) &&
           integer(request.output_tokens ?? 0, "output_tokens") === (settlement.outputTokens ?? 0);
         if (same) return;
-        throw new Error("Intelligence request has already been settled with a different result.");
+        throw new IntelligenceRequestConflictError("Intelligence request has already been settled with a different result.");
       }
       const reservation = integer(request.reserved_cost_micros, "reserved_cost_micros");
       const reserved = integer(budget.reserved_cost_micros, "reserved_cost_micros");
@@ -317,7 +318,8 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
     })
     } catch (error) {
       if (error instanceof IntelligenceAuditPersistenceError || error instanceof IntelligenceBudgetExceededError ||
-          error instanceof IntelligenceBudgetPolicyError || error instanceof DuplicateIntelligenceRequestError) throw error;
+          error instanceof IntelligenceBudgetPolicyError || error instanceof DuplicateIntelligenceRequestError ||
+          error instanceof IntelligenceRequestConflictError) throw error;
       throw new IntelligenceAuditPersistenceError("Intelligence usage settlement and audit persistence failed.");
     };
   }
