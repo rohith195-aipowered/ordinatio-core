@@ -26,6 +26,9 @@ export interface OperatorReconciliationRequest {
 export interface OperatorCompensationReconciliationRequest {
   idempotencyKey: string; runId: string; originalStepId: string; reason: string; resolution: OperatorResolution;
 }
+export type OperatorSagaResumeAdmissionResult =
+  | { status: 202; payload: { action: "resume_saga"; operationId: string; runId: string; state: "accepted" } }
+  | { status: 409; payload: { action: "resume_saga"; runId: string; state: "rejected"; reasonCode: string; eventIds: string[] } };
 export interface OperatorActionResult {
   status: number;
   payload: {
@@ -192,7 +195,7 @@ export class OperatorRecoveryService {
 
   async resumeSaga(context: OperatorContext, request: {
     idempotencyKey: string; runId: string; reason: string;
-  }): Promise<{ status: number; payload: { action: "resume_saga"; operationId: string; runId: string; state: "accepted" } }> {
+  }): Promise<OperatorSagaResumeAdmissionResult> {
     assertContext(context, this.tenantId);
     if (!(await this.authorizer.authorize(context, "saga.resume", { runId: request.runId }))) {
       throw new OperatorActionError("FORBIDDEN", "Operator is not authorized to resume this saga.", 403);
@@ -210,13 +213,28 @@ export class OperatorRecoveryService {
       });
       if(claim.kind==="response_expired")throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED","The original response was redacted; this action will not be repeated.",410);
       if(claim.kind==="conflict")throw new OperatorActionError("IDEMPOTENCY_KEY_CONFLICT","This idempotency key belongs to a different operator action.",409);
-      if(claim.kind==="replay"||claim.kind==="in_progress")return {status:claim.response.status,payload:claim.response.payload as unknown as {
-        action:"resume_saga";operationId:string;runId:string;state:"accepted"}};
+      if(claim.kind==="replay"||claim.kind==="in_progress")return {
+        status:claim.response.status as 202|409,
+        payload:claim.response.payload as unknown as OperatorSagaResumeAdmissionResult["payload"],
+      };
       await this.ledger.lockParkedOperationsForRun(client,request.runId);
       const run=await this.execution.getRunInTransaction(client,request.runId);
       if(!run)throw new OperatorActionError("NOT_FOUND","Run not found.",404);
-      if(run.objective.tenantId!==context.tenantId||!["failed","interrupted"].includes(run.status)){
-        throw new Error("Only a failed or interrupted tenant-owned run can accept a saga resume operation.");
+      if(run.objective.tenantId!==context.tenantId) throw new Error("Run snapshot tenant ownership does not match its authoritative row.");
+      if(!["failed","interrupted"].includes(run.status)){
+        const rejectedEvent=await this.execution.appendOperatorActionEventInTransaction(client,{
+          id:crypto.randomUUID(),runId:run.id,type:"operator.action_rejected",occurredAt:new Date().toISOString(),
+          actor:{type:"operator",id:context.principalId},subject:{type:"run",id:run.id},
+          payload:{operatorId:context.principalId,reasonCode:"run_not_recoverable_for_saga_resume"},
+        });
+        const rejected:OperatorSagaResumeAdmissionResult={
+          status:409,payload:{action:"resume_saga",runId:run.id,state:"rejected",
+            reasonCode:"run_not_recoverable_for_saga_resume",eventIds:[rejectedEvent.id]},
+        };
+        await this.ledger.complete(client,request.idempotencyKey,
+          {status:rejected.status,payload:rejected.payload as unknown as Record<string,unknown>},
+          [rejectedEvent.id],"rejected");
+        return rejected;
       }
       const operationId=crypto.randomUUID();
       const event=await this.execution.appendOperatorActionEventInTransaction(client,{
