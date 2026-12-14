@@ -526,7 +526,9 @@ export class BudgetedIntelligenceModelGateway {
        (usage.outputTokens === undefined || (Number.isSafeInteger(usage.outputTokens) && usage.outputTokens >= 0)));
     const actualCost = usage?.costMicros ?? policy.maxRequestCostMicros;
     const resultHash = sha256(encodedOutput);
-    const outputValid = validUsage && outputBytes <= policy.maxOutputBytes;
+    const outputTokenLimitRespected = usage?.outputTokens === undefined ||
+      usage.outputTokens <= policy.maxOutputTokens;
+    const outputValid = validUsage && outputBytes <= policy.maxOutputBytes && outputTokenLimitRespected;
     const outcome: IntelligenceCallOutcome = !outputValid
       ? "invalid_output"
       : actualCost > policy.maxRequestCostMicros ? "budget_overrun" : "succeeded";
@@ -549,7 +551,9 @@ export class BudgetedIntelligenceModelGateway {
     if (!outputValid) {
       throw new Error(outputBytes > policy.maxOutputBytes
         ? "Intelligence provider output exceeds the configured byte limit."
-        : "Intelligence provider usage metadata is invalid.");
+        : !outputTokenLimitRespected
+          ? "Intelligence provider output exceeds the configured token limit."
+          : "Intelligence provider usage metadata is invalid.");
     }
     if (actualCost > policy.maxRequestCostMicros) {
       throw new IntelligenceBudgetExceededError("Provider-reported model cost exceeded the reserved per-request ceiling; further inference is blocked.");
