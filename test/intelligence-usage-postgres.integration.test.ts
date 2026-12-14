@@ -60,6 +60,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     await store.reserve(request);
     await store.settle({
       tenantId,
+      principalId: request.principalId,
       requestId: request.requestId,
       outcome: "succeeded",
       actualCostMicros: 7,
@@ -94,6 +95,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     )).rejects.toThrow();
     await expect(store.settle({
       tenantId,
+      principalId: request.principalId,
       requestId: request.requestId,
       outcome: "succeeded",
       actualCostMicros: 8,
@@ -118,6 +120,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     await store.reserve(request);
     const settlement = {
       tenantId,
+      principalId: request.principalId,
       requestId: request.requestId,
       outcome: "succeeded" as const,
       actualCostMicros: 5,
