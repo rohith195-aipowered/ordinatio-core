@@ -532,7 +532,7 @@ GAP-012D connects the previously separate intake, context, specialist, feasibili
 ### Model gateway and inference governance
 
 - Only three model operations are allowed in this slice: `interpret_intent`, `compose_objective`, and `propose_plan`.
-- A trusted policy selects exact models and prompt versions per operation, allowlists models, and sets per-window request count, aggregate spend, per-request reservation, input/output byte limits, and timeout.
+- A trusted policy selects exact models and prompt versions per operation, allowlists models, and sets both tenant-wide and principal-within-tenant per-window request/spend ceilings, per-request reservations, input/output byte limits, output-token caps, and timeouts.
 - A durable reservation is committed before provider invocation. Provider errors and timeouts conservatively consume the full reservation; invalid output is charged and rejected. Provider-reported overruns are recorded at actual cost and block subsequent calls when the aggregate ceiling is exhausted.
 - Audit events contain tenant/principal, correlation/request IDs, operation, provider/model, prompt version, request/result hashes, byte counts, token usage, reserved/actual cost, timestamps, and outcome. Raw prompts and outputs are not stored.
 - The database budget window pins policy identity and limits for the life of the window. Requests are idempotency-keyed; reuse fails closed rather than invoking the provider again. This initial contract rejects duplicate calls rather than replaying a prior model output.
