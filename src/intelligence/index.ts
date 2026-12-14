@@ -3,3 +3,6 @@ export * from "./intent-validation.js";
 
 export * from "./specialist-catalogue.js";
 export * from "./plan-feasibility.js";
+
+export * from "./model-gateway.js";
+export * from "./governed-objective-intelligence.js";
