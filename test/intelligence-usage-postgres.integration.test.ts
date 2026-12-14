@@ -50,6 +50,8 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       reservedCostMicros: 20,
       maxRequests: 10,
       maxCostMicros: 100,
+      tenantMaxRequests: 50,
+      tenantMaxCostMicros: 1_000,
       createdAt: new Date().toISOString(),
       ...overrides,
     };
@@ -110,6 +112,27 @@ integration("PostgresIntelligenceUsageStore integration", () => {
   it("enforces principal-window quota atomically across concurrent reservations", async () => {
     const first = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: crypto.randomUUID() });
     const second = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: crypto.randomUUID() });
+    const outcomes = await Promise.allSettled([store.reserve(first), store.reserve(second)]);
+    expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.filter((item) => item.status === "rejected")).toHaveLength(1);
+  });
+
+
+  it("enforces a tenant-wide quota across distinct principals", async () => {
+    const first = reservation({
+      principalId: "founder-a",
+      windowId: "tenant-wide-limit",
+      maxRequests: 10,
+      tenantMaxRequests: 1,
+      requestId: crypto.randomUUID(),
+    });
+    const second = reservation({
+      principalId: "founder-b",
+      windowId: "tenant-wide-limit",
+      maxRequests: 10,
+      tenantMaxRequests: 1,
+      requestId: crypto.randomUUID(),
+    });
     const outcomes = await Promise.allSettled([store.reserve(first), store.reserve(second)]);
     expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((item) => item.status === "rejected")).toHaveLength(1);
