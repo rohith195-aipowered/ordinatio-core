@@ -30,6 +30,8 @@ export interface IntelligenceBudgetPolicy {
   promptVersionByOperation: Record<IntelligenceModelOperation, string>;
   maxRequests: number;
   maxCostMicros: number;
+  tenantMaxRequests: number;
+  tenantMaxCostMicros: number;
   maxRequestCostMicros: number;
   maxInputBytes: number;
   maxOutputBytes: number;
@@ -74,6 +76,8 @@ export interface IntelligenceRequestReservation {
   reservedCostMicros: number;
   maxRequests: number;
   maxCostMicros: number;
+  tenantMaxRequests: number;
+  tenantMaxCostMicros: number;
   createdAt: string;
 }
 
@@ -190,13 +194,15 @@ function validatePolicy(policy: IntelligenceBudgetPolicy): void {
     }
   }
   requireSafeInteger(policy.maxRequests, "Intelligence maxRequests", 1);
-  requireSafeInteger(policy.maxCostMicros, "Intelligence maxCostMicros", 1);
+  requireSafeInteger(policy.maxCostMicros, "Intelligence principal maxCostMicros", 1);
+  requireSafeInteger(policy.tenantMaxRequests, "Intelligence tenantMaxRequests", 1);
+  requireSafeInteger(policy.tenantMaxCostMicros, "Intelligence tenantMaxCostMicros", 1);
   requireSafeInteger(policy.maxRequestCostMicros, "Intelligence maxRequestCostMicros", 1);
   requireSafeInteger(policy.maxInputBytes, "Intelligence maxInputBytes", 1);
   requireSafeInteger(policy.maxOutputBytes, "Intelligence maxOutputBytes", 1);
   requireSafeInteger(policy.maxOutputTokens, "Intelligence maxOutputTokens", 1);
   requireSafeInteger(policy.timeoutMs, "Intelligence timeoutMs", 1);
-  if (policy.maxRequestCostMicros > policy.maxCostMicros) {
+  if (policy.maxRequestCostMicros > policy.maxCostMicros || policy.maxRequestCostMicros > policy.tenantMaxCostMicros) {
     throw new Error("Per-request intelligence reservation cannot exceed the total window budget.");
   }
 }
@@ -215,6 +221,15 @@ function requestKey(tenantId: string, requestId: string): string {
  */
 export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
   private readonly windows = new Map<string, {
+    policyId: string;
+    policyVersion: string;
+    maxRequests: number;
+    maxCostMicros: number;
+    requestCount: number;
+    reservedCostMicros: number;
+    settledCostMicros: number;
+  }>();
+  private readonly tenantWindows = new Map<string, {
     policyId: string;
     policyVersion: string;
     maxRequests: number;
@@ -246,9 +261,33 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
       };
       this.windows.set(windowKey, window);
     }
+    const tenantWindowKey = `${request.tenantId}\u0000${request.windowId}`;
+    let tenantWindow = this.tenantWindows.get(tenantWindowKey);
+    if (!tenantWindow) {
+      tenantWindow = {
+        policyId: request.policyId,
+        policyVersion: request.policyVersion,
+        maxRequests: request.tenantMaxRequests,
+        maxCostMicros: request.tenantMaxCostMicros,
+        requestCount: 0,
+        reservedCostMicros: 0,
+        settledCostMicros: 0,
+      };
+      this.tenantWindows.set(tenantWindowKey, tenantWindow);
+    }
+    if (tenantWindow.policyId !== request.policyId || tenantWindow.policyVersion !== request.policyVersion ||
+        tenantWindow.maxRequests !== request.tenantMaxRequests || tenantWindow.maxCostMicros !== request.tenantMaxCostMicros) {
+      throw new IntelligenceBudgetPolicyError("Tenant intelligence budget policy changed inside an existing billing window.");
+    }
     if (window.policyId !== request.policyId || window.policyVersion !== request.policyVersion ||
         window.maxRequests !== request.maxRequests || window.maxCostMicros !== request.maxCostMicros) {
-      throw new IntelligenceBudgetPolicyError("Intelligence budget policy changed inside an existing billing window.");
+      throw new IntelligenceBudgetPolicyError("Principal intelligence budget policy changed inside an existing billing window.");
+    }
+    if (tenantWindow.requestCount + 1 > tenantWindow.maxRequests) {
+      throw new IntelligenceBudgetExceededError("Tenant intelligence request quota is exhausted for this billing window.");
+    }
+    if (tenantWindow.settledCostMicros + tenantWindow.reservedCostMicros + request.reservedCostMicros > tenantWindow.maxCostMicros) {
+      throw new IntelligenceBudgetExceededError("Tenant intelligence spend ceiling would be exceeded by this request.");
     }
     if (window.requestCount + 1 > window.maxRequests) {
       throw new IntelligenceBudgetExceededError("Intelligence request quota is exhausted for this billing window.");
@@ -258,6 +297,8 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
     }
     window.requestCount += 1;
     window.reservedCostMicros += request.reservedCostMicros;
+    tenantWindow.requestCount += 1;
+    tenantWindow.reservedCostMicros += request.reservedCostMicros;
     this.requests.set(key, { reservation: cloneAndFreezeJson(request) });
     this.events.push(cloneAndFreezeJson({
       event: "request_reserved",
@@ -297,6 +338,12 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
     }
     window.reservedCostMicros -= reservation.reservedCostMicros;
     window.settledCostMicros += settlement.actualCostMicros;
+    const tenantWindow = this.tenantWindows.get(`${reservation.tenantId}\u0000${reservation.windowId}`);
+    if (!tenantWindow || tenantWindow.reservedCostMicros < reservation.reservedCostMicros) {
+      throw new Error("Tenant intelligence budget reservation ledger is inconsistent.");
+    }
+    tenantWindow.reservedCostMicros -= reservation.reservedCostMicros;
+    tenantWindow.settledCostMicros += settlement.actualCostMicros;
     request.settlement = cloneAndFreezeJson(settlement);
     this.events.push(cloneAndFreezeJson({
       event: "request_settled",
@@ -375,6 +422,8 @@ export class BudgetedIntelligenceModelGateway {
       reservedCostMicros: policy.maxRequestCostMicros,
       maxRequests: policy.maxRequests,
       maxCostMicros: policy.maxCostMicros,
+      tenantMaxRequests: policy.tenantMaxRequests,
+      tenantMaxCostMicros: policy.tenantMaxCostMicros,
       createdAt,
       });
     } catch (error) {
