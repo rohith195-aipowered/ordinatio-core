@@ -85,6 +85,19 @@ describe("BudgetedIntelligenceModelGateway", () => {
       inputTokens: 10,
       outputTokens: 20,
     });
+    await store.settle({
+      tenantId: "tenant-a",
+      principalId: "founder-a",
+      requestId: "request-1",
+      outcome: "succeeded",
+      actualCostMicros: 7,
+      outputHash: result.resultHash,
+      outputBytes: Buffer.byteLength(JSON.stringify(result.output), "utf8"),
+      inputTokens: 10,
+      outputTokens: 20,
+      completedAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    expect(store.listAuditEvents("tenant-a")).toHaveLength(2);
     expect(JSON.stringify(events)).not.toContain("start a business");
   });
 
