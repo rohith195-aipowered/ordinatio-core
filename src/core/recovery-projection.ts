@@ -35,6 +35,7 @@ export interface RecoveryProjectionState {
 export interface RecoveryEscalationCursor { openedAt: string; escalationKey: string; }
 export interface RecoveryEscalationPage { items: RecoveryEscalation[]; hasMore: boolean; nextCursor: RecoveryEscalationCursor | null; }
 export interface RecoveryProjectionStore {
+  readonly tenantId: string;
   setPolicy(policy: RecoveryEscalationPolicy): Promise<void> | void;
   applyOutboxClaim(claim: ExecutionOutboxClaim): Promise<"applied" | "duplicate">;
   rebuildRunProjection(runId: string): Promise<RecoveryRunProjection>;
