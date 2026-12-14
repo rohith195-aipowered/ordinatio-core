@@ -61,7 +61,45 @@ CREATE TABLE IF NOT EXISTS ordinatio_intelligence_requests (
     REFERENCES ordinatio_intelligence_tenant_budget_windows(tenant_id,window_id) ON DELETE RESTRICT,
   CHECK ((state='reserved' AND outcome IS NULL AND actual_cost_micros IS NULL AND completed_at IS NULL)
       OR (state='settled' AND outcome IS NOT NULL AND actual_cost_micros IS NOT NULL AND completed_at IS NOT NULL))
-);\n\nCREATE OR REPLACE FUNCTION ordinatio_intelligence_budget_window_guard()\nRETURNS trigger LANGUAGE plpgsql AS $$\nDECLARE\n  expected_requests BIGINT;\n  expected_reserved BIGINT;\n  expected_settled BIGINT;\nBEGIN\n  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id\n     OR NEW.principal_id IS DISTINCT FROM OLD.principal_id\n     OR NEW.window_id IS DISTINCT FROM OLD.window_id\n     OR NEW.policy_id IS DISTINCT FROM OLD.policy_id\n     OR NEW.policy_version IS DISTINCT FROM OLD.policy_version\n     OR NEW.max_requests IS DISTINCT FROM OLD.max_requests\n     OR NEW.max_cost_micros IS DISTINCT FROM OLD.max_cost_micros\n     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN\n    RAISE EXCEPTION 'Intelligence budget window policy identity is immutable';\n  END IF;\n  SELECT COUNT(*),\n         COALESCE(SUM(CASE WHEN state='reserved' THEN reserved_cost_micros ELSE 0 END),0),\n         COALESCE(SUM(CASE WHEN state='settled' THEN actual_cost_micros ELSE 0 END),0)\n    INTO expected_requests,expected_reserved,expected_settled\n    FROM ordinatio_intelligence_requests\n   WHERE tenant_id=NEW.tenant_id AND principal_id=NEW.principal_id AND window_id=NEW.window_id;\n  IF NEW.request_count <> expected_requests\n     OR NEW.reserved_cost_micros <> expected_reserved\n     OR NEW.settled_cost_micros <> expected_settled THEN\n    RAISE EXCEPTION 'Intelligence budget counters must equal the durable request ledger';\n  END IF;\n  RETURN NEW;\nEND;\n$$;\nDROP TRIGGER IF EXISTS ordinatio_intelligence_budget_window_guard_trigger\n  ON ordinatio_intelligence_budget_windows;\nCREATE TRIGGER ordinatio_intelligence_budget_window_guard_trigger\nBEFORE UPDATE ON ordinatio_intelligence_budget_windows\nFOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_budget_window_guard();\n
+);
+
+CREATE OR REPLACE FUNCTION ordinatio_intelligence_budget_window_guard()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  expected_requests BIGINT;
+  expected_reserved BIGINT;
+  expected_settled BIGINT;
+BEGIN
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+     OR NEW.window_id IS DISTINCT FROM OLD.window_id
+     OR NEW.policy_id IS DISTINCT FROM OLD.policy_id
+     OR NEW.policy_version IS DISTINCT FROM OLD.policy_version
+     OR NEW.max_requests IS DISTINCT FROM OLD.max_requests
+     OR NEW.max_cost_micros IS DISTINCT FROM OLD.max_cost_micros
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Intelligence budget window policy identity is immutable';
+  END IF;
+  SELECT COUNT(*),
+         COALESCE(SUM(CASE WHEN state='reserved' THEN reserved_cost_micros ELSE 0 END),0),
+         COALESCE(SUM(CASE WHEN state='settled' THEN actual_cost_micros ELSE 0 END),0)
+    INTO expected_requests,expected_reserved,expected_settled
+    FROM ordinatio_intelligence_requests
+   WHERE tenant_id=NEW.tenant_id AND principal_id=NEW.principal_id AND window_id=NEW.window_id;
+  IF NEW.request_count <> expected_requests
+     OR NEW.reserved_cost_micros <> expected_reserved
+     OR NEW.settled_cost_micros <> expected_settled THEN
+    RAISE EXCEPTION 'Intelligence budget counters must equal the durable request ledger';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS ordinatio_intelligence_budget_window_guard_trigger
+  ON ordinatio_intelligence_budget_windows;
+CREATE TRIGGER ordinatio_intelligence_budget_window_guard_trigger
+BEFORE UPDATE ON ordinatio_intelligence_budget_windows
+FOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_budget_window_guard();
+
 
 CREATE INDEX IF NOT EXISTS ordinatio_intelligence_requests_window_idx
   ON ordinatio_intelligence_requests(tenant_id,principal_id,window_id,created_at);
