@@ -1,0 +1,132 @@
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PostgresIntelligenceUsageStore } from "../src/db/postgres-intelligence-usage-store.js";
+import type { IntelligenceRequestReservation } from "../src/intelligence/model-gateway.js";
+
+const connectionString = process.env.TEST_DATABASE_URL;
+const integration = describe.skipIf(!connectionString);
+
+integration("PostgresIntelligenceUsageStore integration", () => {
+  const adminPool = new Pool({ connectionString });
+  let appPool: Pool;
+  let store: PostgresIntelligenceUsageStore;
+  const tenantId = `intelligence-test-${crypto.randomUUID()}`;
+
+  beforeAll(async () => {
+    const role = await adminPool.query("SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app'");
+    if (role.rows.length === 0) await adminPool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
+    else await adminPool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
+    await adminPool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
+    await adminPool.query(await readFile("src/db/migrations/017_intelligence_budget_audit.sql", "utf8"));
+    const appUrl = new URL(connectionString!);
+    appUrl.username = "ordinatio_app";
+    appUrl.password = "ordinatio_app";
+    appPool = new Pool({ connectionString: appUrl.toString() });
+    store = new PostgresIntelligenceUsageStore(appPool, tenantId);
+  });
+
+  afterAll(async () => {
+    await adminPool.query("DELETE FROM ordinatio_intelligence_audit_events WHERE tenant_id=$1", [tenantId]);
+    await adminPool.query("DELETE FROM ordinatio_intelligence_requests WHERE tenant_id=$1", [tenantId]);
+    await adminPool.query("DELETE FROM ordinatio_intelligence_budget_windows WHERE tenant_id=$1", [tenantId]);
+    if (appPool) await appPool.end();
+    await adminPool.end();
+  });
+
+  function reservation(overrides: Partial<IntelligenceRequestReservation> = {}): IntelligenceRequestReservation {
+    return {
+      tenantId,
+      principalId: "founder-a",
+      correlationId: "conversation-a",
+      requestId: crypto.randomUUID(),
+      operation: "interpret_intent",
+      provider: "integration-provider",
+      model: "approved-model",
+      promptVersion: "interpret-v1",
+      windowId: "2026-12",
+      policyId: "budget-policy-v1",
+      policyVersion: "1",
+      requestHash: "a".repeat(64),
+      inputBytes: 64,
+      reservedCostMicros: 20,
+      maxRequests: 10,
+      maxCostMicros: 100,
+      createdAt: new Date().toISOString(),
+      ...overrides,
+    };
+  }
+
+  it("persists reservations and settlements with append-only hash/usage audit records", async () => {
+    const request = reservation();
+    await store.reserve(request);
+    await store.settle({
+      tenantId,
+      requestId: request.requestId,
+      outcome: "succeeded",
+      actualCostMicros: 7,
+      outputHash: "b".repeat(64),
+      outputBytes: 128,
+      inputTokens: 10,
+      outputTokens: 20,
+      completedAt: new Date().toISOString(),
+    });
+    const events = await store.listAuditEvents();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      event: "request_reserved",
+      requestId: request.requestId,
+      requestHash: "a".repeat(64),
+      reservedCostMicros: 20,
+    });
+    expect(events[1]).toMatchObject({
+      event: "request_settled",
+      requestId: request.requestId,
+      outcome: "succeeded",
+      actualCostMicros: 7,
+      outputHash: "b".repeat(64),
+    });
+    await expect(appPool.query(
+      "UPDATE ordinatio_intelligence_audit_events SET payload='{}'::jsonb WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId],
+    )).rejects.toThrow();
+    await expect(appPool.query(
+      "DELETE FROM ordinatio_intelligence_audit_events WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId],
+    )).rejects.toThrow();
+    await expect(store.settle({
+      tenantId,
+      requestId: request.requestId,
+      outcome: "succeeded",
+      actualCostMicros: 8,
+      outputHash: "b".repeat(64),
+      outputBytes: 128,
+      inputTokens: 10,
+      outputTokens: 20,
+      completedAt: new Date().toISOString(),
+    })).rejects.toThrow(/different result/);
+  });
+
+  it("enforces principal-window quota atomically across concurrent reservations", async () => {
+    const first = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: crypto.randomUUID() });
+    const second = reservation({ windowId: "one-request-only", maxRequests: 1, requestId: crypto.randomUUID() });
+    const outcomes = await Promise.allSettled([store.reserve(first), store.reserve(second)]);
+    expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.filter((item) => item.status === "rejected")).toHaveLength(1);
+  });
+
+  it("fails closed when policy changes inside an existing window or request IDs are reused", async () => {
+    const first = reservation({ windowId: "fixed-policy-window" });
+    await store.reserve(first);
+    await expect(store.reserve(reservation({
+      windowId: "fixed-policy-window",
+      policyVersion: "2",
+    }))).rejects.toThrow(/policy changed/);
+    await expect(store.reserve(first)).rejects.toThrow();
+  });
+
+  it("isolates audit reads by tenant", async () => {
+    const otherTenant = new PostgresIntelligenceUsageStore(appPool, `${tenantId}-other`);
+    expect(await otherTenant.listAuditEvents()).toEqual([]);
+  });
+});
