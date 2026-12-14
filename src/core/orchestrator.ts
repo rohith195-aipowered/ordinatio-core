@@ -10,7 +10,8 @@ import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js"
 import type { PolicyEngine, PolicyRequest } from "./policy.js";
 import { CapabilityRegistry } from "./capability-registry.js";
 import { compensateRun } from "./saga.js";
-import { BusinessContextResolver, validateContextSnapshot } from "./business-context.js";
+import { BusinessContextResolver, validateBusinessContextSelection, validateContextSnapshot } from "./business-context.js";
+import type { BusinessContextSelection } from "./business-context.js";
 import type { ResourceBudgetBinding, ResourceBudgetStore } from "./resource-budget.js";
 import { validateEvidenceVerificationPolicy } from "./evidence.js";
 import type { EvidenceArtifact, EvidenceStore, EvidenceVerificationCoordinator, EvidenceVerificationPolicy } from "./evidence.js";
@@ -55,6 +56,8 @@ export interface OrchestratorDependencies {
   businessContextResolver?: BusinessContextResolver;
   /** Permissions are supplied by trusted host authorization, never objective input. */
   businessContextPermissions?: (objective: Objective) => Promise<string[]>;
+  /** Trusted application selector; its output cannot supply permissions or identity. */
+  businessContextSelection?: (objective: Objective) => Promise<BusinessContextSelection>;
   /** Durable budget ledger; required whenever a budget policy is configured. */
   resourceBudgetStore?: ResourceBudgetStore;
   /** Trusted tenant policy snapshot, including a stable billing-window identifier. */
@@ -404,7 +407,18 @@ export class Orchestrator {
         throw new Error("Business context snapshots must be resolved by the configured tenant context resolver.");
       }
       const permissions = await (this.dependencies.businessContextPermissions?.(objective) ?? Promise.resolve([]));
-      const snapshot = await this.dependencies.businessContextResolver.resolve({ runId, permissions });
+      const selection = this.dependencies.businessContextSelection
+        ? validateBusinessContextSelection(await this.dependencies.businessContextSelection(objective))
+        : undefined;
+      const snapshot = await this.dependencies.businessContextResolver.resolve({
+        ...(selection ?? {}),
+        runId,
+        permissions,
+        includeProposed: false,
+      });
+      if (selection && !("factIds" in selection) && snapshot.facts.length !== 1) {
+        throw new Error("Structured Business Context selection did not resolve exactly one accessible verified fact.");
+      }
       validateContextSnapshot(snapshot, objective.tenantId);
       if (snapshot.runId !== runId) throw new Error("Resolved business context snapshot is not bound to this run.");
       objectiveWithContext = { ...objective, businessContext: snapshot };
