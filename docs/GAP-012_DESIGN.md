@@ -3,7 +3,7 @@
 **Status:** Proposed technical design  
 **Date:** 2026-12-14  
 **Target:** Bridge founder intent and business context to the existing ORDINATIO Core execution boundary.  
-**Implementation status:** GAP-012A contracts and deterministic validation implemented on the `gap-012a-objective-intake-clarification` branch; GAP-012B–012E remain unimplemented.
+**Implementation status:** GAP-012A is merged. GAP-012B trusted intent-aware context selection is in implementation; GAP-012C–012E remain unimplemented.
 
 ## 1. Executive decision
 
@@ -484,7 +484,23 @@ GAP-012A introduces application-layer TypeScript contracts and deterministic val
 - Validation is deterministic, bounded, rejects unknown/authority-bearing request fields, rejects malformed JSON values, enforces unique identifiers and valid conflict references, and returns immutable validated interpretation data.
 - GAP-012A does not call an LLM, persist conversational sessions, select Business Context, compose Core objectives, invoke capabilities, or create execution runs.
 
-## 16. Architecture invariants
+
+## 17. GAP-012B implementation contract
+
+GAP-012B adds an optional trusted application selector at the reference-host boundary and a narrow selection value accepted by the runtime:
+
+- The selector receives the verified `TenantContext` and the objective draft after the host has overwritten tenant/principal identity from verified authentication.
+- Objective description, criteria, constraints, and context remain untrusted user/model content. The selector cannot use them to derive permissions or tenant identity.
+- The selector returns either up to 100 exact fact IDs (an empty list intentionally selects no facts), or one exact `entityType + entityId + key` tuple. Broad entity-only and tenant-wide selectors are rejected.
+- Unknown fields and malformed/non-JSON values are rejected. Selection cannot contain tenant/principal IDs, permissions, `includeProposed`, status overrides, snapshot IDs, or run IDs.
+- Trusted permissions are fetched independently by the host authorization adapter and combined with the validated selector output only inside the orchestrator.
+- Proposed and rejected facts remain excluded. Exact IDs that are missing, rejected, superseded, or inaccessible fail closed through the authoritative store query.
+- The selected facts are persisted in the existing immutable snapshot, validated against tenant and permission scope, bound to the new run ID, and passed unchanged to planner and capabilities.
+- If no selector is configured, existing reference-host behavior remains backward compatible. Configuring a selector without a tenant-bound Business Context store is rejected.
+
+GAP-012B does not add semantic search, an LLM provider, conversational session persistence, or execution authority to the selector. Provider-backed interpretation and intent-to-objective composition remain later slices.
+
+## 18. Architecture invariants
 
 - Central governance with specialist execution remains the accepted AD-001 architecture.
 - Core owns authoritative execution state and all consequential-action gates.
