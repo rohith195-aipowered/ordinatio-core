@@ -122,9 +122,19 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   if ((options.specialistCatalogue === undefined) !== (options.enabledSpecialists === undefined)) {
     throw new Error("Specialist catalogue and trusted enabled-specialist overlay must be configured together.");
   }
-  if (options.specialistCatalogue && options.enabledSpecialists) {
-    validateSpecialistEnablement(options.specialistCatalogue, options.enabledSpecialists);
+  // Capture and freeze trusted enablement at host construction; callers cannot mutate
+  // the tenant's specialist authorization overlay after validation.
+  const specialistCatalogue = options.specialistCatalogue;
+  const enabledSpecialists = options.enabledSpecialists
+    ? Object.freeze(options.enabledSpecialists.map((identity) => Object.freeze({
+        specialistId: identity.specialistId,
+        specialistVersion: identity.specialistVersion,
+      })))
+    : undefined;
+  if (specialistCatalogue && enabledSpecialists) {
+    validateSpecialistEnablement(specialistCatalogue, enabledSpecialists);
   }
+  const businessContextEnabled = options.businessContextStore !== undefined;
   const registry = new CapabilityRegistry(options.capabilities);
   const orchestrator = new Orchestrator({
     planner: options.planner,
@@ -180,8 +190,8 @@ export function createReferenceHost(options: ReferenceHostOptions) {
 
   return {
     context,
-    businessContextEnabled: options.businessContextStore !== undefined,
-    ...(options.specialistCatalogue ? { catalogueVersion: options.specialistCatalogue.version } : {}),
+    businessContextEnabled,
+    ...(specialistCatalogue ? { catalogueVersion: specialistCatalogue.version } : {}),
 
     /** Run forward and saga recovery before accepting new work or claiming runs. */
     async start(): Promise<ReferenceHostStartup> {
@@ -221,15 +231,15 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       expectedCriteria?: readonly string[],
     ): FeasibleIntelligencePlan {
       assertStarted();
-      if (!options.specialistCatalogue || !options.enabledSpecialists) {
+      if (!specialistCatalogue || !enabledSpecialists) {
         throw new Error("A specialist catalogue and trusted tenant enablement overlay are required for governed plan assessment.");
       }
       return assessIntelligencePlanFeasibility({
         proposal,
         expectedObjectiveId,
-        catalogue: options.specialistCatalogue,
+        catalogue: specialistCatalogue,
         capabilityRegistry: registry,
-        enabledSpecialists: options.enabledSpecialists,
+        enabledSpecialists,
         ...(expectedCriteria ? { expectedCriteria } : {}),
       });
     },
