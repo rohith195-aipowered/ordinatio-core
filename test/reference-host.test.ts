@@ -190,7 +190,7 @@ describe("GAP-003 reference host", () => {
       source: { type: "user", reference: "onboarding:service-area" }, status: "verified",
       recordedBy: "user-1", requiredPermissions: ["business.profile.read"],
     });
-    const planner = vi.fn(async () => { throw new Error("default planner must not run"); });
+    const planner = { createPlan: vi.fn(async () => { throw new Error("default planner must not run"); }) };
     let observedContext: unknown;
     const { host, store } = fixture({
       planner,
@@ -227,7 +227,7 @@ describe("GAP-003 reference host", () => {
     expect(run.objective.requestedBy).toBe("user-1");
     expect(run.objective.businessContext?.facts.map((fact) => fact.id)).toEqual([selected.id]);
     expect(observedContext).toMatchObject([{ id: selected.id, value: "Kokapet" }]);
-    expect(planner).not.toHaveBeenCalled();
+    expect(planner.createPlan).not.toHaveBeenCalled();
     expect((await store.listEvents(run.id)).map((event) => event.type)).toContain("run.created");
   });
 
