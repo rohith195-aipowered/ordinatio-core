@@ -31,6 +31,7 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
     blockOperation: vi.fn(async () => true),
     releaseOperationLease: vi.fn(async () => true),
     listRunnableOperations: vi.fn(async () => [operation.operationId]),
+    wakeCompletedOperations: vi.fn(async () => 0),
   };
   const resume = vi.fn(async (_store: unknown, request: Record<string, unknown>) => {
     events.push({
@@ -57,6 +58,14 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
 }
 
 describe("OperatorSagaResumeWorker", () => {
+  it("sweeps late saga completions before selecting runnable operations", async () => {
+    const { worker, ledger } = setup();
+    await worker.processNext("host-worker-sweep", 10);
+    expect(ledger.wakeCompletedOperations).toHaveBeenCalledTimes(1);
+    expect(ledger.wakeCompletedOperations.mock.invocationCallOrder[0])
+      .toBeLessThan(ledger.listRunnableOperations.mock.invocationCallOrder[0]!);
+  });
+
   it("runs the saga under a worker identity and completes only the matching fenced operation", async () => {
     const { worker, ledger, operation, events, resume } = setup();
     const result = await worker.processOperation(operation.operationId, "host-worker-a");
