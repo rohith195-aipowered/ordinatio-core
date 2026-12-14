@@ -90,6 +90,24 @@ describe("BudgetedIntelligenceModelGateway", () => {
     expect(generate).toHaveBeenCalledOnce();
   });
 
+
+  it("enforces a tenant-wide quota across different principals", async () => {
+    const store = new MemoryIntelligenceUsageStore();
+    const generate = vi.fn(async () => ({ output: { ok: true }, usage: { costMicros: 1 } }));
+    const gateway = new BudgetedIntelligenceModelGateway(
+      { providerId: "fake", generate },
+      store,
+      async () => policy({ tenantMaxRequests: 1 }),
+    );
+    await gateway.invoke({
+      tenantId: "tenant-a", principalId: "founder-a", correlationId: "conversation-a", requestId: "tenant-a-request",
+    }, "interpret_intent", { message: "one" });
+    await expect(gateway.invoke({
+      tenantId: "tenant-a", principalId: "founder-b", correlationId: "conversation-b", requestId: "tenant-b-request",
+    }, "interpret_intent", { message: "two" })).rejects.toThrow(/Tenant intelligence request quota/);
+    expect(generate).toHaveBeenCalledOnce();
+  });
+
   it("charges the full reservation on provider failure and forbids replay of the same request id", async () => {
     const store = new MemoryIntelligenceUsageStore();
     const generate = vi.fn(async () => { throw new Error("provider unavailable"); });
