@@ -152,12 +152,15 @@ describe("intelligence plan feasibility", () => {
   it("never silently resolves a missing capability version or an unknown capability", () => {
     const state = setup();
     const task = proposal().tasks[0]!;
+    const unavailableVersion = setup([specialist({
+      capabilityBindings: [{ capabilityId: "research.brief", capabilityVersion: "9.0.0" }],
+    })]);
     expect(() => assessIntelligencePlanFeasibility({
       proposal: proposal({ tasks: [{ ...task, capabilityVersion: "9.0.0" }] }),
       expectedObjectiveId: "objective-1",
-      catalogue: state.catalogue,
-      capabilityRegistry: state.registry,
-      enabledSpecialists: state.enabledSpecialists,
+      catalogue: unavailableVersion.catalogue,
+      capabilityRegistry: unavailableVersion.registry,
+      enabledSpecialists: unavailableVersion.enabledSpecialists,
     })).toThrow(/not registered/);
     expect(() => assessIntelligencePlanFeasibility({
       proposal: proposal({ tasks: [{ ...task, capabilityId: "unknown.capability" }] }),
