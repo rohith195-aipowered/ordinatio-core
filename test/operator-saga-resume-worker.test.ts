@@ -40,7 +40,7 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
       id: result.status === "compensated" ? "saga-completed-event" : "saga-interrupted-event",
       runId: "run-a", sequence: events.length + 1,
       type: result.status === "compensated" ? "saga.completed" : "saga.interrupted",
-      payload: { status: result.status },
+      payload: { status: result.status, operationId: request.operationId },
     });
     return result;
   });
@@ -75,7 +75,7 @@ describe("OperatorSagaResumeWorker", () => {
     const operationId = "223e4567-e89b-42d3-a456-426614174000";
     const { worker, ledger, operation, resume } = setup([
       { id: "saga-start-event", runId: "run-a", sequence: 4, type: "saga.started", payload: { operationId } },
-      { id: "saga-completed-event", runId: "run-a", sequence: 5, type: "saga.completed", payload: { status: "compensated", compensatedStepIds: ["step-a"], skippedReadOnlyStepIds: ["read-only"] } },
+      { id: "saga-completed-event", runId: "run-a", sequence: 5, type: "saga.completed", payload: { status: "compensated", operationId, compensatedStepIds: ["step-a"], skippedReadOnlyStepIds: ["read-only"] } },
     ]);
     const result = await worker.processOperation(operationId, "host-worker-b");
     expect(result).toMatchObject({ state: "completed", operationId, result: { status: "compensated", compensatedStepIds: ["step-a"], skippedReadOnlyStepIds: ["read-only"] } });
