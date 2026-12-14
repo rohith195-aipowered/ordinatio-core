@@ -143,6 +143,25 @@ export class PostgresOperatorActionLedger {
     return result.rows.map(row=>row.operation_id);
   }
 
+  async wakeCompletedOperations(client: TenantSqlClient): Promise<number> {
+    const result = await client.query<{ operation_id: string }>(
+      `UPDATE ordinatio_operator_action_idempotency AS action
+       SET available_at=NOW(),blocked_after_event_sequence=NULL,updated_at=NOW()
+       WHERE action.tenant_id=$1 AND action.action_type='resume_saga'
+         AND action.state='in_progress' AND action.available_at IS NULL
+         AND action.lease_owner IS NULL
+         AND EXISTS(
+           SELECT 1 FROM ordinatio_execution_events event
+           WHERE event.tenant_id=action.tenant_id AND event.run_id=action.target_run_id
+             AND event.event_type='saga.completed'
+             AND event.payload->>'operationId'=action.operation_id
+         )
+       RETURNING action.operation_id`,
+      [this.tenantId],
+    );
+    return result.rows.length;
+  }
+
   async releaseOperationLease(client: TenantSqlClient,idempotencyKey:string,workerId:string,claimGeneration:number):Promise<boolean>{
     const result=await client.query(
       `UPDATE ordinatio_operator_action_idempotency
