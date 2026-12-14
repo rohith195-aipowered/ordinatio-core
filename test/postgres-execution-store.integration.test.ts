@@ -168,6 +168,10 @@ integration("PostgresExecutionStore integration", () => {
         return result.kind;
       })));
       expect(concurrentClaims.sort()).toEqual(["claimed","replay"]);
+      const reconciliationClosure=await pool.query<{terminal_at:Date|null}>(
+        "SELECT terminal_at FROM ordinatio_operator_action_idempotency WHERE tenant_id=$1 AND idempotency_key=$2",
+        ["tenant-a",concurrentIdentity.idempotencyKey]);
+      expect(reconciliationClosure.rows[0]?.terminal_at).toBeNull();
 
       const operationKey=crypto.randomUUID(),operationId=crypto.randomUUID();
       const operationIdentity={idempotencyKey:operationKey,actionType:"resume_saga" as const,principalId:identity.principalId,targetRunId:identity.targetRunId,requestSchemaVersion:1,requestHash:"c".repeat(64)};
@@ -188,6 +192,10 @@ integration("PostgresExecutionStore integration", () => {
       const operation=await store.withTransaction(client=>ledger.getOperation(client,operationId));
       expect(operation).toMatchObject({state:"completed",responseStatus:202,responsePayload:{state:"accepted"},
         operationResultStatus:200,operationResultPayload:{state:"completed",operationId}});
+      const sagaClosure=await pool.query<{terminal_at:Date|null}>(
+        "SELECT terminal_at FROM ordinatio_operator_action_idempotency WHERE tenant_id=$1 AND idempotency_key=$2",
+        ["tenant-a",operationKey]);
+      expect(sagaClosure.rows[0]?.terminal_at).toBeInstanceOf(Date);
       const replayAfterCompletion=await store.withTransaction(client=>ledger.claim(client,operationIdentity));
       expect(replayAfterCompletion).toMatchObject({kind:"replay",response:{status:202,payload:{state:"accepted",operationId}}});
 
@@ -288,6 +296,11 @@ integration("PostgresExecutionStore integration", () => {
     const otherTenantStore = new PostgresExecutionStore(appPool, "tenant-b");
     expect(await otherTenantStore.getRun(isolatedRunId)).toBeNull();
     expect(await otherTenantStore.listRecoverableRuns()).not.toContainEqual(expect.objectContaining({ id: isolatedRunId }));
+    expect(await otherTenantStore.listEvents(isolatedRunId)).toHaveLength(0);
+    expect(await otherTenantStore.listEventsPage(isolatedRunId,0,10)).toMatchObject({events:[],hasMore:false,nextAfterSequence:null});
+    expect(await otherTenantStore.getJournalCheckpoint(isolatedRunId)).toEqual({sequence:0,eventId:null});
+    await store.beginCapability(`${isolatedRunId}:tenant-receipt`,isolatedRunId,"tenant-receipt","tenant-hash",1);
+    expect(await otherTenantStore.getCapabilityReceipt(`${isolatedRunId}:tenant-receipt`)).toBeNull();
     await expect(otherTenantStore.beginCapability(`${isolatedRunId}:foreign`, isolatedRunId, "foreign", "hash", 1)).rejects.toThrow();
     await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
   });
