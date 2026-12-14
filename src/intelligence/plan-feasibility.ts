@@ -171,6 +171,13 @@ export function assessIntelligencePlanFeasibility(input: {
   requireString(input.expectedObjectiveId, "Expected objective id", 256);
   validateProposal(input.proposal, input.expectedObjectiveId);
   const proposal = input.proposal;
+  // A static catalogue is a versioned configuration artifact: reject stale
+  // bindings anywhere in it, not only the binding selected by this proposal.
+  for (const specialist of input.catalogue.list()) {
+    for (const binding of specialist.capabilityBindings) {
+      input.capabilityRegistry.resolve(binding.capabilityId, binding.capabilityVersion);
+    }
+  }
   const enabled = validateSpecialistEnablement(input.catalogue, input.enabledSpecialists);
   assertAcyclic(proposal.tasks);
 
