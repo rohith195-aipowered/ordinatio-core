@@ -93,6 +93,10 @@ BEGIN
   IF NEW.request_count > NEW.max_requests THEN
     RAISE EXCEPTION 'Tenant intelligence request quota cannot be exceeded';
   END IF;
+  IF NEW.reserved_cost_micros > OLD.reserved_cost_micros
+     AND NEW.reserved_cost_micros + NEW.settled_cost_micros > NEW.max_cost_micros THEN
+    RAISE EXCEPTION 'Tenant intelligence spend ceiling cannot be exceeded by a new reservation';
+  END IF;
   IF NEW.request_count <> expected_requests
      OR NEW.reserved_cost_micros <> expected_reserved
      OR NEW.settled_cost_micros <> expected_settled THEN
