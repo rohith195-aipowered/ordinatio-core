@@ -108,9 +108,12 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("REVOKE DELETE ON ordinatio_runs FROM ordinatio_app");
     await pool.query("REVOKE DELETE ON ordinatio_execution_outbox FROM ordinatio_app");
     await pool.query("REVOKE DELETE ON ordinatio_recovery_escalation_policies, ordinatio_recovery_run_projections, ordinatio_recovery_items, ordinatio_recovery_escalations FROM ordinatio_app");
-    await pool.query("REVOKE UPDATE, DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app");
+    await pool.query("REVOKE INSERT, UPDATE, DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app");
+    await pool.query(`GRANT INSERT (tenant_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,
+      request_schema_version,request_hash,state,result_event_ids,claim_generation,created_at,updated_at)
+      ON ordinatio_operator_action_idempotency TO ordinatio_app`);
     await pool.query(`GRANT UPDATE (state,operation_id,response_status,response_payload,operation_result_status,
-      operation_result_payload,result_event_ids,terminal_at,claim_generation,lease_owner,lease_expires_at,available_at,blocked_after_event_sequence,updated_at,completed_at)
+      operation_result_payload,result_event_ids,claim_generation,lease_owner,lease_expires_at,available_at,blocked_after_event_sequence,updated_at)
       ON ordinatio_operator_action_idempotency TO ordinatio_app`);
     await pool.query("REVOKE UPDATE (event_id,tenant_id,run_id,event_sequence,created_at) ON ordinatio_execution_outbox FROM ordinatio_app");
     const appUrl = new URL(connectionString!);
@@ -280,13 +283,17 @@ integration("PostgresExecutionStore integration", () => {
   });
 
   it("forces tenant RLS and prevents runtime deletion or identity mutation of operator idempotency rows", async () => {
-    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean;canUpdateHash:boolean;canUpdateAvailableAt:boolean}>(
+    const metadata=await pool.query<{rls:boolean;forced:boolean;canDelete:boolean;canUpdateHash:boolean;canUpdateAvailableAt:boolean;canUpdateTerminalAt:boolean;canInsertOperationId:boolean;canInsertResponsePayload:boolean}>(
       `SELECT c.relrowsecurity AS rls,c.relforcerowsecurity AS forced,
         has_table_privilege('ordinatio_app',c.oid,'DELETE') AS "canDelete",
         has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','request_hash','UPDATE') AS "canUpdateHash",
-        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','available_at','UPDATE') AS "canUpdateAvailableAt"
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','available_at','UPDATE') AS "canUpdateAvailableAt",
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','terminal_at','UPDATE') AS "canUpdateTerminalAt",
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','operation_id','INSERT') AS "canInsertOperationId",
+        has_column_privilege('ordinatio_app','ordinatio_operator_action_idempotency','response_payload','INSERT') AS "canInsertResponsePayload"
        FROM pg_class c WHERE c.relname='ordinatio_operator_action_idempotency'`);
-    expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false,canUpdateHash:false,canUpdateAvailableAt:true});
+    expect(metadata.rows[0]).toEqual({rls:true,forced:true,canDelete:false,canUpdateHash:false,canUpdateAvailableAt:true,
+      canUpdateTerminalAt:false,canInsertOperationId:false,canInsertResponsePayload:false});
   });
 
   it("enforces tenant isolation in PostgreSQL for a non-superuser application role", async () => {
