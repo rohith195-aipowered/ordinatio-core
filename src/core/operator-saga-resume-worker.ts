@@ -81,7 +81,7 @@ export class OperatorSagaResumeWorker {
         event.type === "saga.started" && event.payload?.operationId === operationId,
       );
       const priorCompletion = priorStart
-        ? priorEvents.find((event) => event.sequence > priorStart.sequence && event.type === "saga.completed" && event.payload?.operationId === operationId)
+        ? priorEvents.find((event) => event.sequence > priorStart.sequence && event.type === "saga.completed" && event.payload?.operationId === operationId && event.payload?.status === "compensated")
         : undefined;
       if (priorCompletion) {
         const eventIds = priorEvents.filter((event) => event.sequence >= priorStart!.sequence && event.sequence <= priorCompletion.sequence).map((event) => event.id);
@@ -119,7 +119,7 @@ export class OperatorSagaResumeWorker {
         event.type === "saga.started" && event.payload?.operationId === operationId,
       );
       const terminalEvent = events.find((event) => event.sequence > (start?.sequence ?? Number.MAX_SAFE_INTEGER) &&
-        ["saga.completed","saga.failed","saga.interrupted","saga.rejected"].includes(event.type) && event.payload?.operationId === operationId);
+        ["saga.completed","saga.failed","saga.interrupted","saga.rejected"].includes(event.type) && event.payload?.operationId === operationId && event.payload?.status === "compensated");
       if (result.status === "compensated" && (!start || !terminalEvent || terminalEvent.type !== "saga.completed")) {
         throw new Error("A compensated saga must have a durable, operation-correlated saga.completed event before its operator operation can close.");
       }
