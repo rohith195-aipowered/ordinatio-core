@@ -494,7 +494,7 @@ GAP-012B adds an optional trusted application selector at the reference-host bou
 - The selector returns either up to 100 exact fact IDs (an empty list intentionally selects no facts), or one exact `entityType + entityId + key` tuple. Broad entity-only and tenant-wide selectors are rejected.
 - Unknown fields and malformed/non-JSON values are rejected. Selection cannot contain tenant/principal IDs, permissions, `includeProposed`, status overrides, snapshot IDs, or run IDs.
 - Trusted permissions are fetched independently by the host authorization adapter and combined with the validated selector output only inside the orchestrator.
-- Proposed and rejected facts remain excluded. Exact IDs that are missing, rejected, superseded, or inaccessible fail closed through the authoritative store query.
+- Proposed and rejected facts remain excluded. Exact IDs that are missing, rejected, or inaccessible fail closed through the authoritative store query.
 - The selected facts are persisted in the existing immutable snapshot, validated against tenant and permission scope, bound to the new run ID, and passed unchanged to planner and capabilities.
 - If no selector is configured, existing reference-host behavior remains backward compatible. Configuring a selector without a tenant-bound Business Context store is rejected.
 
