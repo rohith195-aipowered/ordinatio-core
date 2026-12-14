@@ -550,7 +550,7 @@ GAP-012D connects the previously separate intake, context, specialist, feasibili
 
 ### Provenance and session boundary
 
-- The application, not the model, generates the objective ID and supplies verified tenant/principal identity.
+- The application, not the model, generates the objective ID and supplies verified tenant/principal identity. The model sees only the selected, permission-filtered Business Context facts; the hash comparison ensures the run uses the same fact versions and permissions that informed its plan.
 - Specialist assignments, exact catalogue version, assumptions, unresolved risks, and model audit references are persisted in bounded `Objective.provenance` metadata. Core treats this as non-authoritative descriptive metadata; it cannot grant permissions or change execution policy.
 - The `run.created` event binds the persisted provenance using a SHA-256 hash. The normal immutable run snapshot carries the full bounded provenance.
 - Conversation history/session persistence remains application-owned. The service accepts bounded history supplied by the trusted application adapter; it does not claim to be a hosted chat-session database.
