@@ -7,7 +7,6 @@ import type {
   IntelligenceUsageStore,
 } from "../intelligence/model-gateway.js";
 
-interface QueryResult<Row> { rows: Row[]; }
 
 interface BudgetWindowRow {
   policy_id: string;
