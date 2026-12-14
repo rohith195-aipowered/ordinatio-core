@@ -1,6 +1,6 @@
 # GAP-011D Migration 016 — Operator Action Idempotency Ledger Specification
 
-**Status:** Implemented on the GAP-011D branch; PostgreSQL CI verification pending  
+**Status:** Implemented; PostgreSQL 16 integration, RLS/privilege checks, typecheck, tests, and production build passed in CI run #676  
 **Parent design:** [GAP-011D Technical Design](./GAP-011D-TECHNICAL-DESIGN.md)
 
 ## 1. Purpose and boundary
@@ -21,7 +21,7 @@ Primary key: `(tenant_id, idempotency_key)`.
 
 The key is deliberately not derived from operator/action/run because the same operator can legitimately issue multiple distinct actions against one run.
 
-## 3. Proposed schema
+## 3. Implemented schema
 
 `ordinatio_operator_action_idempotency`:
 
@@ -64,7 +64,7 @@ Constraints and indexes:
 - ENABLE and FORCE ROW LEVEL SECURITY with tenant predicate using `current_setting('ordinatio.tenant_id', true)`.
 - No TTL index or expiry-driven deletion.
 
-Before SQL is authored, verify the exact unique key available on `ordinatio_runs` and existing role/migration conventions; do not weaken the tenant foreign key to make the migration fit.
+Migration 016 retains the tenant-scoped composite foreign key to `ordinatio_runs`; the PostgreSQL integration suite exercises the migration and its tenant/privilege boundaries. Do not weaken this foreign key to make future schema changes fit.
 
 ## 4. Canonical request hash
 
@@ -146,7 +146,7 @@ Crash recovery must reclaim an expired operation lease without changing the idem
 - Do not store raw provider result data in response payloads. Responses should contain safe identifiers, state, bounded reason codes, and event references.
 - Ledger deletion is not granted to the runtime role.
 
-## 9. Required tests before migration 016 is accepted
+## 9. Verification coverage
 
 - Two tenants can use the same UUID independently; cross-tenant lookup/update is blocked by forced RLS.
 - Same tenant/key/hash/principal returns the complete original response and original response status without repeating writes.
@@ -159,9 +159,9 @@ Crash recovery must reclaim an expired operation lease without changing the idem
 - Runtime cannot delete ledger rows or mutate immutable identity.
 - Full PostgreSQL 16 integration, RLS, least-privilege, typecheck, unit tests, and production build pass.
 
-## 10. Implementation gate
+## 10. Implementation and verification disposition
 
-Migration 016 and the first API/worker lifecycle implementation now exist on the GAP-011D branch. Acceptance remains gated on PostgreSQL 16 integration, forced-RLS and least-privilege checks, crash/reclaim tests, typecheck, full unit tests, and production build. In particular, do not add a table that stores only a status code, do not use a 24–72 hour TTL, and do not accept a mismatched request body under an existing key.
+Migration 016 and the API/worker lifecycle implementation are complete. CI run #676 passed PostgreSQL-backed integration tests, forced-RLS and least-privilege coverage, typecheck, the full test suite, and the production build. In particular, the implementation does not add a status-only side table, a 24–72 hour TTL, or acceptance of a mismatched request body under an existing key.
 
 
 ## 11. Terminal closure and tombstone shape
