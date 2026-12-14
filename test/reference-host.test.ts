@@ -292,7 +292,7 @@ describe("GAP-003 reference host", () => {
       await host.start();
       await expect(host.submit({
         id: "objective-invalid-selection", description: "Create a report", successCriteria: ["Report exists"],
-      })).rejects.toThrow(/unsupported fields|requires exact factIds or both entityType and entityId/);
+      })).rejects.toThrow(/unsupported fields|requires exact factIds or an exact entityType/);
     }
     expect(planner).not.toHaveBeenCalled();
   });
@@ -301,6 +301,60 @@ describe("GAP-003 reference host", () => {
     expect(() => fixture({
       businessContextSelection: async () => ({ factIds: [] }),
     })).toThrow(/Business Context store is required/);
+  });
+
+  it("supports one exact structured entity/key selection without broad tenant retrieval", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const selected = await contextStore.createFact({
+      entityType: "business", entityId: "acme", key: "service_area", value: "Kokapet",
+      source: { type: "user" }, status: "verified", recordedBy: "user-1",
+    });
+    await contextStore.createFact({
+      entityType: "business", entityId: "other", key: "service_area", value: "Gachibowli",
+      source: { type: "user" }, status: "verified", recordedBy: "user-1",
+    });
+    let observed: unknown;
+    const { host } = fixture({
+      businessContextStore: contextStore,
+      businessContextSelection: async () => ({ entityType: "business", entityId: "acme", key: "service_area" }),
+      planner: {
+        async createPlan(objective) {
+          observed = objective.businessContext?.facts;
+          return {
+            objectiveId: objective.id, rationale: "Exact structured selection.",
+            steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low", requiresApproval: false }],
+          };
+        },
+      },
+    });
+    await host.start();
+    const run = await host.submit({ id: "objective-structured-selection", description: "Create a report", successCriteria: ["Report exists"] });
+    expect(run.status).toBe("succeeded");
+    expect(observed).toMatchObject([{ id: selected.id, entityId: "acme", key: "service_area" }]);
+    expect((observed as unknown[]).length).toBe(1);
+  });
+
+  it("never includes proposed facts even when their IDs are selected", async () => {
+    const contextStore = new MemoryBusinessContextStore("tenant-a");
+    const proposed = await contextStore.createFact({
+      entityType: "business", entityId: "acme", key: "estimated_monthly_revenue", value: 50000,
+      source: { type: "agent", reference: "research" }, status: "proposed", recordedBy: "agent-1",
+    });
+    const planner = vi.fn(async () => ({
+      objectiveId: "objective-proposed-fact", rationale: "must not run",
+      steps: [{ id: "create", description: "Create report", capability: "report.create", capabilityVersion: "1.0.0", input: { title: "Tenant report" }, dependsOn: [], risk: "low" as const, requiresApproval: false }],
+    }));
+    const { host } = fixture({
+      businessContextStore: contextStore,
+      businessContextPermissions: async () => [],
+      businessContextSelection: async () => ({ factIds: [proposed.id] }),
+      planner,
+    });
+    await host.start();
+    await expect(host.submit({
+      id: "objective-proposed-fact", description: "Create a report", successCriteria: ["Report exists"],
+    })).rejects.toThrow(/missing, rejected, or inaccessible/);
+    expect(planner).not.toHaveBeenCalled();
   });
 
 });
