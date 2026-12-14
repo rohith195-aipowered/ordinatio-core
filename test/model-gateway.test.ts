@@ -28,6 +28,7 @@ const policy = (overrides: Partial<IntelligenceBudgetPolicy> = {}): Intelligence
   maxRequestCostMicros: 25,
   maxInputBytes: 10_000,
   maxOutputBytes: 10_000,
+  maxOutputTokens: 2_000,
   timeoutMs: 100,
   ...overrides,
 });
