@@ -129,7 +129,7 @@ describe("BudgetedIntelligenceModelGateway", () => {
       async () => policy({ maxCostMicros: 50 }),
     );
     await expect(gateway.invoke(context(), "interpret_intent", { message: "hello" }))
-      .rejects.toThrow("provider unavailable");
+      .rejects.toThrow("Intelligence provider request failed.");
     expect(store.listAuditEvents().at(-1)).toMatchObject({
       event: "request_settled",
       outcome: "provider_error",
