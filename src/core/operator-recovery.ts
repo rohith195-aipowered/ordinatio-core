@@ -264,12 +264,15 @@ export class OperatorRecoveryService {
     resultStatus:number|null;resultPayload:Record<string,unknown>|null;eventIds:string[];blocked:boolean;
   }> {
     assertContext(context,this.tenantId);
-    if(!(await this.authorizer.authorize(context,"saga.resume",{}))){
-      throw new OperatorActionError("FORBIDDEN","Operator is not authorized to read saga operation status.",403);
-    }
     return this.execution.withTransaction(async client=>{
+      // Resolve the tenant-scoped resource first, then authorize against its owning run.
+      // RLS on the ledger ensures an operation from another tenant is indistinguishable
+      // from a missing operation.
       const operation=await this.ledger.getOperation(client,operationId);
       if(!operation||operation.actionType!=="resume_saga")throw new OperatorActionError("NOT_FOUND","Saga operation not found.",404);
+      if(!(await this.authorizer.authorize(context,"saga.resume",{runId:operation.targetRunId}))){
+        throw new OperatorActionError("FORBIDDEN","Operator is not authorized to read this saga operation.",403);
+      }
       if(operation.state==="accepted")throw new Error("Saga operation acceptance was not durably completed.");
       if(operation.responsePayload===null)throw new OperatorActionError("IDEMPOTENCY_RESPONSE_EXPIRED","The operation response was redacted.",410);
       return {operationId:operation.operationId,runId:operation.targetRunId,
