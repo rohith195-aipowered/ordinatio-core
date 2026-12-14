@@ -26,6 +26,7 @@ function createService(authorized = true, claimResult: unknown = { kind: "claime
     tenantId: "tenant-a",
     claim: vi.fn(async () => claimResult),
     acceptOperation: vi.fn(async () => undefined),
+    complete: vi.fn(async () => undefined),
     lockParkedOperationsForRun: vi.fn(async () => undefined),
     wakeOperationsForRun: vi.fn(async () => 0),
   };
@@ -89,6 +90,31 @@ describe("OperatorRecoveryService saga resume admission", () => {
     expect(result.entries[0]).not.toHaveProperty("payload");
     expect(result.entries[0]?.metadata).not.toHaveProperty("reason");
     await expect(service.getAuditTrail(context, "run-a", { limit: 101 })).rejects.toThrow(/limit/i);
+  });
+
+  it("persists an authorized domain rejection with a safe audit event and replay response", async () => {
+    const { service, execution, ledger } = createService();
+    const result = await service.reconcileForwardStep(context, {
+      idempotencyKey: "123e4567-e89b-42d3-a456-426614174001",
+      runId: "run-a", stepId: "missing-step", reason: "step is no longer interrupted",
+      resolution: { outcome: "failed" },
+    });
+    expect(result).toMatchObject({
+      status: 409,
+      payload: { action: "reconcile_forward_step", runId: "run-a", subjectId: "missing-step", outcome: "rejected" },
+    });
+    expect(execution.appendOperatorActionEventInTransaction).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({
+        type: "operator.action_rejected",
+        actor: { type: "operator", id: "operator-a" },
+        payload: { operatorId: "operator-a", reasonCode: "step_not_interrupted" },
+      }),
+    );
+    expect(ledger.complete).toHaveBeenCalledWith(
+      expect.anything(), "123e4567-e89b-42d3-a456-426614174001",
+      expect.objectContaining({ status: 409, payload: expect.objectContaining({ outcome: "rejected" }) }),
+      [expect.any(String)], "rejected",
+    );
   });
 
   it("authorizes audit reads before looking up the run", async () => {
