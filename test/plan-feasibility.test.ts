@@ -351,4 +351,26 @@ describe("intelligence plan feasibility", () => {
     }).assignments[0]?.coversCriteria).toEqual(["Market brief delivered"]);
   });
 
+  it("preserves legacy proposal compatibility when criterion coverage is not requested", () => {
+    const state = setup();
+    const legacy = proposal();
+    const { coversCriteria: _coverage, ...legacyTask } = legacy.tasks[0]!;
+    const legacyProposal = proposal({ tasks: [legacyTask] as never });
+    expect(assessIntelligencePlanFeasibility({
+      proposal: legacyProposal,
+      expectedObjectiveId: "objective-1",
+      catalogue: state.catalogue,
+      capabilityRegistry: state.registry,
+      enabledSpecialists: state.enabledSpecialists,
+    }).assignments[0]?.coversCriteria).toEqual([]);
+    expect(() => assessIntelligencePlanFeasibility({
+      proposal: legacyProposal,
+      expectedObjectiveId: "objective-1",
+      catalogue: state.catalogue,
+      capabilityRegistry: state.registry,
+      enabledSpecialists: state.enabledSpecialists,
+      expectedCriteria: ["Market brief delivered"],
+    })).toThrow(/do not cover objective success criteria/);
+  });
+
 });
