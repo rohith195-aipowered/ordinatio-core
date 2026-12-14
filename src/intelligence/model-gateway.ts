@@ -1,17 +1,42 @@
 import { createHash } from "node:crypto";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
+import {
+  DuplicateIntelligenceRequestError,
+  IntelligenceAuditPersistenceError,
+  IntelligenceBudgetExceededError,
+  IntelligenceBudgetPolicyError,
+  IntelligenceModelTimeoutError,
+  IntelligenceProviderCallError,
+  IntelligenceRequestConflictError,
+} from "./errors.js";
+import type {
+  IntelligenceAuditEvent,
+  IntelligenceCallOutcome,
+  IntelligenceModelOperation,
+  IntelligenceRequestReservation,
+  IntelligenceRequestSettlement,
+  IntelligenceUsageStore,
+} from "./usage-store.js";
 
-export type IntelligenceModelOperation =
-  | "interpret_intent"
-  | "compose_objective"
-  | "propose_plan";
+export {
+  DuplicateIntelligenceRequestError,
+  IntelligenceAuditPersistenceError,
+  IntelligenceBudgetExceededError,
+  IntelligenceBudgetPolicyError,
+  IntelligenceModelTimeoutError,
+  IntelligenceProviderCallError,
+  IntelligenceRequestConflictError,
+} from "./errors.js";
+export type {
+  IntelligenceAuditEvent,
+  IntelligenceCallOutcome,
+  IntelligenceModelOperation,
+  IntelligenceRequestReservation,
+  IntelligenceRequestSettlement,
+  IntelligenceUsageStore,
+} from "./usage-store.js";
 
-export type IntelligenceCallOutcome =
-  | "succeeded"
-  | "provider_error"
-  | "timed_out"
-  | "invalid_output"
-  | "budget_overrun";
+
 
 export interface IntelligenceModelContext {
   tenantId: string;
@@ -57,119 +82,6 @@ export interface IntelligenceModelAdapter {
     maxCostMicros: number;
     signal: AbortSignal;
   }): Promise<{ output: unknown; usage?: IntelligenceModelUsage }>;
-}
-
-export interface IntelligenceRequestReservation {
-  tenantId: string;
-  principalId: string;
-  correlationId: string;
-  requestId: string;
-  operation: IntelligenceModelOperation;
-  provider: string;
-  model: string;
-  promptVersion: string;
-  windowId: string;
-  policyId: string;
-  policyVersion: string;
-  requestHash: string;
-  inputBytes: number;
-  reservedCostMicros: number;
-  maxRequests: number;
-  maxCostMicros: number;
-  tenantMaxRequests: number;
-  tenantMaxCostMicros: number;
-  createdAt: string;
-}
-
-export interface IntelligenceRequestSettlement {
-  tenantId: string;
-  principalId: string;
-  requestId: string;
-  outcome: IntelligenceCallOutcome;
-  actualCostMicros: number;
-  outputHash?: string;
-  outputBytes?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  completedAt: string;
-}
-
-export interface IntelligenceUsageStore {
-  /** Atomically reserve request quota and spend before the provider is invoked. */
-  reserve(request: IntelligenceRequestReservation): Promise<void>;
-  /** Settle once; implementations must preserve the reservation if settlement fails. */
-  settle(request: IntelligenceRequestSettlement): Promise<void>;
-}
-
-export interface IntelligenceAuditEvent {
-  event: "request_reserved" | "request_settled";
-  tenantId: string;
-  principalId: string;
-  correlationId: string;
-  requestId: string;
-  operation: IntelligenceModelOperation;
-  provider: string;
-  model: string;
-  promptVersion: string;
-  requestHash: string;
-  inputBytes: number;
-  reservedCostMicros: number;
-  outcome?: IntelligenceCallOutcome;
-  actualCostMicros?: number;
-  outputHash?: string;
-  outputBytes?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  recordedAt: string;
-}
-
-export class IntelligenceBudgetExceededError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "IntelligenceBudgetExceededError";
-  }
-}
-
-export class DuplicateIntelligenceRequestError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "DuplicateIntelligenceRequestError";
-  }
-}
-
-export class IntelligenceRequestConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "IntelligenceRequestConflictError";
-  }
-}
-
-export class IntelligenceBudgetPolicyError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "IntelligenceBudgetPolicyError";
-  }
-}
-
-export class IntelligenceProviderCallError extends Error {
-  constructor(message = "Intelligence provider request failed.") {
-    super(message);
-    this.name = "IntelligenceProviderCallError";
-  }
-}
-
-export class IntelligenceModelTimeoutError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "IntelligenceModelTimeoutError";
-  }
-}
-
-export class IntelligenceAuditPersistenceError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "IntelligenceAuditPersistenceError";
-  }
 }
 
 function requireString(value: unknown, label: string, max = 256): asserts value is string {
