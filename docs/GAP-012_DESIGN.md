@@ -542,12 +542,11 @@ GAP-012D connects the previously separate intake, context, specialist, feasibili
 
 1. Validate the user-authored intake request and bounded, application-supplied conversation history.
 2. Call the budgeted interpreter and validate its discriminated result. A `needs_clarification` result returns immediately; no objective or Core run is created.
-3. Compose a bounded objective draft. Tenant ID, principal ID, business-context snapshot, policy, permissions, risk, and approval fields are forbidden in the model output.
-4. If Business Context is configured, a trusted selector returns exact fact IDs or an exact structured fact key. Core rechecks those facts against the tenant-bound store and host permissions before persisting a run-bound snapshot.
-5. Ask the model for an `IntelligencePlanProposal` using a server-generated objective ID and the exact catalogue version.
+3. If Business Context is configured, a trusted selector returns exact fact IDs or an exact structured fact key. The host previews the permission-filtered verified facts without persisting them. Core later re-resolves the exact selection, compares a canonical facts-and-permissions hash to the planning-time hash, and only then persists the run-bound snapshot. Any intervening fact or permission change blocks submission before run creation.
+4. Compose a bounded objective draft using the interpreted intent and selected Business Context facts as untrusted data. Tenant ID, principal ID, snapshot identity, policy, permissions, risk, and approval fields are forbidden in the model output.
+5. Ask the model for an `IntelligencePlanProposal` using the server-generated objective ID, selected Business Context facts, and exact catalogue version.
 6. The host feasibility gate validates exact specialist/capability versions, tenant enablement, registered input schemas, dependency DAG, assumptions, unresolved risks, and explicit coverage of every objective success criterion.
 7. Submit only the converted Core `ExecutionPlan` through `Orchestrator.runWithPlan`. This bypasses the injected planner, not Core governance: Core revalidates the plan and still enforces capability policy, approval, budget, availability, rate admission, concurrency slots, receipts, evidence, evaluation, journaling, and recovery.
-
 ### Provenance and session boundary
 
 - The application, not the model, generates the objective ID and supplies verified tenant/principal identity. The model sees only the selected, permission-filtered Business Context facts; the hash comparison ensures the run uses the same fact versions and permissions that informed its plan.
