@@ -242,6 +242,44 @@ describe("GAP-003 reference host", () => {
     }, { factIds: [] })).rejects.toThrow(/Business Context resolver is required/);
   });
 
+  it("captures a frozen tenant specialist enablement overlay at host construction", async () => {
+    const catalogue = new (await import("../src/intelligence/specialist-catalogue.js")).SpecialistCatalogue("1.0.0", [{
+      id: "reports.writer",
+      version: "1.0.0",
+      domain: "Reporting",
+      description: "Creates bounded reports.",
+      executionMode: "runtime_capability",
+      capabilityBindings: [{ capabilityId: "report.create", capabilityVersion: "1.0.0" }],
+    }]);
+    const enabled = [{ specialistId: "reports.writer", specialistVersion: "1.0.0" }];
+    const { host } = fixture({
+      specialistCatalogue: catalogue,
+      enabledSpecialists: enabled,
+    });
+    enabled.splice(0, 1);
+    await host.start();
+    const feasible = host.assessPlan({
+      schemaVersion: 1,
+      objectiveId: "objective-catalogue-snapshot",
+      rationale: "Create the report.",
+      tasks: [{
+        id: "create",
+        specialistId: "reports.writer",
+        specialistVersion: "1.0.0",
+        description: "Create report",
+        capabilityId: "report.create",
+        capabilityVersion: "1.0.0",
+        input: { title: "Tenant report" },
+        dependsOn: [],
+        expectedEvidence: ["A created report"],
+        coversCriteria: ["Report exists"],
+      }],
+      assumptions: [],
+      unresolvedRisks: [],
+    }, "objective-catalogue-snapshot", ["Report exists"]);
+    expect(feasible.plan.steps[0]?.capability).toBe("report.create");
+  });
+
   it("fails closed when the configured Business Context store belongs to another tenant", () => {
     const contextStore = new MemoryBusinessContextStore("tenant-b");
     expect(() => fixture({ businessContextStore: contextStore })).toThrow(/does not match/);
