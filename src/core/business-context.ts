@@ -62,14 +62,17 @@ export interface ContextSnapshotQuery extends BusinessFactQuery {
  * tenant identity, permissions, status overrides, proposed-fact inclusion, or
  * snapshot/run identifiers.
  */
-export interface BusinessContextSelection {
-  /** Exact fact IDs. An empty list intentionally selects no facts. */
-  factIds?: string[];
-  /** Structured alternative; all three fields identify one exact business fact. */
-  entityType?: string;
-  entityId?: string;
-  key?: string;
-}
+export type BusinessContextSelection =
+  | {
+      /** Exact fact IDs. An empty list intentionally selects no facts. */
+      factIds: string[];
+    }
+  | {
+      /** Structured alternative; all three fields identify one exact business fact. */
+      entityType: string;
+      entityId: string;
+      key: string;
+    };
 
 /** Validate selector output before combining it with trusted authorization. */
 export function validateBusinessContextSelection(value: unknown): BusinessContextSelection {
