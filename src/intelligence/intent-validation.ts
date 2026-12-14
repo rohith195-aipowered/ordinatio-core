@@ -21,6 +21,7 @@ const MAX_FACTS = 100;
 const MAX_CONFLICTS = 20;
 const MAX_LIST_ITEMS = 50;
 const MAX_CHOICES = 20;
+const MAX_INTENT_PAYLOAD_BYTES = 256 * 1024;
 
 function fail(message: string): never {
   throw new IntentContractValidationError(message);
@@ -46,6 +47,14 @@ function stringList(value: unknown, label: string, maxItems = MAX_LIST_ITEMS): a
   if (!Array.isArray(value) || value.length > maxItems ||
       value.some((item) => typeof item !== "string" || item.trim().length === 0 || item.length > 4_096)) {
     fail(`${label} must be an array of at most ${maxItems} non-empty strings.`);
+  }
+}
+
+function assertBoundedPayload(value: unknown): void {
+  let serialized: string;
+  try { serialized = canonicalJson(value); } catch { fail("Intent interpretation must contain only valid JSON values."); }
+  if (Buffer.byteLength(serialized, "utf8") > MAX_INTENT_PAYLOAD_BYTES) {
+    fail(`Intent interpretation exceeds the ${MAX_INTENT_PAYLOAD_BYTES}-byte payload limit.`);
   }
 }
 
