@@ -220,7 +220,8 @@ describe("founder intent contracts", () => {
       expect(() => validateFounderIntentRequest(value)).toThrow(IntentContractValidationError);
     }
   });
-\n  it("rejects unsupported interpretation fields rather than silently trusting them", () => {
+
+  it("rejects unsupported interpretation fields rather than silently trusting them", () => {
     const result = { ...validClarification(), tenantId: "tenant-from-model" };
     expect(() => validateIntentInterpretation(result)).toThrow(/unsupported fields/);
   });
