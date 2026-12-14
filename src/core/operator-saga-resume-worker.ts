@@ -117,6 +117,9 @@ export class OperatorSagaResumeWorker {
       );
       const terminalEvent = events.find((event) => event.sequence > (start?.sequence ?? Number.MAX_SAFE_INTEGER) &&
         ["saga.completed","saga.failed","saga.interrupted","saga.rejected"].includes(event.type) && event.payload?.operationId === operationId);
+      if (result.status === "compensated" && (!start || !terminalEvent || terminalEvent.type !== "saga.completed")) {
+        throw new Error("A compensated saga must have a durable, operation-correlated saga.completed event before its operator operation can close.");
+      }
       const eventIds = start && terminalEvent
         ? events.filter((event) => event.sequence >= start.sequence && event.sequence <= terminalEvent.sequence).map((event) => event.id)
         : operation.resultEventIds;
