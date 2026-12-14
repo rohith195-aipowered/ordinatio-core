@@ -29,6 +29,7 @@ function setup(initialEvents: Array<Record<string, unknown>> = [], result: SagaC
     renewOperationLease: vi.fn(async () => true),
     completeOperation: vi.fn(async () => true),
     blockOperation: vi.fn(async () => true),
+    releaseOperationLease: vi.fn(async () => true),
     listRunnableOperations: vi.fn(async () => [operation.operationId]),
   };
   const resume = vi.fn(async (_store: unknown, request: Record<string, unknown>) => {
@@ -94,6 +95,29 @@ describe("OperatorSagaResumeWorker", () => {
     expect(resume).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       runId: operation.targetRunId, operationId,
     }), {});
+  });
+
+  it("does not mistake another operation's saga completion for this operation's completion", async () => {
+    const operationId = "223e4567-e89b-42d3-a456-426614174000";
+    const { worker, resume } = setup([
+      { id: "saga-start-event", runId: "run-a", sequence: 4, type: "saga.started", payload: { operationId } },
+      { id: "other-saga-completed", runId: "run-a", sequence: 5, type: "saga.completed",
+        payload: { operationId: "another-operation", status: "compensated" } },
+    ], { status: "interrupted", compensatedStepIds: [], skippedReadOnlyStepIds: [] });
+    const result = await worker.processOperation(operationId, "host-worker-correlation");
+    expect(result).toMatchObject({ state: "awaiting_recovery", operationId });
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the operation lease when failure occurs before the journal checkpoint is read", async () => {
+    const { worker, execution, ledger, operation } = setup();
+    execution.listEvents.mockRejectedValueOnce(new Error("temporary journal read failure"));
+    const result = await worker.processOperation(operation.operationId, "host-worker-read-failure");
+    expect(result).toEqual({ state: "blocked_for_recovery", operationId: operation.operationId });
+    expect(ledger.releaseOperationLease).toHaveBeenCalledWith(
+      expect.anything(), operation.idempotencyKey, "host-worker-read-failure", 3,
+    );
+    expect(ledger.blockOperation).not.toHaveBeenCalled();
   });
 
   it("parks nonterminal saga outcomes until an operator reconciliation wakes the operation", async () => {
