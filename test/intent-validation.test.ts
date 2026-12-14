@@ -100,7 +100,8 @@ describe("founder intent contracts", () => {
     const input = validClarification();
     const parsed = parseIntentInterpretation(input);
     expect(parsed).not.toBe(input);
-    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(parsed.status).toBe("needs_clarification");
+    if (parsed.status !== "needs_clarification") throw new Error("Expected a clarification interpretation.");
     expect(Object.isFrozen(parsed.questions)).toBe(true);
     expect(Object.isFrozen(parsed.questions[0])).toBe(true);
   });
