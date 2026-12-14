@@ -25,6 +25,8 @@ const policy = (overrides: Partial<IntelligenceBudgetPolicy> = {}): Intelligence
   },
   maxRequests: 4,
   maxCostMicros: 100,
+  tenantMaxRequests: 20,
+  tenantMaxCostMicros: 500,
   maxRequestCostMicros: 25,
   maxInputBytes: 10_000,
   maxOutputBytes: 10_000,
