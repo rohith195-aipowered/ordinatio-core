@@ -243,11 +243,13 @@ export class BusinessContextResolver {
       const missing = query.factIds.filter((id) => !found.has(id));
       if (missing.length) throw new Error("One or more requested facts are missing, rejected, or inaccessible.");
     }
-    return makeContextSnapshot(this.store.tenantId, facts, {
+    const snapshot = makeContextSnapshot(this.store.tenantId, facts, {
       id: this.createId(),
       permissions: query.permissions ?? [],
       ...(query.runId ? { runId: query.runId } : {}),
     });
+    validateContextSnapshot(snapshot, this.store.tenantId);
+    return snapshot;
   }
 
   /** Re-resolve facts, optionally compare them to planning-time content, then persist. */
