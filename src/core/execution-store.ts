@@ -27,6 +27,8 @@ export interface WorkerLease {
   expiresAt: string;
 }
 
+export interface ExecutionEventPage { events: ExecutionEvent[]; nextAfterSequence: number | null; hasMore: boolean; }
+
 /** Persist snapshots and events atomically; implementations serialize writes per run. */
 export interface ExecutionStore {
   saveRun(run: RunRecord, event: ExecutionEvent): Promise<void>;
@@ -43,6 +45,7 @@ export interface ExecutionStore {
   getRun(runId: string): Promise<RunRecord | null>;
   listRecoverableRuns(): Promise<RunRecord[]>;
   listEvents(runId: string): Promise<ExecutionEvent[]>;
+  listEventsPage(runId: string, afterSequence: number, limit: number): Promise<ExecutionEventPage>;
   acquireLease(runId: string, workerId: string, leaseMs: number): Promise<WorkerLease | null>;
   renewLease(lease: WorkerLease, leaseMs: number): Promise<WorkerLease | null>;
   releaseLease(lease: WorkerLease): Promise<boolean>;

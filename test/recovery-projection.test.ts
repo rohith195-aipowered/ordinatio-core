@@ -56,7 +56,7 @@ describe("recovery projection reducer",()=>{
   started.occurredAt="2026-01-01T00:00:00.000Z";
   started.recordedAt=started.occurredAt;
   await store.applyOutboxClaim(claim("tenant-a",started));
-  await store.evaluateEscalations(new Date("2026-01-01T00:00:01.000Z"));
+  await store.evaluateEscalations(new Date("2026-01-01T00:00:02.000Z"));
   expect(await store.listOpenEscalations()).toContainEqual(expect.objectContaining({signalKind:"incomplete_saga"}));
   const completed=event("saga-completed",2,"saga.completed","saga","saga",{sagaAttempt:1});
   completed.occurredAt="2026-01-01T00:00:02.000Z";
@@ -65,6 +65,26 @@ describe("recovery projection reducer",()=>{
   await store.evaluateEscalations(new Date("2026-01-01T00:00:03.000Z"));
   expect(await store.listOpenEscalations()).toHaveLength(0);
  });
+ it("paginates the tenant recovery queue with a stable openedAt/key cursor",async()=>{
+  const store=new MemoryRecoveryProjectionStore("tenant-a");
+  store.setPolicy({startedReceiptAfterMs:1000});
+  const first=event("receipt-a",1,"receipt.started","receipt","receipt-a");
+  first.runId="run-a";first.occurredAt="2026-01-01T00:00:00.000Z";
+  const second=event("receipt-b",1,"receipt.started","receipt","receipt-b");
+  second.runId="run-b";second.occurredAt="2026-01-01T00:00:00.000Z";
+  await store.applyOutboxClaim(claim("tenant-a",first));
+  await store.applyOutboxClaim(claim("tenant-a",second));
+  await store.evaluateEscalations(new Date("2026-01-01T00:00:01.000Z"));
+  const page1=await store.listOpenEscalationsPage(null,1);
+  expect(page1.items).toHaveLength(1);
+  expect(page1.hasMore).toBe(true);
+  expect(page1.nextCursor).not.toBeNull();
+  const page2=await store.listOpenEscalationsPage(page1.nextCursor,1);
+  expect(page2.items).toHaveLength(1);
+  expect(page2.hasMore).toBe(false);
+  expect(page2.nextCursor).toBeNull();
+ });
+
  it("rejects sequence gaps and cross-tenant application",()=>{
   const s=emptyRecoveryProjection("tenant-a","run-1");
   expect(()=>reduceRecoveryEvent(s,event("2",2,"run.started"),"tenant-a")).toThrow(/sequence gap/i);

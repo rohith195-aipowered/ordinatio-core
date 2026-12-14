@@ -268,6 +268,18 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
       .filter((run) => run.status === "running" || run.status === "awaiting_approval" || run.status === "interrupted" || run.status === "failed")
       .map((run) => structuredClone(upgradeRunSnapshot(run)));
   }
+  async listEventsPage(runId: string, afterSequence: number, limit: number): Promise<import("./execution-store.js").ExecutionEventPage> {
+    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error("afterSequence must be non-negative and limit must be between 1 and 100.");
+    }
+    const events = (this.events.get(runId) ?? []).filter((event) => event.sequence > afterSequence)
+      .sort((a,b) => a.sequence-b.sequence);
+    const page = events.slice(0, limit + 1);
+    const hasMore = page.length > limit;
+    const selected = page.slice(0, limit).map((event) => structuredClone(event));
+    return { events: selected, hasMore, nextAfterSequence: hasMore ? selected.at(-1)?.sequence ?? null : null };
+  }
+
   async listEvents(runId: string): Promise<ExecutionEvent[]> {
     return structuredClone(this.events.get(runId) ?? []);
   }
