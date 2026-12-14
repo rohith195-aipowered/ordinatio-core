@@ -108,10 +108,15 @@ function setup(options: { clarification?: boolean; invalidProposal?: boolean; au
   });
 
   const providerCalls: string[] = [];
+  const observedContextFacts: unknown[][] = [];
   const adapter: IntelligenceModelAdapter = {
     providerId: "test-provider",
     async generate({ operation, payload }) {
       providerCalls.push(operation);
+      if (operation === "compose_objective" || operation === "propose_plan") {
+        const modelPayload = payload as { businessContextFacts?: unknown[] };
+        observedContextFacts.push(modelPayload.businessContextFacts ?? []);
+      }
       if (operation === "interpret_intent") {
         return { output: options.clarification ? {
           schemaVersion: 1,
@@ -196,7 +201,7 @@ function setup(options: { clarification?: boolean; invalidProposal?: boolean; au
     },
     createId: () => "objective-governed-1",
   });
-  return { host, service, usageStore, providerCalls, planner, store, factPromise };
+  return { host, service, usageStore, providerCalls, observedContextFacts, planner, store, factPromise };
 }
 
 describe("GovernedObjectiveIntelligence", () => {
@@ -229,11 +234,16 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(result.run.objective.tenantId).toBe("tenant-a");
     expect(result.run.objective.requestedBy).toBe("founder-a");
     expect(result.run.objective.businessContext?.facts.map((fact) => fact.key)).toEqual(["service_area"]);
+    expect(state.observedContextFacts).toHaveLength(2);
+    expect((state.observedContextFacts[0]?.[0] as { key?: string })?.key).toBe("service_area");
+    expect((state.observedContextFacts[1]?.[0] as { key?: string })?.key).toBe("service_area");
+    expect(result.contextFactsHash).toMatch(/^[a-f0-9]{64}$/);
     expect(result.run.objective.provenance).toMatchObject({
       source: "governed_intelligence",
       catalogueVersion: "1.0.0",
       assignments: [{ specialistId: "research.strategy", coversCriteria: ["Market brief delivered"] }],
       unresolvedRisks: ["Worker availability may constrain launch capacity."],
+      businessContextFactsHash: result.contextFactsHash,
     });
     expect(result.assignments[0]).toMatchObject({
       specialistId: "research.strategy",
