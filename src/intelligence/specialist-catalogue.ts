@@ -81,7 +81,7 @@ function validateDefinition(value: unknown, index: number): asserts value is Spe
 
 export class SpecialistCatalogue {
   readonly version: string;
-  private readonly definitions = new Map<string, SpecialistDefinition>();
+  readonly #definitions = new Map<string, SpecialistDefinition>();
 
   constructor(version: string, definitions: SpecialistDefinition[]) {
     requireString(version, "Specialist catalogue version", 128);
@@ -97,7 +97,7 @@ export class SpecialistCatalogue {
       const identity = `${definition.id}@${definition.version}`;
       if (identities.has(identity)) throw new Error(`Specialist ${identity} is already defined in this catalogue.`);
       identities.add(identity);
-      this.definitions.set(identity, cloneAndFreezeJson(definition));
+      this.#definitions.set(identity, cloneAndFreezeJson(definition));
     });
     this.version = version;
     Object.freeze(this);
@@ -107,13 +107,13 @@ export class SpecialistCatalogue {
     requireString(id, "Specialist id", 128);
     requireString(version, "Specialist version", 128);
     if (!SEMVER.test(version)) throw new Error("Specialist resolution requires an exact semantic version.");
-    const definition = this.definitions.get(`${id}@${version}`);
+    const definition = this.#definitions.get(`${id}@${version}`);
     if (!definition) throw new Error(`Specialist ${id}@${version} is not present in catalogue ${this.version}.`);
     return definition;
   }
 
   list(): SpecialistDefinition[] {
-    return [...this.definitions.values()].map((definition) => cloneAndFreezeJson(definition));
+    return [...this.#definitions.values()].map((definition) => cloneAndFreezeJson(definition));
   }
 }
 
