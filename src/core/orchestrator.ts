@@ -411,16 +411,18 @@ export class Orchestrator {
     objective: Objective,
     proposedPlan: ExecutionPlan,
     contextSelection?: BusinessContextSelection,
+    expectedContextFactsHash?: string,
   ): Promise<RunRecord> {
     return this.runWithPlanSource(objective, {
       plan: proposedPlan,
       ...(contextSelection === undefined ? {} : { contextSelection }),
+      ...(expectedContextFactsHash === undefined ? {} : { expectedContextFactsHash }),
     });
   }
 
   private async runWithPlanSource(
     objective: Objective,
-    supplied?: { plan: ExecutionPlan; contextSelection?: BusinessContextSelection },
+    supplied?: { plan: ExecutionPlan; contextSelection?: BusinessContextSelection; expectedContextFactsHash?: string },
   ): Promise<RunRecord> {
     validateObjective(objective);
     const runId = this.createId();
@@ -440,7 +442,7 @@ export class Orchestrator {
         runId,
         permissions,
         includeProposed: false,
-      });
+      }, supplied?.expectedContextFactsHash);
       if (selection && !("factIds" in selection) && snapshot.facts.length !== 1) {
         throw new Error("Structured Business Context selection did not resolve exactly one accessible verified fact.");
       }
