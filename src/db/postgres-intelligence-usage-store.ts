@@ -145,7 +145,27 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       throw new Error("Actual intelligence cost must be a non-negative safe integer.");
     }
     await this.transactions.run(async (client) => {
-      const selected = await client.query<RequestRow & {
+      // Lock order is always budget-window first, request row second. Reserve uses
+      // the same order, preventing duplicate-request/settlement deadlocks.
+      const identity = await client.query<{ principal_id: string; window_id: string }>(
+        `SELECT principal_id,window_id FROM ordinatio_intelligence_requests
+         WHERE tenant_id=$1 AND request_id=$2::uuid`,
+        [this.tenantId, settlement.requestId],
+      );
+      const requestIdentity = identity.rows[0];
+      if (!requestIdentity) throw new Error("Intelligence request reservation does not exist.");
+
+      const window = await client.query<BudgetWindowRow>(
+        `SELECT policy_id,policy_version,max_requests,max_cost_micros,request_count,
+                reserved_cost_micros,settled_cost_micros
+         FROM ordinatio_intelligence_budget_windows
+         WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3
+         FOR UPDATE`,
+        [this.tenantId, request.principal_id, request.window_id],
+      );
+      const budget = window.rows[0];
+      if (!budget) throw new Error("Intelligence budget window is missing during settlement.");
+      const locked = await client.query<RequestRow & {
         principal_id: string; window_id: string; reserved_cost_micros: string | number;
         correlation_id: string; operation: IntelligenceAuditEvent["operation"];
         provider: string; model: string; prompt_version: string; request_hash: string; input_bytes: number;
@@ -158,8 +178,8 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
          FOR UPDATE`,
         [this.tenantId, settlement.requestId],
       );
-      const request = selected.rows[0];
-      if (!request) throw new Error("Intelligence request reservation does not exist.");
+      const request = locked.rows[0];
+      if (!request) throw new Error("Intelligence request reservation disappeared during settlement.");
       if (request.state === "settled") {
         const same = request.outcome === settlement.outcome &&
           integer(request.actual_cost_micros ?? 0, "actual_cost_micros") === settlement.actualCostMicros &&
@@ -170,17 +190,6 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         if (same) return;
         throw new Error("Intelligence request has already been settled with a different result.");
       }
-
-      const window = await client.query<BudgetWindowRow>(
-        `SELECT policy_id,policy_version,max_requests,max_cost_micros,request_count,
-                reserved_cost_micros,settled_cost_micros
-         FROM ordinatio_intelligence_budget_windows
-         WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3
-         FOR UPDATE`,
-        [this.tenantId, request.principal_id, request.window_id],
-      );
-      const budget = window.rows[0];
-      if (!budget) throw new Error("Intelligence budget window is missing during settlement.");
       const reservation = integer(request.reserved_cost_micros, "reserved_cost_micros");
       const reserved = integer(budget.reserved_cost_micros, "reserved_cost_micros");
       if (reserved < reservation) throw new Error("Intelligence reserved-cost ledger is inconsistent.");
