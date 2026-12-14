@@ -110,7 +110,7 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query("REVOKE DELETE ON ordinatio_recovery_escalation_policies, ordinatio_recovery_run_projections, ordinatio_recovery_items, ordinatio_recovery_escalations FROM ordinatio_app");
     await pool.query("REVOKE INSERT, UPDATE, DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app");
     await pool.query(`GRANT INSERT (tenant_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,
-      request_schema_version,request_hash,state,result_event_ids,claim_generation,created_at,updated_at)
+      request_schema_version,request_hash)
       ON ordinatio_operator_action_idempotency TO ordinatio_app`);
     await pool.query(`GRANT UPDATE (state,operation_id,response_status,response_payload,operation_result_status,
       operation_result_payload,result_event_ids,claim_generation,lease_owner,lease_expires_at,available_at,blocked_after_event_sequence,updated_at)
