@@ -55,6 +55,14 @@ describe("BudgetedIntelligenceModelGateway", () => {
     const gateway = new BudgetedIntelligenceModelGateway(adapter, store, async () => policy());
     const result = await gateway.invoke(context(), "interpret_intent", { message: "start a business" });
     expect(result.output).toEqual({ status: "ready_for_objective" });
+    await expect(store.settle({
+      tenantId: "tenant-a",
+      principalId: "different-principal",
+      requestId: "request-1",
+      outcome: "succeeded",
+      actualCostMicros: 7,
+      completedAt: new Date().toISOString(),
+    })).rejects.toThrow(/does not exist for this principal/);
     expect(result.requestHash).toMatch(/^[a-f0-9]{64}$/);
     expect(result.resultHash).toMatch(/^[a-f0-9]{64}$/);
     expect(generate).toHaveBeenCalledOnce();
