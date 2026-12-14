@@ -416,6 +416,9 @@ export class Orchestrator {
         permissions,
         includeProposed: false,
       });
+      if (selection && !("factIds" in selection) && snapshot.facts.length !== 1) {
+        throw new Error("Structured Business Context selection did not resolve exactly one accessible verified fact.");
+      }
       validateContextSnapshot(snapshot, objective.tenantId);
       if (snapshot.runId !== runId) throw new Error("Resolved business context snapshot is not bound to this run.");
       objectiveWithContext = { ...objective, businessContext: snapshot };
