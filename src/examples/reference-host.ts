@@ -2,6 +2,7 @@ import type { CapabilityRegistration } from "../core/capability-registry.js";
 import type { CapabilityAdmissionStore, CapabilityAvailability } from "../core/capability-admission.js";
 import type { CapabilityConcurrencyStore } from "../core/capability-concurrency.js";
 import { BusinessContextResolver, validateBusinessContextSelection } from "../core/business-context.js";
+import type { ContextSnapshot } from "../core/business-context.js";
 import type { BusinessContextSelection, BusinessContextStore } from "../core/business-context.js";
 import type { ResourceBudgetStore, ResourceBudgetBinding } from "../core/resource-budget.js";
 import type { ExecutionStore } from "../core/execution-store.js";
@@ -24,7 +25,6 @@ import type {
   Objective,
   Planner,
   RunRecord,
-  ContextSnapshot,
 } from "../core/types.js";
 import { CapabilityRegistry } from "../core/capability-registry.js";
 import { assessIntelligencePlanFeasibility } from "../intelligence/plan-feasibility.js";
