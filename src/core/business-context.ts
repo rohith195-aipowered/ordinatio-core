@@ -216,6 +216,13 @@ export function makeContextSnapshot(
 }
 
 /** Resolves authorized business facts and persists the exact immutable context used by a task. */
+export class BusinessContextChangedError extends Error {
+  constructor() {
+    super("Business Context changed between governed planning and execution submission.");
+    this.name = "BusinessContextChangedError";
+  }
+}
+
 export function hashBusinessContextContent(
   snapshot: Pick<ContextSnapshot, "facts" | "permissions">,
 ): string {
@@ -249,7 +256,7 @@ export class BusinessContextResolver {
     if (expectedContentHash !== undefined) {
       if (!/^[0-9a-f]{64}$/.test(expectedContentHash) ||
           hashBusinessContextContent(snapshot) !== expectedContentHash) {
-        throw new Error("Business Context changed between governed planning and execution submission.");
+        throw new BusinessContextChangedError();
       }
     }
     return this.store.saveSnapshot(snapshot);
