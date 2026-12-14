@@ -194,6 +194,27 @@ export function createReferenceHost(options: ReferenceHostOptions) {
       return orchestrator.run(objective);
     },
 
+    /**
+     * Submit a prevalidated application-layer plan without invoking the host's
+     * default planner. Tenant/principal and context snapshot remain host-owned;
+     * Core revalidates the plan and applies every execution governance control.
+     */
+    async submitPlanned(
+      submission: ObjectiveSubmission,
+      plan: import("../core/types.js").ExecutionPlan,
+      selection?: BusinessContextSelection,
+    ): Promise<RunRecord> {
+      assertStarted();
+      const { businessContext: _untrustedSnapshot, ...safeSubmission } =
+        submission as ObjectiveSubmission & { businessContext?: unknown };
+      const objective: Objective = {
+        ...safeSubmission,
+        tenantId: context.tenantId,
+        requestedBy: context.principalId,
+      };
+      return orchestrator.runWithPlan(objective, plan, selection);
+    },
+
     /** Claim and resume one eligible interrupted run; null means no work is ready. */
     async executeNext(): Promise<RunRecord | null> {
       assertStarted();
