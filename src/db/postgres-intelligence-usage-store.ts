@@ -68,7 +68,10 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
     if (!Number.isSafeInteger(request.reservedCostMicros) || request.reservedCostMicros <= 0 ||
         !Number.isSafeInteger(request.maxRequests) || request.maxRequests <= 0 ||
         !Number.isSafeInteger(request.maxCostMicros) || request.maxCostMicros <= 0 ||
-        request.reservedCostMicros > request.maxCostMicros) {
+        !Number.isSafeInteger(request.tenantMaxRequests) || request.tenantMaxRequests <= 0 ||
+        !Number.isSafeInteger(request.tenantMaxCostMicros) || request.tenantMaxCostMicros <= 0 ||
+        request.reservedCostMicros > request.maxCostMicros ||
+        request.reservedCostMicros > request.tenantMaxCostMicros) {
       throw new Error("Intelligence budget reservation contains invalid numeric limits.");
     }
     const reservedEvent: IntelligenceAuditEvent = {
