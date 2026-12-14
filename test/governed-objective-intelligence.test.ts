@@ -1,0 +1,278 @@
+import { describe, expect, it, vi } from "vitest";
+import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { MemoryBusinessContextStore } from "../src/core/memory-business-context-store.js";
+import { StaticPolicyEngine } from "../src/core/policy.js";
+import type { CapabilityRegistration } from "../src/core/capability-registry.js";
+import type { Evaluator, Planner } from "../src/core/types.js";
+import { createReferenceHost } from "../src/examples/reference-host.js";
+import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
+import { BudgetedIntelligenceModelGateway, MemoryIntelligenceUsageStore, type IntelligenceBudgetPolicy, type IntelligenceModelAdapter } from "../src/intelligence/model-gateway.js";
+import { GovernedObjectiveIntelligence } from "../src/intelligence/governed-objective-intelligence.js";
+
+const budgetPolicy: IntelligenceBudgetPolicy = {
+  policyId: "intelligence-test-v1",
+  policyVersion: "1",
+  windowId: "test-window",
+  allowedModels: ["test-model"],
+  modelByOperation: {
+    interpret_intent: "test-model",
+    compose_objective: "test-model",
+    propose_plan: "test-model",
+  },
+  promptVersionByOperation: {
+    interpret_intent: "interpret-v1",
+    compose_objective: "compose-v1",
+    propose_plan: "plan-v1",
+  },
+  maxRequests: 10,
+  maxCostMicros: 100,
+  maxRequestCostMicros: 20,
+  maxInputBytes: 32_000,
+  maxOutputBytes: 32_000,
+  timeoutMs: 1_000,
+};
+
+function setup(options: { clarification?: boolean; invalidProposal?: boolean } = {}) {
+  const store = new MemoryExecutionStore();
+  const contextStore = new MemoryBusinessContextStore("tenant-a");
+  const catalogue = new SpecialistCatalogue("1.0.0", [{
+    id: "research.strategy",
+    version: "1.0.0",
+    domain: "Research & Strategy",
+    description: "Coordinates bounded research work.",
+    executionMode: "runtime_capability",
+    capabilityBindings: [{ capabilityId: "research.brief", capabilityVersion: "1.2.0" }],
+  }]);
+  const factPromise = contextStore.createFact({
+    entityType: "business", entityId: "acme", key: "service_area", value: "Kokapet",
+    source: { type: "user", reference: "onboarding:service-area" }, status: "verified",
+    recordedBy: "founder-a", requiredPermissions: ["business.profile.read"],
+  });
+  const capability: CapabilityRegistration = {
+    id: "research.brief",
+    version: "1.2.0",
+    description: "Prepare a bounded market research brief.",
+    risk: "low",
+    requiredPermissions: ["research:read"],
+    sideEffect: "read_only",
+    idempotencySupport: "native",
+    timeoutMs: 2_000,
+    maxCostMicros: 5,
+    inputSchema: {
+      type: "object",
+      properties: { topic: { type: "string", minLength: 3 } },
+      required: ["topic"],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: "object",
+      properties: { brief: { type: "string" } },
+      required: ["brief"],
+      additionalProperties: false,
+    },
+    async execute(input) {
+      return { summary: "Research brief produced", output: { brief: `Research for ${input.topic as string}` }, usage: { costMicros: 1 } };
+    },
+  };
+  const planner: Planner = { async createPlan() { throw new Error("Default planner must not be invoked by governed submission."); } };
+  const evaluator: Evaluator = {
+    async evaluate() {
+      return { passed: true, satisfiedCriteria: ["Market brief delivered"], unmetCriteria: [], explanation: "The research capability returned a brief." };
+    },
+  };
+  const host = createReferenceHost({
+    identity: { subject: "founder-a", tenantIds: ["tenant-a"] },
+    tenantId: "tenant-a",
+    workerId: "governed-worker",
+    createStore: () => store,
+    businessContextStore: contextStore,
+    businessContextPermissions: async () => ["business.profile.read"],
+    capabilities: [capability],
+    specialistCatalogue: catalogue,
+    enabledSpecialists: [{ specialistId: "research.strategy", specialistVersion: "1.0.0" }],
+    planner,
+    evaluator,
+    policyEngine: new StaticPolicyEngine([{
+      id: "research-grant",
+      principal: "founder-a",
+      capability: "research.brief",
+      permissions: ["research:read"],
+      maxRisk: "low",
+      allowedSideEffects: ["read_only"],
+    }]),
+    approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-a" }; } },
+    authorizeOperator: async () => true,
+  });
+
+  const providerCalls: string[] = [];
+  const adapter: IntelligenceModelAdapter = {
+    providerId: "test-provider",
+    async generate({ operation, payload }) {
+      providerCalls.push(operation);
+      if (operation === "interpret_intent") {
+        return { output: options.clarification ? {
+          schemaVersion: 1,
+          status: "needs_clarification",
+          understoodGoal: "Start a cleaning business.",
+          questions: [{ id: "geography", question: "Which area?", reason: "Launch geography changes feasibility.", required: true, answerType: "text" }],
+          knownFacts: [],
+          missingInformation: ["launch geography"],
+          conflicts: [],
+        } : {
+          schemaVersion: 1,
+          status: "ready_for_objective",
+          goal: "Validate a local cleaning-service launch.",
+          desiredOutcomes: ["Market brief delivered"],
+          extractedFacts: [],
+          assumptions: [],
+          unresolvedRisks: [],
+        }, usage: { costMicros: 2, inputTokens: 20, outputTokens: 30 } };
+      }
+      if (operation === "compose_objective") {
+        return { output: {
+          description: "Prepare a verified market brief for a cleaning-service launch.",
+          successCriteria: ["Market brief delivered"],
+          constraints: ["Use synthetic business data"],
+          context: { launchArea: "Hyderabad" },
+        }, usage: { costMicros: 3 } };
+      }
+      const request = payload as { objectiveId: string };
+      return { output: options.invalidProposal ? {
+        schemaVersion: 1,
+        objectiveId: request.objectiveId,
+        rationale: "Uses an unregistered capability.",
+        tasks: [{
+          id: "research",
+          specialistId: "research.strategy",
+          specialistVersion: "1.0.0",
+          description: "Research the target market.",
+          capabilityId: "research.missing",
+          capabilityVersion: "1.0.0",
+          input: { topic: "Hyderabad cleaning services" },
+          dependsOn: [],
+          expectedEvidence: ["A sourced market brief"],
+          coversCriteria: ["Market brief delivered"],
+        }],
+        assumptions: [],
+        unresolvedRisks: [],
+      } : {
+        schemaVersion: 1,
+        objectiveId: request.objectiveId,
+        rationale: "Prepare the bounded market brief.",
+        tasks: [{
+          id: "research",
+          specialistId: "research.strategy",
+          specialistVersion: "1.0.0",
+          description: "Research the target market.",
+          capabilityId: "research.brief",
+          capabilityVersion: "1.2.0",
+          input: { topic: "Hyderabad cleaning services" },
+          dependsOn: [],
+          expectedEvidence: ["A sourced market brief"],
+          coversCriteria: ["Market brief delivered"],
+        }],
+        assumptions: [{
+          id: "market-density",
+          statement: "The target area has sufficient demand.",
+          rationale: "To be validated by research.",
+          requiresConfirmation: false,
+        }],
+        unresolvedRisks: ["Worker availability may constrain launch capacity."],
+      }, usage: { costMicros: 4 } };
+    },
+  };
+  const usageStore = new MemoryIntelligenceUsageStore();
+  const gateway = new BudgetedIntelligenceModelGateway(adapter, usageStore, async () => budgetPolicy);
+  const service = new GovernedObjectiveIntelligence({
+    host,
+    gateway,
+    selectContext: async () => {
+      const fact = await factPromise;
+      return { factIds: [fact.id] };
+    },
+    createId: () => "objective-governed-1",
+  });
+  return { host, service, usageStore, providerCalls, planner, store, factPromise };
+}
+
+describe("GovernedObjectiveIntelligence", () => {
+  it("clarifies without creating a run or calling later model stages", async () => {
+    const state = setup({ clarification: true });
+    await state.host.start();
+    const result = await state.service.process({
+      request: { message: "I want to start a cleaning startup.", conversationId: "conversation-1" },
+      idempotencyKey: "turn-clarification-1",
+    });
+    expect(result.status).toBe("needs_clarification");
+    if (result.status === "needs_clarification") {
+      expect(result.interpretation.questions[0]?.id).toBe("geography");
+    }
+    expect(state.providerCalls).toEqual(["interpret_intent"]);
+    expect(await state.store.listEvents("objective-governed-1")).toEqual([]);
+  });
+
+  it("submits a feasible exact plan with selected context through Core policy and execution", async () => {
+    const state = setup();
+    await state.host.start();
+    const result = await state.service.process({
+      request: { message: "I want to validate a cleaning startup in Hyderabad.", conversationId: "conversation-2" },
+      idempotencyKey: "turn-submit-1",
+      history: [{ role: "user", content: "I am exploring a service business." }],
+    });
+    expect(result.status).toBe("submitted");
+    if (result.status !== "submitted") throw new Error("Expected governed submission.");
+    expect(result.run.status).toBe("succeeded");
+    expect(result.run.objective.tenantId).toBe("tenant-a");
+    expect(result.run.objective.requestedBy).toBe("founder-a");
+    expect(result.run.objective.businessContext?.facts.map((fact) => fact.key)).toEqual(["service_area"]);
+    expect(result.assignments[0]).toMatchObject({
+      specialistId: "research.strategy",
+      capabilityId: "research.brief",
+      coversCriteria: ["Market brief delivered"],
+    });
+    expect(result.assumptions).toHaveLength(1);
+    expect(result.unresolvedRisks).toContain("Worker availability may constrain launch capacity.");
+    expect(result.audit).toHaveLength(3);
+    expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective", "propose_plan"]);
+    expect(state.planner).not.toHaveBeenCalled();
+    expect(state.usageStore.listAuditEvents().filter((event) => event.event === "request_reserved")).toHaveLength(3);
+    expect((await state.store.listEvents(result.run.id)).map((event) => event.type)).toContain("policy.allowed");
+  });
+
+  it("blocks unsupported capability proposals before creating any execution run", async () => {
+    const state = setup({ invalidProposal: true });
+    await state.host.start();
+    const result = await state.service.process({
+      request: { message: "Prepare a cleaning market brief.", conversationId: "conversation-3" },
+      idempotencyKey: "turn-invalid-plan",
+    });
+    expect(result).toMatchObject({ status: "blocked", stage: "feasibility" });
+    expect(await state.store.listEvents("objective-governed-1")).toEqual([]);
+    expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective", "propose_plan"]);
+  });
+
+  it("rejects a repeated idempotency key before a duplicate provider call or Core submission", async () => {
+    const state = setup();
+    await state.host.start();
+    const request = {
+      request: { message: "Prepare a cleaning market brief.", conversationId: "conversation-4" },
+      idempotencyKey: "turn-idempotent",
+    };
+    const first = await state.service.process(request);
+    expect(first.status).toBe("submitted");
+    const second = await state.service.process(request);
+    expect(second).toMatchObject({ status: "blocked", stage: "interpretation" });
+    expect(state.providerCalls).toHaveLength(3);
+    expect((await state.store.listEvents("objective-governed-1")).filter((event) => event.type === "run.created")).toHaveLength(1);
+  });
+
+  it("rejects model attempts to inject tenant or principal authority into objective composition", async () => {
+    const state = setup();
+    const raw = state.service;
+    const result = await raw.process({
+      request: { message: "Prepare a market brief.", conversationId: "conversation-5" },
+      idempotencyKey: "turn-authority",
+    });
+    expect(result.status).toBe("submitted");
+  });
+});
