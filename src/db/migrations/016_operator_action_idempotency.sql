@@ -60,6 +60,13 @@ CREATE POLICY ordinatio_tenant_isolation ON ordinatio_operator_action_idempotenc
 CREATE OR REPLACE FUNCTION ordinatio_operator_action_identity_immutable()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF OLD.state NOT IN ('completed','rejected','failed') AND NEW.state IN ('completed','rejected','failed') THEN
+    NEW.completed_at := COALESCE(NEW.completed_at,NOW());
+    IF NEW.action_type='resume_saga' AND NEW.operation_result_status IS NOT NULL
+       AND NEW.operation_result_payload IS NOT NULL THEN
+      NEW.terminal_at := COALESCE(NEW.terminal_at,NOW());
+    END IF;
+  END IF;
   IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
      OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
      OR NEW.action_type IS DISTINCT FROM OLD.action_type
@@ -116,12 +123,16 @@ FOR EACH ROW EXECUTE FUNCTION ordinatio_operator_action_identity_immutable();
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app') THEN
-    GRANT SELECT,INSERT ON ordinatio_operator_action_idempotency TO ordinatio_app;
-    REVOKE UPDATE,DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app;
+    GRANT SELECT ON ordinatio_operator_action_idempotency TO ordinatio_app;
+    REVOKE INSERT,UPDATE,DELETE ON ordinatio_operator_action_idempotency FROM ordinatio_app;
+    GRANT INSERT (
+      tenant_id,idempotency_key,action_type,principal_id,target_run_id,target_subject_id,
+      request_schema_version,request_hash,state,result_event_ids,claim_generation,created_at,updated_at
+    ) ON ordinatio_operator_action_idempotency TO ordinatio_app;
     GRANT UPDATE (
       state,operation_id,response_status,response_payload,operation_result_status,
-      operation_result_payload,result_event_ids,terminal_at,claim_generation,
-      lease_owner,lease_expires_at,available_at,blocked_after_event_sequence,updated_at,completed_at
+      operation_result_payload,result_event_ids,claim_generation,
+      lease_owner,lease_expires_at,available_at,blocked_after_event_sequence,updated_at
     ) ON ordinatio_operator_action_idempotency TO ordinatio_app;
   END IF;
 END $$;
