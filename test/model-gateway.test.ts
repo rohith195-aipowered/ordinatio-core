@@ -58,6 +58,10 @@ describe("BudgetedIntelligenceModelGateway", () => {
     expect(result.requestHash).toMatch(/^[a-f0-9]{64}$/);
     expect(result.resultHash).toMatch(/^[a-f0-9]{64}$/);
     expect(generate).toHaveBeenCalledOnce();
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({
+      maxOutputTokens: 2_000,
+      maxCostMicros: 25,
+    }));
     const events = store.listAuditEvents("tenant-a");
     expect(events.map((event) => event.event)).toEqual(["request_reserved", "request_settled"]);
     expect(events[0]).toMatchObject({
