@@ -36,9 +36,9 @@ CREATE TABLE IF NOT EXISTS ordinatio_operator_action_idempotency (
   CHECK (state <> 'in_progress' OR
     (action_type='resume_saga' AND operation_id IS NOT NULL AND response_status IS NOT NULL AND response_payload IS NOT NULL)),
   CHECK (state NOT IN ('completed','rejected','failed') OR
-    (terminal_at IS NOT NULL AND completed_at IS NOT NULL AND response_status IS NOT NULL
+    (completed_at IS NOT NULL AND response_status IS NOT NULL
       AND (response_payload IS NOT NULL OR response_redacted_at IS NOT NULL))),
-  CHECK ((state IN ('completed','rejected','failed')) = (terminal_at IS NOT NULL)),
+  CHECK (terminal_at IS NULL OR state IN ('completed','rejected','failed')),
   CHECK (response_redacted_at IS NULL OR (response_payload IS NULL AND state IN ('completed','rejected','failed')))
 );
 
