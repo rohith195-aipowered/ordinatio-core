@@ -33,6 +33,7 @@ export interface IntelligenceBudgetPolicy {
   maxRequestCostMicros: number;
   maxInputBytes: number;
   maxOutputBytes: number;
+  maxOutputTokens: number;
   timeoutMs: number;
 }
 
@@ -50,6 +51,8 @@ export interface IntelligenceModelAdapter {
     model: string;
     promptVersion: string;
     payload: unknown;
+    maxOutputTokens: number;
+    maxCostMicros: number;
     signal: AbortSignal;
   }): Promise<{ output: unknown; usage?: IntelligenceModelUsage }>;
 }
@@ -191,6 +194,7 @@ function validatePolicy(policy: IntelligenceBudgetPolicy): void {
   requireSafeInteger(policy.maxRequestCostMicros, "Intelligence maxRequestCostMicros", 1);
   requireSafeInteger(policy.maxInputBytes, "Intelligence maxInputBytes", 1);
   requireSafeInteger(policy.maxOutputBytes, "Intelligence maxOutputBytes", 1);
+  requireSafeInteger(policy.maxOutputTokens, "Intelligence maxOutputTokens", 1);
   requireSafeInteger(policy.timeoutMs, "Intelligence timeoutMs", 1);
   if (policy.maxRequestCostMicros > policy.maxCostMicros) {
     throw new Error("Per-request intelligence reservation cannot exceed the total window budget.");
@@ -397,6 +401,8 @@ export class BudgetedIntelligenceModelGateway {
           model,
           promptVersion,
           payload: cloneAndFreezeJson(payload),
+          maxOutputTokens: policy.maxOutputTokens,
+          maxCostMicros: policy.maxRequestCostMicros,
           signal: controller.signal,
         }),
         timeoutPromise,
