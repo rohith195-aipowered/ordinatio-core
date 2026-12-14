@@ -97,7 +97,7 @@ export class PostgresOperatorActionLedger {
     const updated = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
        SET state=$3,response_status=$4,response_payload=$5::jsonb,result_event_ids=$6::jsonb,
-           completed_at=NOW(),available_at=NULL,blocked_after_event_sequence=NULL,updated_at=NOW()
+           available_at=NULL,blocked_after_event_sequence=NULL,updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND state IN ('accepted','in_progress')
          AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
@@ -254,7 +254,7 @@ export class PostgresOperatorActionLedger {
     const result = await client.query(
       `UPDATE ordinatio_operator_action_idempotency
        SET state=$5,operation_result_status=$6,operation_result_payload=$7::jsonb,result_event_ids=result_event_ids || $8::jsonb,
-           completed_at=NOW(),terminal_at=NOW(),lease_owner=NULL,lease_expires_at=NULL,available_at=NULL,blocked_after_event_sequence=NULL,updated_at=NOW()
+           lease_owner=NULL,lease_expires_at=NULL,available_at=NULL,blocked_after_event_sequence=NULL,updated_at=NOW()
        WHERE tenant_id=$1 AND idempotency_key=$2 AND lease_owner=$3 AND claim_generation=$4
          AND state='in_progress' AND lease_expires_at>NOW() AND response_redacted_at IS NULL
        RETURNING idempotency_key`,
