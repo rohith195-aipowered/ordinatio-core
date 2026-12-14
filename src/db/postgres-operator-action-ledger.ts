@@ -165,13 +165,13 @@ export class PostgresOperatorActionLedger {
              SELECT 1 FROM ordinatio_execution_events event
              WHERE event.tenant_id=action.tenant_id AND event.run_id=action.target_run_id
                AND event.sequence>$5
-               AND event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized')
+               AND (event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized') OR (event.event_type='saga.completed' AND event.payload->>'operationId'=action.operation_id))
            ) THEN NOW() ELSE NULL END,
            blocked_after_event_sequence=CASE WHEN EXISTS(
              SELECT 1 FROM ordinatio_execution_events event
              WHERE event.tenant_id=action.tenant_id AND event.run_id=action.target_run_id
                AND event.sequence>$5
-               AND event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized')
+               AND (event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized') OR (event.event_type='saga.completed' AND event.payload->>'operationId'=action.operation_id))
            ) THEN NULL ELSE $5 END,
            updated_at=NOW()
        WHERE action.tenant_id=$1 AND action.idempotency_key=$2 AND action.lease_owner=$3
@@ -202,7 +202,7 @@ export class PostgresOperatorActionLedger {
            SELECT 1 FROM ordinatio_execution_events event
            WHERE event.tenant_id=action.tenant_id AND event.run_id=action.target_run_id
              AND event.sequence>action.blocked_after_event_sequence
-             AND event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized')
+             AND (event.event_type IN ('operator.saga_resume_requested','saga.compensation.reconciled','saga.compensation.retry_authorized') OR (event.event_type='saga.completed' AND event.payload->>'operationId'=action.operation_id))
          )
        RETURNING action.operation_id`,
       [this.tenantId,runId],
