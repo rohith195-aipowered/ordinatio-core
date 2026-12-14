@@ -61,7 +61,8 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
     requireString(request.requestId, "Intelligence requestId");
     if (!Number.isSafeInteger(request.reservedCostMicros) || request.reservedCostMicros <= 0 ||
         !Number.isSafeInteger(request.maxRequests) || request.maxRequests <= 0 ||
-        !Number.isSafeInteger(request.maxCostMicros) || request.maxCostMicros <= 0) {
+        !Number.isSafeInteger(request.maxCostMicros) || request.maxCostMicros <= 0 ||
+        request.reservedCostMicros > request.maxCostMicros) {
       throw new Error("Intelligence budget reservation contains invalid numeric limits.");
     }
     const reservedEvent: IntelligenceAuditEvent = {
@@ -114,14 +115,6 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         throw new Error("Intelligence spend ceiling would be exceeded by this request.");
       }
       await client.query(
-        `UPDATE ordinatio_intelligence_budget_windows
-         SET request_count=request_count+1,
-             reserved_cost_micros=reserved_cost_micros+$4,
-             updated_at=NOW()
-         WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3`,
-        [this.tenantId, request.principalId, request.windowId, request.reservedCostMicros],
-      );
-      await client.query(
         `INSERT INTO ordinatio_intelligence_requests
          (tenant_id,request_id,principal_id,correlation_id,window_id,operation,provider,model,
           prompt_version,policy_id,policy_version,request_hash,input_bytes,reserved_cost_micros,created_at)
@@ -129,6 +122,14 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         [this.tenantId, request.requestId, request.principalId, request.correlationId, request.windowId,
           request.operation, request.provider, request.model, request.promptVersion, request.policyId,
           request.policyVersion, request.requestHash, request.inputBytes, request.reservedCostMicros, request.createdAt],
+      );
+      await client.query(
+        `UPDATE ordinatio_intelligence_budget_windows
+         SET request_count=request_count+1,
+             reserved_cost_micros=reserved_cost_micros+$4,
+             updated_at=NOW()
+         WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3`,
+        [this.tenantId, request.principalId, request.windowId, request.reservedCostMicros],
       );
       await client.query(
         `INSERT INTO ordinatio_intelligence_audit_events
@@ -161,7 +162,7 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
          FROM ordinatio_intelligence_budget_windows
          WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3
          FOR UPDATE`,
-        [this.tenantId, request.principal_id, request.window_id],
+        [this.tenantId, requestIdentity.principal_id, requestIdentity.window_id],
       );
       const budget = window.rows[0];
       if (!budget) throw new Error("Intelligence budget window is missing during settlement.");
@@ -194,14 +195,6 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       const reserved = integer(budget.reserved_cost_micros, "reserved_cost_micros");
       if (reserved < reservation) throw new Error("Intelligence reserved-cost ledger is inconsistent.");
       await client.query(
-        `UPDATE ordinatio_intelligence_budget_windows
-         SET reserved_cost_micros=reserved_cost_micros-$4,
-             settled_cost_micros=settled_cost_micros+$5,
-             updated_at=NOW()
-         WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3`,
-        [this.tenantId, request.principal_id, request.window_id, reservation, settlement.actualCostMicros],
-      );
-      await client.query(
         `UPDATE ordinatio_intelligence_requests
          SET state='settled',outcome=$3,actual_cost_micros=$4,output_hash=$5,
              output_bytes=$6,input_tokens=$7,output_tokens=$8,completed_at=$9
@@ -209,6 +202,14 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         [this.tenantId, settlement.requestId, settlement.outcome, settlement.actualCostMicros,
           settlement.outputHash ?? null, settlement.outputBytes ?? null, settlement.inputTokens ?? null,
           settlement.outputTokens ?? null, settlement.completedAt],
+      );
+      await client.query(
+        `UPDATE ordinatio_intelligence_budget_windows
+         SET reserved_cost_micros=reserved_cost_micros-$4,
+             settled_cost_micros=settled_cost_micros+$5,
+             updated_at=NOW()
+         WHERE tenant_id=$1 AND principal_id=$2 AND window_id=$3`,
+        [this.tenantId, request.principal_id, request.window_id, reservation, settlement.actualCostMicros],
       );
       const event: IntelligenceAuditEvent = {
         event: "request_settled",
