@@ -280,4 +280,24 @@ describe("intelligence plan feasibility", () => {
     })).toThrow();
     expect(getterCalled).toBe(false);
   });
+  it("rejects stale capability bindings anywhere in the static catalogue", () => {
+    const state = setup([
+      specialist(),
+      specialist({
+        id: "operations.coordination",
+        version: "1.0.0",
+        domain: "Business Operations",
+        description: "Coordinates bounded workforce operations.",
+        capabilityBindings: [{ capabilityId: "operations.schedule", capabilityVersion: "3.0.0" }],
+      }),
+    ]);
+    expect(() => assessIntelligencePlanFeasibility({
+      proposal: proposal(),
+      expectedObjectiveId: "objective-1",
+      catalogue: state.catalogue,
+      capabilityRegistry: state.registry,
+      enabledSpecialists: state.enabledSpecialists,
+    })).toThrow(/operations.schedule@3.0.0 is not registered/);
+  });
+
 });
