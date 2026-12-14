@@ -224,9 +224,10 @@ export class BusinessContextChangedError extends Error {
 }
 
 export function hashBusinessContextContent(
-  snapshot: Pick<ContextSnapshot, "facts" | "permissions">,
+  snapshot: Pick<ContextSnapshot, "tenantId" | "facts" | "permissions">,
 ): string {
   return createHash("sha256").update(canonicalJson({
+    tenantId: snapshot.tenantId,
     facts: snapshot.facts,
     permissions: [...snapshot.permissions].sort(),
   })).digest("hex");
