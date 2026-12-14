@@ -6,7 +6,7 @@ import {
   validateIntentInterpretation,
 } from "../src/intelligence/intent-validation.js";
 
-const validClarification = () => ({
+const validClarification = (): Record<string, any> => ({
   schemaVersion: 1 as const,
   status: "needs_clarification" as const,
   understoodGoal: "Start a cleaning services business.",
