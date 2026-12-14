@@ -219,7 +219,7 @@ function setup(options: {
     },
     createId: () => "objective-governed-1",
   });
-  return { host, service, usageStore, providerCalls, observedContextFacts, planner, store, factPromise };
+  return { host, service, usageStore, providerCalls, observedContextFacts, planner, store, contextStore, factPromise };
 }
 
 describe("GovernedObjectiveIntelligence", () => {
@@ -285,6 +285,7 @@ describe("GovernedObjectiveIntelligence", () => {
   it("blocks submission when Business Context changes after model planning but before Core snapshot persistence", async () => {
     const state = setup({ mutateContextDuringPlanning: true });
     const createRun = vi.spyOn(state.store, "createRun");
+    const saveSnapshot = vi.spyOn(state.contextStore, "saveSnapshot");
     await state.host.start();
     const result = await state.service.process({
       request: { message: "Prepare a market brief for my cleaning business.", conversationId: "conversation-stale-context" },
@@ -296,6 +297,7 @@ describe("GovernedObjectiveIntelligence", () => {
       reason: "Business Context changed between governed planning and execution submission.",
     });
     expect(createRun).not.toHaveBeenCalled();
+    expect(saveSnapshot).not.toHaveBeenCalled();
   });
 
   it("blocks unsupported capability proposals before creating any execution run", async () => {
