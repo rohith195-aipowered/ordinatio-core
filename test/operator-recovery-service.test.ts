@@ -25,6 +25,18 @@ function createService(authorized = true, claimResult: unknown = { kind: "claime
   const ledger = {
     tenantId: "tenant-a",
     claim: vi.fn(async () => claimResult),
+    getOperation: vi.fn(async () => ({
+      operationId: "223e4567-e89b-42d3-a456-426614174000",
+      actionType: "resume_saga" as const,
+      targetRunId: "run-a",
+      state: "completed" as const,
+      responsePayload: { action: "resume_saga", operationId: "223e4567-e89b-42d3-a456-426614174000", runId: "run-a", state: "accepted" },
+      responseStatus: 202,
+      operationResultStatus: 200,
+      operationResultPayload: { state: "completed" },
+      resultEventIds: ["event-a"],
+      availableAt: null,
+    })),
     acceptOperation: vi.fn(async () => undefined),
     complete: vi.fn(async () => undefined),
     lockParkedOperationsForRun: vi.fn(async () => undefined),
@@ -41,6 +53,29 @@ function createService(authorized = true, claimResult: unknown = { kind: "claime
 }
 
 describe("OperatorRecoveryService saga resume admission", () => {
+  it("authorizes operation status against the operation's owning run", async () => {
+    const { service, ledger, authorizer } = createService();
+    const result = await service.getSagaResumeOperationStatus(context, "223e4567-e89b-42d3-a456-426614174000");
+    expect(result).toMatchObject({ operationId: "223e4567-e89b-42d3-a456-426614174000", runId: "run-a", state: "completed" });
+    expect(ledger.getOperation).toHaveBeenCalledTimes(1);
+    expect(authorizer.authorize).toHaveBeenCalledWith(context, "saga.resume", { runId: "run-a" });
+  });
+
+  it("denies operation status when the operator lacks access to its owning run", async () => {
+    const { service, ledger, authorizer } = createService(false);
+    await expect(service.getSagaResumeOperationStatus(context, "223e4567-e89b-42d3-a456-426614174000"))
+      .rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(ledger.getOperation).toHaveBeenCalledTimes(1);
+    expect(authorizer.authorize).toHaveBeenCalledWith(context, "saga.resume", { runId: "run-a" });
+  });
+
+  it("does not invoke resource authorization or disclose status for a missing operation", async () => {
+    const { service, ledger, authorizer } = createService();
+    ledger.getOperation.mockResolvedValueOnce(null);
+    await expect(service.getSagaResumeOperationStatus(context, "missing-operation"))
+      .rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+    expect(authorizer.authorize).not.toHaveBeenCalled();
+  });
   it("rejects a recovery projection store configured for another tenant", () => {
     const { execution, ledger, authorizer } = createService();
     const crossTenantProjection = { tenantId: "tenant-b" };
