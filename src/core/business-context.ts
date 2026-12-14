@@ -216,21 +216,42 @@ export function makeContextSnapshot(
 }
 
 /** Resolves authorized business facts and persists the exact immutable context used by a task. */
+export function hashBusinessContextContent(
+  snapshot: Pick<ContextSnapshot, "facts" | "permissions">,
+): string {
+  return createHash("sha256").update(canonicalJson({
+    facts: snapshot.facts,
+    permissions: [...snapshot.permissions].sort(),
+  })).digest("hex");
+}
+
 export class BusinessContextResolver {
   constructor(private readonly store: BusinessContextStore, private readonly createId: () => string = randomUUID) {}
 
-  async resolve(query: ContextSnapshotQuery = {}): Promise<ContextSnapshot> {
+  /** Resolve authorized facts without persisting a run snapshot. */
+  async preview(query: ContextSnapshotQuery = {}): Promise<ContextSnapshot> {
     const facts = await this.store.listFacts(query);
     if (query.factIds) {
       const found = new Set(facts.map((fact) => fact.id));
       const missing = query.factIds.filter((id) => !found.has(id));
       if (missing.length) throw new Error("One or more requested facts are missing, rejected, or inaccessible.");
     }
-    const snapshot = makeContextSnapshot(this.store.tenantId, facts, {
+    return makeContextSnapshot(this.store.tenantId, facts, {
       id: this.createId(),
       permissions: query.permissions ?? [],
       ...(query.runId ? { runId: query.runId } : {}),
     });
+  }
+
+  /** Re-resolve facts, optionally compare them to planning-time content, then persist. */
+  async resolve(query: ContextSnapshotQuery = {}, expectedContentHash?: string): Promise<ContextSnapshot> {
+    const snapshot = await this.preview(query);
+    if (expectedContentHash !== undefined) {
+      if (!/^[0-9a-f]{64}$/.test(expectedContentHash) ||
+          hashBusinessContextContent(snapshot) !== expectedContentHash) {
+        throw new Error("Business Context changed between governed planning and execution submission.");
+      }
+    }
     return this.store.saveSnapshot(snapshot);
   }
 }
