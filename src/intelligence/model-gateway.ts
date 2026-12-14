@@ -122,6 +122,27 @@ export class IntelligenceBudgetExceededError extends Error {
   }
 }
 
+export class DuplicateIntelligenceRequestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DuplicateIntelligenceRequestError";
+  }
+}
+
+export class IntelligenceBudgetPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IntelligenceBudgetPolicyError";
+  }
+}
+
+export class IntelligenceProviderCallError extends Error {
+  constructor(message = "Intelligence provider request failed.") {
+    super(message);
+    this.name = "IntelligenceProviderCallError";
+  }
+}
+
 export class IntelligenceModelTimeoutError extends Error {
   constructor(message: string) {
     super(message);
@@ -205,7 +226,7 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
 
   async reserve(request: IntelligenceRequestReservation): Promise<void> {
     const key = requestKey(request.tenantId, request.requestId);
-    if (this.requests.has(key)) throw new Error("Intelligence request id has already been used; provider replay is forbidden.");
+    if (this.requests.has(key)) throw new DuplicateIntelligenceRequestError("Intelligence request id has already been used; provider replay is forbidden.");
     const windowKey = `${request.tenantId}\u0000${request.principalId}\u0000${request.windowId}`;
     let window = this.windows.get(windowKey);
     if (!window) {
@@ -222,7 +243,7 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
     }
     if (window.policyId !== request.policyId || window.policyVersion !== request.policyVersion ||
         window.maxRequests !== request.maxRequests || window.maxCostMicros !== request.maxCostMicros) {
-      throw new Error("Intelligence budget policy changed inside an existing billing window.");
+      throw new IntelligenceBudgetPolicyError("Intelligence budget policy changed inside an existing billing window.");
     }
     if (window.requestCount + 1 > window.maxRequests) {
       throw new IntelligenceBudgetExceededError("Intelligence request quota is exhausted for this billing window.");
@@ -332,7 +353,8 @@ export class BudgetedIntelligenceModelGateway {
     if (inputBytes > policy.maxInputBytes) throw new Error("Intelligence model input exceeds the configured byte limit.");
     const requestHash = sha256(canonicalJson({ operation, model, promptVersion, payload }));
     const createdAt = this.now().toISOString();
-    await this.usageStore.reserve({
+    try {
+      await this.usageStore.reserve({
       ...context,
       operation,
       provider: this.adapter.providerId,
@@ -347,7 +369,14 @@ export class BudgetedIntelligenceModelGateway {
       maxRequests: policy.maxRequests,
       maxCostMicros: policy.maxCostMicros,
       createdAt,
-    });
+      });
+    } catch (error) {
+      if (error instanceof IntelligenceBudgetExceededError ||
+          error instanceof IntelligenceBudgetPolicyError ||
+          error instanceof DuplicateIntelligenceRequestError ||
+          error instanceof IntelligenceAuditPersistenceError) throw error;
+      throw new IntelligenceAuditPersistenceError("Intelligence budget reservation and audit persistence failed.");
+    }
 
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -380,11 +409,10 @@ export class BudgetedIntelligenceModelGateway {
           completedAt: this.now().toISOString(),
         });
       } catch (settlementError) {
-        throw new IntelligenceAuditPersistenceError(
-          `Provider call failed and conservative budget settlement could not be persisted: ${settlementError instanceof Error ? settlementError.message : String(settlementError)}`,
-        );
+        throw new IntelligenceAuditPersistenceError("Provider call failed and conservative budget settlement could not be confirmed.");
       }
-      throw error;
+      if (timedOut) throw error;
+      throw new IntelligenceProviderCallError();
     } finally {
       if (timeout) clearTimeout(timeout);
     }
@@ -394,13 +422,17 @@ export class BudgetedIntelligenceModelGateway {
       encodedOutput = canonicalJson(providerResult.output);
     } catch (error) {
       const actualCost = providerResult.usage?.costMicros ?? policy.maxRequestCostMicros;
-      await this.usageStore.settle({
+      try {
+        await this.usageStore.settle({
         tenantId: context.tenantId,
         requestId: context.requestId,
         outcome: "invalid_output",
         actualCostMicros: Number.isSafeInteger(actualCost) && actualCost >= 0 ? actualCost : policy.maxRequestCostMicros,
         completedAt: this.now().toISOString(),
-      });
+        });
+      } catch {
+        throw new IntelligenceAuditPersistenceError("Invalid provider output was received but its usage settlement could not be confirmed.");
+      }
       throw new Error(`Intelligence provider returned non-JSON output: ${error instanceof Error ? error.message : String(error)}`);
     }
     const outputBytes = Buffer.byteLength(encodedOutput, "utf8");
@@ -415,17 +447,21 @@ export class BudgetedIntelligenceModelGateway {
     const outcome: IntelligenceCallOutcome = !outputValid
       ? "invalid_output"
       : actualCost > policy.maxRequestCostMicros ? "budget_overrun" : "succeeded";
-    await this.usageStore.settle({
-      tenantId: context.tenantId,
-      requestId: context.requestId,
-      outcome,
-      actualCostMicros: validUsage ? actualCost : policy.maxRequestCostMicros,
-      outputHash: resultHash,
-      outputBytes,
-      ...(usage?.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
-      ...(usage?.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
-      completedAt: this.now().toISOString(),
-    });
+    try {
+      await this.usageStore.settle({
+        tenantId: context.tenantId,
+        requestId: context.requestId,
+        outcome,
+        actualCostMicros: validUsage ? actualCost : policy.maxRequestCostMicros,
+        outputHash: resultHash,
+        outputBytes,
+        ...(usage?.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+        ...(usage?.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+        completedAt: this.now().toISOString(),
+      });
+    } catch {
+      throw new IntelligenceAuditPersistenceError("Model usage was returned but its audit settlement could not be confirmed.");
+    }
     if (!outputValid) {
       throw new Error(outputBytes > policy.maxOutputBytes
         ? "Intelligence provider output exceeds the configured byte limit."
@@ -445,9 +481,16 @@ export class BudgetedIntelligenceModelGateway {
 }
 
 /** Stable UUID-shaped request identities make provider retries fail closed. */
-export function deriveIntelligenceRequestId(idempotencyKey: string, operation: IntelligenceModelOperation): string {
+export function deriveIntelligenceRequestId(
+  tenantId: string,
+  principalId: string,
+  idempotencyKey: string,
+  operation: IntelligenceModelOperation,
+): string {
+  requireString(tenantId, "Intelligence tenant id");
+  requireString(principalId, "Intelligence principal id");
   requireString(idempotencyKey, "Intelligence idempotency key", 256);
-  const hex = sha256(`${idempotencyKey}\u0000${operation}`).slice(0, 32).split("");
+  const hex = sha256(`${tenantId}\u0000${principalId}\u0000${idempotencyKey}\u0000${operation}`).slice(0, 32).split("");
   hex[12] = "5";
   hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   const value = hex.join("");
