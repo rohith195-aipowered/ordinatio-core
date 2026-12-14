@@ -289,7 +289,7 @@ describe("GovernedObjectiveIntelligence", () => {
 
   it("blocks submission when Business Context changes after model planning but before Core snapshot persistence", async () => {
     const state = setup({ mutateContextDuringPlanning: true });
-    const createRun = vi.spyOn(state.store, "createRun");
+    const createRun = vi.spyOn(state.store, "saveRun");
     const saveSnapshot = vi.spyOn(state.contextStore, "saveSnapshot");
     await state.host.start();
     const result = await state.service.process({
