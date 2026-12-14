@@ -383,6 +383,8 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
  * writes hash/usage-only audit records; raw prompts and outputs are not stored.
  */
 export class BudgetedIntelligenceModelGateway {
+  private readonly providerId: string;
+
   constructor(
     private readonly adapter: IntelligenceModelAdapter,
     private readonly usageStore: IntelligenceUsageStore,
@@ -390,6 +392,7 @@ export class BudgetedIntelligenceModelGateway {
     private readonly now: () => Date = () => new Date(),
   ) {
     requireString(adapter.providerId, "Intelligence provider id");
+    this.providerId = adapter.providerId;
   }
 
   async invoke(
@@ -401,7 +404,10 @@ export class BudgetedIntelligenceModelGateway {
     requireString(context.principalId, "Intelligence principal id");
     requireString(context.correlationId, "Intelligence correlation id");
     requireString(context.requestId, "Intelligence request id");
-    const policy = await this.resolvePolicy({ tenantId: context.tenantId, principalId: context.principalId });
+    const policy = cloneAndFreezeJson(await this.resolvePolicy({
+      tenantId: context.tenantId,
+      principalId: context.principalId,
+    }));
     validatePolicy(policy);
     const model = policy.modelByOperation[operation];
     const promptVersion = policy.promptVersionByOperation[operation];
@@ -414,7 +420,7 @@ export class BudgetedIntelligenceModelGateway {
       await this.usageStore.reserve({
       ...context,
       operation,
-      provider: this.adapter.providerId,
+      provider: this.providerId,
       model,
       promptVersion,
       windowId: policy.windowId,
@@ -538,7 +544,7 @@ export class BudgetedIntelligenceModelGateway {
       output: cloneAndFreezeJson(providerResult.output),
       requestHash,
       resultHash,
-      provider: this.adapter.providerId,
+      provider: this.providerId,
       model,
     };
   }
