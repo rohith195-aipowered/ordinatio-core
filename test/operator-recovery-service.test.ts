@@ -41,6 +41,18 @@ function createService(authorized = true, claimResult: unknown = { kind: "claime
 }
 
 describe("OperatorRecoveryService saga resume admission", () => {
+  it("rejects a recovery projection store configured for another tenant", () => {
+    const { execution, ledger, authorizer } = createService();
+    const crossTenantProjection = { tenantId: "tenant-b" };
+    expect(() => new OperatorRecoveryService(
+      execution as unknown as PostgresExecutionStore,
+      ledger as unknown as PostgresOperatorActionLedger,
+      authorizer,
+      "tenant-a",
+      crossTenantProjection as never,
+    )).toThrow(/same trusted tenant/i);
+  });
+
   it("authorizes before claiming and atomically persists operator audit plus stable accepted response", async () => {
     const { service, execution, ledger, authorizer } = createService();
     const result = await service.resumeSaga(context, {
