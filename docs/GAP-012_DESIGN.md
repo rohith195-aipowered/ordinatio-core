@@ -3,7 +3,7 @@
 **Status:** Proposed technical design  
 **Date:** 2026-12-14  
 **Target:** Bridge founder intent and business context to the existing ORDINATIO Core execution boundary.  
-**Implementation status:** GAP-012A and GAP-012B are merged. GAP-012C specialist catalogue and deterministic feasibility gate are in implementation; GAP-012D–012E remain unimplemented.
+**Implementation status:** GAP-012A, GAP-012B, and GAP-012C are merged. GAP-012D governed objective submission is in implementation; GAP-012E remains unimplemented.
 
 ## 1. Executive decision
 
@@ -516,6 +516,46 @@ GAP-012C adds only the application-level specialist routing catalogue and determ
 - The result includes the catalogue version, a bounded specialist/capability assignment trace, and preserves assumptions and unresolved risks for the governed application layer; it does not silently discard them. It does not execute capabilities, create runs, call models, or authorize external actions.
 
 Planning-only specialists may exist in the catalogue for later coordination use, but cannot be assigned to runtime execution tasks by this gate. No automatic latest-version selection or capability fallback is allowed.
+
+
+## 21. GAP-012D governed objective submission contract
+
+GAP-012D connects the previously separate intake, context, specialist, feasibility, and Core execution boundaries without transferring execution authority to the model.
+
+### Trusted application composition
+
+- The application composes `GovernedObjectiveIntelligence` with a verified `ReferenceHost`, a versioned `SpecialistCatalogue`, a trusted tenant enablement overlay, a provider adapter, a budgeted model gateway, and a tenant/principal budget store.
+- The reference host captures the specialist catalogue and enabled-specialist identities at construction. The model cannot mutate tenant enablement or capability registrations.
+- The host exposes a narrow feasibility method backed by its own exact `CapabilityRegistry`; the registry and capability execute functions are not exposed to the model service.
+- The host exposes `submitPlanned`, which derives tenant/principal identity, strips caller-supplied Business Context snapshots, and calls Core's explicit prevalidated-plan entry point.
+
+### Model gateway and inference governance
+
+- Only three model operations are allowed in this slice: `interpret_intent`, `compose_objective`, and `propose_plan`.
+- A trusted policy selects exact models and prompt versions per operation, allowlists models, and sets per-window request count, aggregate spend, per-request reservation, input/output byte limits, and timeout.
+- A durable reservation is committed before provider invocation. Provider errors and timeouts conservatively consume the full reservation; invalid output is charged and rejected. Provider-reported overruns are recorded at actual cost and block subsequent calls when the aggregate ceiling is exhausted.
+- Audit events contain tenant/principal, correlation/request IDs, operation, provider/model, prompt version, request/result hashes, byte counts, token usage, reserved/actual cost, timestamps, and outcome. Raw prompts and outputs are not stored.
+- The database budget window pins policy identity and limits for the life of the window. Requests are idempotency-keyed; reuse fails closed rather than invoking the provider again. This initial contract rejects duplicate calls rather than replaying a prior model output.
+- The provider adapter receives an abort signal and timeout. A provider that ignores cancellation may continue remote work; a timeout does not prove remote termination. The reserved amount remains charged. The gateway is not a provider-side hard spend cap; a provider may report cost above the reservation, which is recorded as an overrun.
+
+### Governed submission pipeline
+
+1. Validate the user-authored intake request and bounded, application-supplied conversation history.
+2. Call the budgeted interpreter and validate its discriminated result. A `needs_clarification` result returns immediately; no objective or Core run is created.
+3. Compose a bounded objective draft. Tenant ID, principal ID, business-context snapshot, policy, permissions, risk, and approval fields are forbidden in the model output.
+4. If Business Context is configured, a trusted selector returns exact fact IDs or an exact structured fact key. Core rechecks those facts against the tenant-bound store and host permissions before persisting a run-bound snapshot.
+5. Ask the model for an `IntelligencePlanProposal` using a server-generated objective ID and the exact catalogue version.
+6. The host feasibility gate validates exact specialist/capability versions, tenant enablement, registered input schemas, dependency DAG, assumptions, unresolved risks, and explicit coverage of every objective success criterion.
+7. Submit only the converted Core `ExecutionPlan` through `Orchestrator.runWithPlan`. This bypasses the injected planner, not Core governance: Core revalidates the plan and still enforces capability policy, approval, budget, availability, rate admission, concurrency slots, receipts, evidence, evaluation, journaling, and recovery.
+
+### Provenance and session boundary
+
+- The application, not the model, generates the objective ID and supplies verified tenant/principal identity.
+- Specialist assignments, exact catalogue version, assumptions, unresolved risks, and model audit references are persisted in bounded `Objective.provenance` metadata. Core treats this as non-authoritative descriptive metadata; it cannot grant permissions or change execution policy.
+- The `run.created` event binds the persisted provenance using a SHA-256 hash. The normal immutable run snapshot carries the full bounded provenance.
+- Conversation history/session persistence remains application-owned. The service accepts bounded history supplied by the trusted application adapter; it does not claim to be a hosted chat-session database.
+- A stable idempotency key must be reused unchanged across retries of the same intake turn. Reuse fails closed at the first model operation; this slice does not replay a prior completed run.
+- The reference host remains a library composition root. This does not add an HTTP server, web UI, built-in commercial provider integration, or automatic worker deployment.
 
 ## 20. Architecture invariants
 
