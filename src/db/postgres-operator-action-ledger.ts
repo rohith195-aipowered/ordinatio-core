@@ -41,7 +41,7 @@ export class PostgresOperatorActionLedger {
   }
 
   async claim(client: TenantSqlClient, identity: OperatorActionIdentity): Promise<OperatorActionClaim> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(identity.idempotencyKey)) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(identity.idempotencyKey)) {
       throw new Error("A client-generated UUID idempotency key is required.");
     }
     if (!identity.principalId.trim() || !identity.targetRunId.trim() ||
