@@ -74,6 +74,29 @@ describe("CapabilityRegistry", () => {
     })).toThrow(/accepted.*expected boolean/i);
   });
 
+  it("validates provider-neutral usage units without treating them as currency", () => {
+    const registry = new CapabilityRegistry([registration()]);
+    const capability = registry.resolve("billing.refund");
+    const valid = {
+      output: { accepted: true, reference: "ref-usage" },
+      summary: "Accepted.",
+      usage: { costMicros: 0, units: [{ unit: "tavily_api_credits", quantity: 12 }] },
+    };
+    expect(() => registry.validateResult(capability, valid)).not.toThrow();
+    expect(() => registry.validateResult(capability, {
+      ...valid, usage: { costMicros: 0, units: [{ unit: "Tavily Credits", quantity: 1 }] },
+    })).toThrow(/lowercase identifier/);
+    expect(() => registry.validateResult(capability, {
+      ...valid, usage: { costMicros: 0, units: [{ unit: "tavily_api_credits", quantity: -1 }] },
+    })).toThrow(/non-negative safe integer/);
+    expect(() => registry.validateResult(capability, {
+      ...valid, usage: { costMicros: 0, units: [{ unit: "tavily_api_credits", quantity: 1 }, { unit: "tavily_api_credits", quantity: 2 }] },
+    })).toThrow(/unique/);
+    expect(() => registry.validateResult(capability, {
+      ...valid, usage: { costMicros: 0, unexpected: true },
+    } as never)).toThrow(/optional units/);
+  });
+
   it("rejects duplicate versions and requires explicit version selection when ambiguous", () => {
     const registry = new CapabilityRegistry([registration(), registration({ version: "2.0.0" })]);
     expect(() => registry.resolve("billing.refund")).toThrow(/multiple versions/i);
