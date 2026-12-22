@@ -217,11 +217,29 @@ export class CapabilityRegistry {
       fail(`capability.${capability.id}.result`, "result must contain an object output and a non-empty summary.");
     }
     validateCapabilityValue(result.output, capability.outputSchema, `capability.${capability.id}.output`);
-    if (result.usage !== undefined && (!result.usage || !Number.isSafeInteger(result.usage.costMicros) || result.usage.costMicros < 0)) {
-      fail(`capability.${capability.id}.result.usage`, "costMicros must be a non-negative safe integer.");
-    }
-    if (result.usage !== undefined && (!result.usage || !Number.isSafeInteger(result.usage.costMicros) || result.usage.costMicros < 0)) {
-      fail(`capability.${capability.id}.result.usage`, "costMicros must be a non-negative safe integer.");
+    if (result.usage !== undefined) {
+      const usage = result.usage as unknown;
+      if (!isRecord(usage) || Object.keys(usage).some((key) => key !== "costMicros" && key !== "units") ||
+          !Number.isSafeInteger(usage.costMicros) || (usage.costMicros as number) < 0) {
+        fail(`capability.${capability.id}.result.usage`, "usage must contain a non-negative safe integer costMicros and optional units.");
+      }
+      if (usage.units !== undefined) {
+        if (!Array.isArray(usage.units) || usage.units.length > 20) {
+          fail(`capability.${capability.id}.result.usage.units`, "units must contain at most 20 entries.");
+        }
+        const seen = new Set<string>();
+        for (const [index, raw] of usage.units.entries()) {
+          if (!isRecord(raw) || Object.keys(raw).length !== 2 ||
+              typeof raw.unit !== "string" || !/^[a-z][a-z0-9_.-]{0,63}$/.test(raw.unit) ||
+              !Number.isSafeInteger(raw.quantity) || (raw.quantity as number) < 0) {
+            fail(`capability.${capability.id}.result.usage.units[${index}]`, "each unit requires a lowercase identifier and non-negative safe integer quantity.");
+          }
+          if (seen.has(raw.unit as string)) {
+            fail(`capability.${capability.id}.result.usage.units[${index}]`, "unit identifiers must be unique.");
+          }
+          seen.add(raw.unit as string);
+        }
+      }
     }
   }
 
