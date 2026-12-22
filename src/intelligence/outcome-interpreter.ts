@@ -37,7 +37,7 @@ export interface OutcomeProgress {
   pendingSteps: number;
   skippedSteps: number;
   settledSteps: number;
-  percent: number;
+  settledPercent: number;
 }
 
 export interface OutcomeInterpretation {
@@ -147,7 +147,7 @@ export function interpretRunOutcome(input: {
   const progress: OutcomeProgress = {
     ...counts,
     settledSteps,
-    percent: counts.totalSteps === 0 ? 0 : Math.floor((settledSteps / counts.totalSteps) * 100),
+    settledPercent: counts.totalSteps === 0 ? 0 : Math.floor((settledSteps / counts.totalSteps) * 100),
   };
 
   const evaluation = run.evaluation
@@ -189,8 +189,13 @@ export function interpretRunOutcome(input: {
       summary = "Execution was interrupted. Uncertain external effects require reconciliation before they can be safely retried.";
       break;
     case "failed":
-      status = "failed";
-      summary = "Execution failed. The objective is not reported as completed.";
+      if (evaluation?.passed === false) {
+        status = "evaluation_failed";
+        summary = "Execution reached a terminal state, but the objective evaluation did not pass. Unmet criteria remain.";
+      } else {
+        status = "failed";
+        summary = "Execution failed. The objective is not reported as completed.";
+      }
       break;
     case "rejected":
       status = "rejected";
