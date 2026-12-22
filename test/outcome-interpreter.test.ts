@@ -191,9 +191,11 @@ describe("interpretRunOutcome", () => {
   });
 
   it("does not infer evaluation success when evaluation is absent", () => {
+    const run = makeRun();
+    delete run.evaluation;
     const result = interpretRunOutcome({
       tenantId: "tenant-a",
-      run: makeRun({ evaluation: undefined }),
+      run,
       events: [event],
       artifacts: [],
       verifications: [],
