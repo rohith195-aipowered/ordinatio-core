@@ -111,8 +111,26 @@ if (run.status !== "succeeded" || !output) {
   console.log("ORDINATIO RESEARCH RUNTIME SUCCESSFUL");
   console.log("Run status:", run.status);
   console.log("Capability:", step.step.capability + "@" + step.step.capabilityVersion);
-  console.log("Sources:", sources.length);
-  console.log("Findings:", findings.length);
-  console.log("Unanswered questions:", Array.isArray(output.unansweredQuestions) ? output.unansweredQuestions.length : 0);
   console.log("Provider:", output.providerId);
+  console.log("Summary:", output.summary);
+  console.log("Sources:", sources.length);
+  for (const [index, source] of sources.entries()) {
+    console.log(`Source ${index + 1}: ${source.title}`);
+    console.log("URL:", source.url);
+    console.log("Excerpt:", source.excerpt);
+  }
+  console.log("Findings:", findings.length);
+  for (const [index, finding] of findings.entries()) {
+    console.log(`Finding ${index + 1} — ${finding.question}`);
+    console.log("Claim:", finding.claim);
+    console.log("Supporting source IDs:", finding.supportingSourceIds.join(", "));
+  }
+  const unanswered = Array.isArray(output.unansweredQuestions) ? output.unansweredQuestions : [];
+  console.log("Unanswered questions:", unanswered.length);
+  for (const question of unanswered) console.log("-", question);
+  console.log("Limitations:");
+  for (const limitation of Array.isArray(output.limitations) ? output.limitations : []) {
+    console.log("-", limitation);
+  }
+  console.log("Reported usage cost (USD micros):", step.result?.usage?.costMicros ?? "not reported");
 }
