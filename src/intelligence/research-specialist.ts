@@ -1,7 +1,7 @@
 import type { CapabilityRegistration, CapabilityValueSchema } from "../core/capability-registry.js";
 import type { SpecialistDefinition } from "./specialist-catalogue.js";
 import type { ExecutionContext } from "../core/types.js";
-import { canonicalJson } from "../core/plan-validator.js";
+import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
 
 export const RESEARCH_CAPABILITY_ID = "research.market_brief";
 export const RESEARCH_CAPABILITY_VERSION = "1.0.0";
@@ -63,7 +63,7 @@ export interface ResearchCapabilityOptions {
   requiredPermissions?: string[];
 }
 
-export const RESEARCH_SPECIALIST_DEFINITION: SpecialistDefinition = {
+export const RESEARCH_SPECIALIST_DEFINITION: SpecialistDefinition = cloneAndFreezeJson({
   id: "research",
   version: "1.0.0",
   domain: "research_and_strategy",
@@ -72,8 +72,8 @@ export const RESEARCH_SPECIALIST_DEFINITION: SpecialistDefinition = {
     capabilityId: RESEARCH_CAPABILITY_ID,
     capabilityVersion: RESEARCH_CAPABILITY_VERSION,
   }],
-  executionMode: "runtime_capability",
-};
+  executionMode: "runtime_capability" as const,
+});
 
 const requestSchema: CapabilityValueSchema = {
   type: "object",
@@ -229,7 +229,6 @@ function validateRequest(value: unknown): ResearchRequest {
 function validateProviderResult(
   value: unknown,
   request: ResearchRequest,
-  providerId: string,
 ): ResearchProviderResult {
   if (!isPlainRecord(value)) throw new Error("Research provider result must be a plain object.");
   canonicalJson(value);
@@ -348,6 +347,7 @@ export function createResearchCapability(
   options: ResearchCapabilityOptions,
 ): CapabilityRegistration {
   requireText(provider?.providerId, "Research providerId", 128);
+  const providerId = provider.providerId;
   if (!Number.isSafeInteger(options?.maxCostMicros) || options.maxCostMicros < 0) {
     throw new Error("Research maxCostMicros must be a non-negative safe integer.");
   }
@@ -382,11 +382,10 @@ export function createResearchCapability(
           ...(context.signal ? { signal: context.signal } : {}),
         }),
         request,
-        provider.providerId,
       );
       const output = {
         schemaVersion: 1,
-        providerId: provider.providerId,
+        providerId,
         query: request.query,
         summary: result.summary,
         findings: result.findings,
