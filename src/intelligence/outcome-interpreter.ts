@@ -86,7 +86,7 @@ export function interpretRunOutcome(input: {
   if (!run || typeof run !== "object" || run.objective.tenantId !== tenantId) {
     throw new Error("Run tenant does not match the trusted outcome interpretation tenant.");
   }
-  if (!run.id.trim() || run.objective.id !== run.id && run.plan.objectiveId !== run.objective.id) {
+  if (!run.id.trim() || !run.objective.id.trim() || run.plan.objectiveId !== run.objective.id) {
     throw new Error("Run identity or objective binding is invalid.");
   }
 
