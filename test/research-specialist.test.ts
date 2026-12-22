@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { CapabilityRegistry } from "../src/core/capability-registry.js";
+import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { MemoryEvidenceStore } from "../src/core/evidence.js";
+import { Orchestrator } from "../src/core/orchestrator.js";
+import { StaticPolicyEngine } from "../src/core/policy.js";
+import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
 import type { ExecutionContext } from "../src/core/types.js";
 import {
   createResearchCapability,
@@ -97,6 +102,8 @@ describe("Research Specialist capability", () => {
     expect(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings).toEqual([
       { capabilityId: RESEARCH_CAPABILITY_ID, capabilityVersion: "1.0.0" },
     ]);
+    const catalogue = new SpecialistCatalogue("1.0.0", [RESEARCH_SPECIALIST_DEFINITION]);
+    expect(catalogue.resolve("research", "1.0.0").capabilityBindings).toEqual(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings);
   });
 
   it("passes only the bounded research request, stable idempotency key, and cancellation signal to the provider", async () => {
@@ -215,6 +222,75 @@ describe("Research Specialist capability", () => {
     expect(() => createResearchCapability(provider(), { maxCostMicros: -1 })).toThrow("non-negative safe integer");
     expect(() => createResearchCapability(provider(), { maxCostMicros: 1, timeoutMs: 0 })).toThrow("timeoutMs");
     expect(() => createResearchCapability(provider({ providerId: "" }), { maxCostMicros: 1 })).toThrow("providerId");
+  });
+
+  it("executes through Core governance and captures the report as run evidence", async () => {
+    const capability = createResearchCapability(provider(), { maxCostMicros: 500_000 });
+    const evidenceStore = new MemoryEvidenceStore("tenant-a");
+    const objective = {
+      tenantId: "tenant-a",
+      id: "objective-research",
+      description: "Research the premium home cleaning market.",
+      successCriteria: ["Deliver a source-backed market brief."],
+      requestedBy: "founder-a",
+    };
+    const plan = {
+      objectiveId: objective.id,
+      rationale: "The research specialist can answer the objective using public sources.",
+      steps: [{
+        id: "market-research",
+        description: "Research competitors and customer segments.",
+        capability: RESEARCH_CAPABILITY_ID,
+        capabilityVersion: "1.0.0",
+        input: request,
+        dependsOn: [],
+        risk: "low" as const,
+        requiresApproval: false,
+      }],
+    };
+    const orchestrator = new Orchestrator({
+      planner: { async createPlan() { return plan; } },
+      evaluator: {
+        async evaluate(_objective, _plan, _results, evidence = []) {
+          return {
+            passed: true,
+            satisfiedCriteria: ["Deliver a source-backed market brief."],
+            unmetCriteria: [],
+            explanation: "The source-linked research report was captured.",
+            evidenceByCriterion: {
+              "Deliver a source-backed market brief.": evidence.map((item) => item.id),
+            },
+          };
+        },
+      },
+      capabilityRegistry: new CapabilityRegistry([capability]),
+      approvalGate: { async requestApproval() { return true; } },
+      policyEngine: new StaticPolicyEngine([{
+        id: "research-grant",
+        principal: "founder-a",
+        capability: RESEARCH_CAPABILITY_ID,
+        permissions: ["research.external_sources"],
+        maxRisk: "low",
+        allowedSideEffects: ["read_only"],
+      }]),
+      store: new MemoryExecutionStore(),
+      evidenceStore,
+      createId: () => "run-research-1",
+    });
+
+    const run = await orchestrator.runWithPlan(objective, plan);
+    const artifacts = await evidenceStore.listArtifacts(run.id);
+
+    expect(run.status).toBe("succeeded");
+    expect(run.evaluation?.passed).toBe(true);
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]?.source.type).toBe("capability_output");
+    expect(artifacts[0]?.payload).toMatchObject({
+      findings: providerResult.findings,
+      sources: providerResult.sources,
+    });
+    expect(run.evaluation?.evidenceByCriterion?.["Deliver a source-backed market brief."])
+      .toEqual([artifacts[0]?.id]);
   });
 
   it("does not claim independent verification or bypass runtime governance", () => {
