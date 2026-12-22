@@ -575,7 +575,7 @@ The outcome interpreter is a deterministic application-layer read model. It cons
 - The current `RunRecord` is authoritative for execution status and step state. Journal events provide chronology/observability metadata only; event prose never overrides the snapshot.
 - The interpreter reports explicit states for not-started, awaiting approval, in-progress, interrupted, failed, rejected, completed, evaluation-failed, and evaluation-unavailable runs.
 - Progress counts are derived from persisted step statuses. Raw capability outputs and provider error strings are not copied into the user-facing read model.
-- Evaluated completion requires both `run.status === "succeeded"` and `run.evaluation.passed === true`. A succeeded runtime state without a passing evaluation is not reported as completed.
+- Evaluated completion requires a succeeded Core run and a passing evaluation that accounts for every objective success criterion with no unmet or unknown criteria. A succeeded runtime state or evaluator pass that omits criteria is not reported as completed.
 - Independent verification is a separate claim. It requires the existing evidence summarizer to find hash-matched, independent or human verification for every satisfied criterion. Traceability, provider attestation, and independent verification remain distinct.
 - Cross-tenant or cross-run events/evidence are rejected. Duplicate event sequence numbers and duplicate artifact IDs are rejected.
 - The interpreter does not call a model, alter run state, authorize actions, or replace Core policy/evidence verification gates.
