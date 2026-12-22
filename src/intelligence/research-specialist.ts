@@ -222,7 +222,7 @@ function validateRequest(value: unknown): ResearchRequest {
     ...(value.geography === undefined ? {} : { geography: value.geography as string }),
     ...(value.targetCustomer === undefined ? {} : { targetCustomer: value.targetCustomer as string }),
     ...(sourceDomains === undefined ? {} : { sourceDomains }),
-    ...(value.maxSources === undefined ? {} : { maxSources: value.maxSources as number }),
+    maxSources: value.maxSources === undefined ? 10 : value.maxSources as number,
   };
 }
 
