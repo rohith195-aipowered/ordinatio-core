@@ -1,6 +1,6 @@
 import type { CapabilityRegistration, CapabilityValueSchema } from "../core/capability-registry.js";
 import type { SpecialistDefinition } from "./specialist-catalogue.js";
-import type { ExecutionContext } from "../core/types.js";
+import type { CapabilityUsage, ExecutionContext, UsageUnit } from "../core/types.js";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
 
 export const RESEARCH_CAPABILITY_ID = "research.market_brief";
@@ -38,7 +38,7 @@ export interface ResearchProviderResult {
   unansweredQuestions: string[];
   limitations: string[];
   completedAt: string;
-  usage?: { costMicros: number };
+  usage?: CapabilityUsage;
 }
 
 /**
@@ -315,14 +315,38 @@ function validateProviderResult(
     requireText(limitation, `Research limitation ${index}`, 1000);
     return limitation;
   });
-  let usage: { costMicros: number } | undefined;
+  let usage: CapabilityUsage | undefined;
   if (value.usage !== undefined) {
     if (!isPlainRecord(value.usage)) throw new Error("Research provider usage must be an object.");
-    exactKeys(value.usage, ["costMicros"], "Research provider usage");
+    exactKeys(value.usage, ["costMicros", "units"], "Research provider usage");
     if (!Number.isSafeInteger(value.usage.costMicros) || (value.usage.costMicros as number) < 0) {
       throw new Error("Research provider costMicros must be a non-negative safe integer.");
     }
-    usage = { costMicros: value.usage.costMicros as number };
+    let units: UsageUnit[] | undefined;
+    if (value.usage.units !== undefined) {
+      if (!Array.isArray(value.usage.units) || value.usage.units.length > 20) {
+        throw new Error("Research provider usage units must contain at most 20 entries.");
+      }
+      const seenUnits = new Set<string>();
+      units = value.usage.units.map((raw, index) => {
+        if (!isPlainRecord(raw)) throw new Error(`Research usage unit ${index} must be a plain object.`);
+        exactKeys(raw, ["unit", "quantity"], `Research usage unit ${index}`);
+        requireText(raw.unit, `Research usage unit ${index}.unit`, 64);
+        if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(raw.unit)) {
+          throw new Error(`Research usage unit ${index}.unit must be a lowercase identifier.`);
+        }
+        if (!Number.isSafeInteger(raw.quantity) || (raw.quantity as number) < 0) {
+          throw new Error(`Research usage unit ${index}.quantity must be a non-negative safe integer.`);
+        }
+        if (seenUnits.has(raw.unit)) throw new Error("Research usage unit identifiers must be unique.");
+        seenUnits.add(raw.unit);
+        return { unit: raw.unit, quantity: raw.quantity as number };
+      });
+    }
+    usage = {
+      costMicros: value.usage.costMicros as number,
+      ...(units === undefined ? {} : { units }),
+    };
   }
   return {
     summary: value.summary,
