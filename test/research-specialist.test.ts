@@ -299,8 +299,10 @@ describe("Research Specialist capability", () => {
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0]?.source.type).toBe("capability_output");
     expect(artifacts[0]?.payload).toMatchObject({
-      findings: providerResult.findings,
-      sources: providerResult.sources,
+      output: {
+        findings: providerResult.findings,
+        sources: providerResult.sources,
+      },
     });
     expect(run.evaluation?.evidenceByCriterion?.["Deliver a source-backed market brief."])
       .toEqual([artifacts[0]?.id]);
