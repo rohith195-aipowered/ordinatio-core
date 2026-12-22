@@ -373,7 +373,7 @@ export function createResearchCapability(
     maxCostMicros: options.maxCostMicros,
     timeoutMs,
     risk: "low",
-    requiredPermissions: Object.freeze([...requiredPermissions]),
+    requiredPermissions: [...requiredPermissions],
     async execute(input: Record<string, unknown>, context: ExecutionContext) {
       const request = validateRequest(input);
       const result = validateProviderResult(
