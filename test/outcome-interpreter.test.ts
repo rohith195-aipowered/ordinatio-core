@@ -168,6 +168,28 @@ describe("interpretRunOutcome", () => {
     expect(result.summary).toContain("did not pass");
   });
 
+  it("distinguishes a failed objective evaluation from a capability execution failure", () => {
+    const result = interpretRunOutcome({
+      tenantId: "tenant-a",
+      run: makeRun({
+        status: "failed",
+        evaluation: {
+          passed: false,
+          satisfiedCriteria: [],
+          unmetCriteria: ["Market brief delivered"],
+          explanation: "The required brief was not delivered.",
+        },
+      }),
+      events: [event],
+      artifacts: [],
+      verifications: [],
+    });
+
+    expect(result.status).toBe("evaluation_failed");
+    expect(result.canReportEvaluatedCompletion).toBe(false);
+    expect(result.summary).toContain("objective evaluation did not pass");
+  });
+
   it("does not report completion when the run was interrupted", () => {
     const result = interpretRunOutcome({
       tenantId: "tenant-a",
@@ -204,7 +226,7 @@ describe("interpretRunOutcome", () => {
       completedSteps: 1,
       pendingSteps: 1,
       settledSteps: 1,
-      percent: 50,
+      settledPercent: 50,
     });
     expect(result.lastEventType).toBe("run.awaiting_approval");
   });
