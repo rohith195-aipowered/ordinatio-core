@@ -285,6 +285,31 @@ describe("interpretRunOutcome", () => {
     expect(result.canReportEvaluatedCompletion).toBe(false);
   });
 
+  it("rejects evidence payloads that do not match their recorded content hash", () => {
+    expect(() => interpretRunOutcome({
+      tenantId: "tenant-a",
+      run: makeRun(),
+      events: [event],
+      artifacts: [{
+        ...artifact,
+        payload: { sourceCount: 999 },
+        contentHash: hashEvidenceContent(artifact),
+        recordedAt: timestamp,
+      }],
+      verifications: [],
+    })).toThrow("does not match its recorded hash");
+  });
+
+  it("rejects verification records that do not bind to a listed artifact hash", () => {
+    expect(() => interpretRunOutcome({
+      tenantId: "tenant-a",
+      run: makeRun(),
+      events: [event],
+      artifacts: [{ ...artifact, contentHash: hashEvidenceContent(artifact), recordedAt: timestamp }],
+      verifications: [{ ...verification({ artifactHash: "0".repeat(64) }), recordedAt: timestamp }],
+    })).toThrow("exact content hash");
+  });
+
   it("rejects duplicate event sequence numbers", () => {
     expect(() => interpretRunOutcome({
       tenantId: "tenant-a",
