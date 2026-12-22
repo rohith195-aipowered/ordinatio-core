@@ -3,7 +3,7 @@
 **Status:** Accepted technical design  
 **Date:** 2026-12-14  
 **Target:** Bridge founder intent and business context to the existing ORDINATIO Core execution boundary.  
-**Implementation status:** GAP-012A through GAP-012D are merged. GAP-012E outcome interpretation is implemented on the current feature branch and awaits CI/review.
+**Implementation status:** GAP-012A through GAP-012E are merged. GAP-013A defines the first Research Specialist capability contract.
 
 ## 1. Executive decision
 
