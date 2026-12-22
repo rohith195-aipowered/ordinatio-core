@@ -7,3 +7,4 @@ export * from "./plan-feasibility.js";
 export * from "./model-gateway.js";
 export * from "./governed-objective-intelligence.js";
 export * from "./outcome-interpreter.js";
+export * from "./research-specialist.js";

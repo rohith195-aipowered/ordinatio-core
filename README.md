@@ -84,6 +84,7 @@ The outbox extends the existing per-run journal; it is not a second event log or
 The memory execution adapter also implements deterministic outbox claim, retry, acknowledgement, ordering, and stale-claim behavior for unit tests. External brokers, projections, and operator APIs remain outside this slice (GAP-011C/011D).
 
 ## Current engineering slice
+- Versioned Research Specialist capability contract with bounded provider input/output, source-linked findings, strict citation-reference validation, HTTPS/domain checks, explicit unanswered questions, provider cost reporting, and Core registry integration (GAP-013A)
 
 - Structured objective and success-criteria contract
 - Evidence artifact and verification contracts with provenance, canonical content hashes, append-only verification history, in-memory and PostgreSQL adapters, automatic capability-output capture, recovery-safe idempotency, evaluator-to-evidence references, separate-process persistence coverage, and run-level verification summaries (GAP-008)
