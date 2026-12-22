@@ -12,7 +12,9 @@ const request = {
 };
 
 function response(body: unknown, status = 200, headers?: HeadersInit): Response {
-  return new Response(JSON.stringify(body), { status, headers });
+  const init: ResponseInit = { status };
+  if (headers !== undefined) init.headers = headers;
+  return new Response(JSON.stringify(body), init);
 }
 
 describe("TavilyResearchProvider", () => {
