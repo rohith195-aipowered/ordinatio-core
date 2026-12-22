@@ -284,6 +284,7 @@ describe("Research Specialist capability", () => {
         permissions: ["research.external_sources"],
         maxRisk: "low",
         allowedSideEffects: ["read_only"],
+        allowUnsupportedIdempotency: true,
       }]),
       store: new MemoryExecutionStore(),
       evidenceStore,
