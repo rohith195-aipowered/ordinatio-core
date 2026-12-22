@@ -118,7 +118,9 @@ describe("interpretRunOutcome", () => {
       claim: "The second criterion has traceable capability output.",
       payload: { checked: true },
     };
+    const objective = makeRun().objective;
     const run = makeRun({
+      objective: { ...objective, successCriteria: ["Market brief delivered", "Pricing assumptions reviewed"] },
       evaluation: {
         passed: true,
         satisfiedCriteria: ["Market brief delivered", "Pricing assumptions reviewed"],
