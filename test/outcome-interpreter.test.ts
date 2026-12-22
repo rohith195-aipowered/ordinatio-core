@@ -110,6 +110,43 @@ describe("interpretRunOutcome", () => {
     expect(result.summary).toContain("independently verified evidence");
   });
 
+  it("distinguishes partially verified evidence from fully verified completion", () => {
+    const secondArtifact: EvidenceArtifactInput = {
+      ...artifact,
+      id: "evidence-b",
+      source: { type: "capability_output", identity: "research-capability", version: "1" },
+      claim: "The second criterion has traceable capability output.",
+      payload: { checked: true },
+    };
+    const run = makeRun({
+      evaluation: {
+        passed: true,
+        satisfiedCriteria: ["Market brief delivered", "Pricing assumptions reviewed"],
+        unmetCriteria: [],
+        explanation: "Both criteria have supporting artifacts.",
+        evidenceByCriterion: {
+          "Market brief delivered": ["evidence-a"],
+          "Pricing assumptions reviewed": ["evidence-b"],
+        },
+      },
+    });
+    const result = interpretRunOutcome({
+      tenantId: "tenant-a",
+      run,
+      events: [event],
+      artifacts: [
+        { ...artifact, contentHash: hashEvidenceContent(artifact), recordedAt: timestamp },
+        { ...secondArtifact, contentHash: hashEvidenceContent(secondArtifact), recordedAt: timestamp },
+      ],
+      verifications: [{ ...verification(), recordedAt: timestamp }],
+    });
+
+    expect(result.evidence.status).toBe("partially_verified");
+    expect(result.canReportEvaluatedCompletion).toBe(true);
+    expect(result.canReportIndependentlyVerifiedCompletion).toBe(false);
+    expect(result.summary).toContain("some, but not all");
+  });
+
   it("does not report completion when evaluation fails", () => {
     const result = interpretRunOutcome({
       tenantId: "tenant-a",
