@@ -148,16 +148,18 @@ export class TavilyResearchProvider implements ResearchProvider {
           if (timedOut) {
             throw new CapabilityExecutionError("Tavily request timed out.", {
               category: "unknown",
-              cause: error,
             });
           }
           if (controller.signal.aborted) {
             throw new CapabilityExecutionError("Tavily request was cancelled.", {
               category: "unknown",
-              cause: error,
             });
           }
-          throw error;
+          // Do not propagate raw transport errors: custom fetch implementations may
+          // include request headers (and therefore the provider key) in their message.
+          throw new CapabilityExecutionError("Tavily transport failed; provider outcome is unknown.", {
+            category: "unknown",
+          });
         }
 
         if (!response.ok) {
