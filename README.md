@@ -26,6 +26,29 @@ See [ORDINATIO Product & Technical Specification](./PRODUCT_SPEC.md) for the pro
 
 Evidence is modeled as immutable, tenant- and run-scoped artifacts with provenance and a canonical SHA-256 content hash. Capability outputs are captured automatically after successful receipt completion, including recovery from a completed receipt. Evidence writes use deterministic per-step-attempt IDs and idempotent content matching. The evaluator receives the run's evidence artifacts and must reference at least one artifact for each criterion it marks satisfied. These references establish traceability, not independent verification: agent/capability output remains unverified until a separate verifier records a decision bound to the exact artifact hash. PostgreSQL persistence enforces tenant RLS and immutable records. A host-configured `EvidenceVerificationCoordinator` can run independent or human verifier adapters; only those verifier classes may record a `verified` verdict, and a source cannot verify its own artifact. A trusted verification policy can require qualifying verified artifacts for every satisfied criterion (the default) or a named subset of objective criteria; invalid criterion names and insufficient evidence fail closed. The tenant/run-scoped `summarizeEvidenceVerification` read model distinguishes untraceable, traceable, attested (provider receipt, external observation, human confirmation, or runtime event), partially verified, and independently verified outcomes. Capability output alone is traceable but not attested; independent verification requires a current hash-matched decision from an independent or human verifier for each satisfied criterion. This summary is descriptive and does not replace the configured execution policy gate.
 
+## GAP-012E — Grounded outcome interpretation
+
+`interpretRunOutcome` builds a deterministic user-facing read model from a trusted tenant ID, the authoritative Core run snapshot, its event journal, and tenant/run-scoped evidence artifacts and verification decisions. It reports execution state, step progress, evaluator criteria, and evidence-verification level without invoking a model or copying raw capability outputs/provider errors into the report.
+
+A run is reported as evaluated completion only when its Core status is `succeeded` and its evaluator result passed. Independent verification is a separate claim and requires hash-matched independent or human verification for every satisfied criterion. Traceable capability output, provider attestation, and independent verification are never conflated. Interrupted, rejected, failed, or unevaluated runs are not described as completed. Cross-tenant/cross-run evidence and events are rejected.
+
+Example application composition:
+
+```ts
+const inspected = await host.inspect(runId);
+if (inspected) {
+  const report = interpretRunOutcome({
+    tenantId: host.context.tenantId,
+    run: inspected.run,
+    events: inspected.events,
+    artifacts: await evidenceStore.listArtifacts(runId),
+    verifications: await evidenceStore.listVerifications(runId),
+  });
+}
+```
+
+The interpreter is a read model only. It does not mutate execution state, authorize actions, or replace Core's policy and verification gates.
+
 ## GAP-009 — Capability availability and admission governance
 
 Registered capabilities may declare a trusted fixed-window rate limit (`maxCalls`, `windowMs`). The runtime checks a trusted operational availability resolver before admission: `enabled` and `degraded` capabilities may execute; `disabled` and `unavailable` capabilities fail closed. Rate-limited capabilities require a tenant-bound `CapabilityAdmissionStore`; the reference host rejects a missing or mismatched store. `MemoryCapabilityAdmissionStore` is for deterministic tests/local development only. `PostgresCapabilityAdmissionStore` uses an atomic upsert and a tenant-RLS-protected bucket so independent workers share the same quota. Admission is performed before the capability receipt is started and before the provider is invoked; throttling is reported as a rate-limited failure with a retry delay, never as authorization to replay an uncertain external effect. The same guard is applied to saga compensation in automatic failure handling, startup recovery, and operator resumption. An admission-only block is durably marked with `providerInvoked: false`, creates no compensation receipt, and can be explicitly resumed after availability or quota recovers; completed compensation receipts are reused without consuming quota.
