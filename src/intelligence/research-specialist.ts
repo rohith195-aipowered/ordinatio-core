@@ -1,4 +1,5 @@
 import type { CapabilityRegistration, CapabilityValueSchema } from "../core/capability-registry.js";
+import type { SpecialistDefinition } from "./specialist-catalogue.js";
 import type { ExecutionContext } from "../core/types.js";
 import { canonicalJson } from "../core/plan-validator.js";
 
@@ -62,17 +63,17 @@ export interface ResearchCapabilityOptions {
   requiredPermissions?: string[];
 }
 
-export const RESEARCH_SPECIALIST_DEFINITION = Object.freeze({
+export const RESEARCH_SPECIALIST_DEFINITION: SpecialistDefinition = {
   id: "research",
   version: "1.0.0",
   domain: "research_and_strategy",
   description: "Researches a defined market question and returns source-linked findings, limitations, and unanswered questions.",
-  capabilityBindings: Object.freeze([Object.freeze({
+  capabilityBindings: [{
     capabilityId: RESEARCH_CAPABILITY_ID,
     capabilityVersion: RESEARCH_CAPABILITY_VERSION,
-  })]),
-  executionMode: "runtime_capability" as const,
-});
+  }],
+  executionMode: "runtime_capability",
+};
 
 const requestSchema: CapabilityValueSchema = {
   type: "object",
