@@ -61,7 +61,7 @@ const providerResult: ResearchProviderResult = {
   unansweredQuestions: [],
   limitations: ["Publicly available sources do not establish customer willingness to pay."],
   completedAt: "2026-12-22T08:01:00.000Z",
-  usage: { costMicros: 125_000 },
+  usage: { costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] },
 };
 
 function context(overrides: Partial<ExecutionContext> = {}): ExecutionContext {
@@ -124,7 +124,7 @@ describe("Research Specialist capability", () => {
       findings: providerResult.findings,
       sources: providerResult.sources,
     });
-    expect(result.usage).toEqual({ costMicros: 125_000 });
+    expect(result.usage).toEqual({ costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] });
   });
 
   it("applies a bounded default source limit before calling the provider", async () => {
@@ -228,6 +228,24 @@ describe("Research Specialist capability", () => {
     const limited = createResearchCapability(provider(), { maxCostMicros: 500_000 });
     await expect(limited.execute({ ...request, maxSources: 1 }, context()))
       .rejects.toThrow("source limit");
+  });
+
+  it("rejects malformed, duplicate, or unsafe provider usage units", async () => {
+    const invalidUnits = [
+      [{ unit: "Tavily Credits", quantity: 1 }],
+      [{ unit: "tavily_api_credits", quantity: -1 }],
+      [{ unit: "tavily_api_credits", quantity: 1.5 }],
+      [{ unit: "tavily_api_credits", quantity: 1 }, { unit: "tavily_api_credits", quantity: 2 }],
+      [{ unit: "tavily_api_credits", quantity: 1, extra: true }],
+    ];
+    for (const units of invalidUnits) {
+      const capability = createResearchCapability(provider({
+        async research() {
+          return { ...structuredClone(providerResult), usage: { costMicros: 0, units } } as ResearchProviderResult;
+        },
+      }), { maxCostMicros: 500_000 });
+      await expect(capability.execute(request, context())).rejects.toThrow(/usage unit|unit identifiers/i);
+    }
   });
 
   it("rejects missing cost ceilings and invalid provider configuration", () => {
