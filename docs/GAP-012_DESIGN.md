@@ -1,9 +1,9 @@
 # GAP-012: Governed Objective Intelligence Integration
 
-**Status:** Proposed technical design  
+**Status:** Accepted technical design  
 **Date:** 2026-12-14  
 **Target:** Bridge founder intent and business context to the existing ORDINATIO Core execution boundary.  
-**Implementation status:** GAP-012A, GAP-012B, and GAP-012C are merged. GAP-012D governed objective submission is in implementation; GAP-012E remains unimplemented.
+**Implementation status:** GAP-012A through GAP-012D are merged. GAP-012E outcome interpretation is implemented on the current feature branch and awaits CI/review.
 
 ## 1. Executive decision
 
@@ -566,3 +566,18 @@ GAP-012D connects the previously separate intake, context, specialist, feasibili
 - Specialists cannot expand permissions or bypass registered capabilities.
 - A successful model response is not evidence of a successful business outcome.
 - Existing Core recovery, receipt, fencing, compensation, journal, outbox, and operator contracts remain authoritative.
+
+
+## 22. GAP-012E implementation contract — grounded outcome interpretation
+
+The outcome interpreter is a deterministic application-layer read model. It consumes the trusted tenant identity, the authoritative Core `RunRecord`, the run's ordered event journal, and tenant/run-scoped evidence artifacts and verification decisions.
+
+- The current `RunRecord` is authoritative for execution status and step state. Journal events provide chronology/observability metadata only; event prose never overrides the snapshot.
+- The interpreter reports explicit states for not-started, awaiting approval, in-progress, interrupted, failed, rejected, completed, evaluation-failed, and evaluation-unavailable runs.
+- Progress counts are derived from persisted step statuses. Raw capability outputs and provider error strings are not copied into the user-facing read model.
+- Evaluated completion requires a succeeded Core run and a passing evaluation that accounts for every objective success criterion with no unmet or unknown criteria. A succeeded runtime state or evaluator pass that omits criteria is not reported as completed.
+- Independent verification is a separate claim. It requires the existing evidence summarizer to find hash-matched, independent or human verification for every satisfied criterion. Traceability, provider attestation, and independent verification remain distinct.
+- Cross-tenant or cross-run events/evidence are rejected. Duplicate event sequence numbers and duplicate artifact IDs are rejected.
+- The interpreter does not call a model, alter run state, authorize actions, or replace Core policy/evidence verification gates.
+
+The first implementation exports `interpretRunOutcome` from the intelligence package. The host adapter reads the run and journal through `host.inspect(runId)`; the application reads artifacts and verifications from its tenant-bound `EvidenceStore` and supplies those records to the interpreter. No second execution store or outcome authority is introduced.
