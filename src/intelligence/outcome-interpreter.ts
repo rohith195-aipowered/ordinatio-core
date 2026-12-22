@@ -203,6 +203,8 @@ export function interpretRunOutcome(input: {
           summary = "Execution completed, evaluation passed, and every satisfied criterion has independently verified evidence.";
         } else if (evidence.status === "attested") {
           summary = "Execution completed and evaluation passed. Evidence is attested, but not independently verified.";
+        } else if (evidence.status === "partially_verified") {
+          summary = "Execution completed and evaluation passed. Evidence is independently verified for some, but not all, satisfied criteria.";
         } else if (evidence.status === "traceable") {
           summary = "Execution completed and evaluation passed. Evidence is traceable, but not independently verified.";
         } else if (evidence.status === "untraceable") {
