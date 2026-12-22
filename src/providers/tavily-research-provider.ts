@@ -203,10 +203,12 @@ export class TavilyResearchProvider implements ResearchProvider {
           });
         }
 
-        if (payload.usage && typeof payload.usage === "object" &&
-            Number.isSafeInteger((payload.usage as Record<string, unknown>).credits) &&
-            ((payload.usage as Record<string, number>).credits >= 0)) {
-          totalCredits += (payload.usage as { credits: number }).credits;
+        const usage = payload.usage;
+        const credits = usage && typeof usage === "object"
+          ? (usage as Record<string, unknown>).credits
+          : undefined;
+        if (typeof credits === "number" && Number.isSafeInteger(credits) && credits >= 0) {
+          totalCredits += credits;
         } else {
           allUsageReported = false;
         }
