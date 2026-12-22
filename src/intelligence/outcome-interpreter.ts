@@ -1,4 +1,5 @@
 import {
+  hashEvidenceContent,
   summarizeEvidenceVerification,
   type EvidenceArtifact,
   type EvidenceVerification,
@@ -102,19 +103,32 @@ export function interpretRunOutcome(input: {
     eventSequences.add(event.sequence);
   }
 
-  const artifactIds = new Set<string>();
+  const artifactsById = new Map<string, EvidenceArtifact>();
   for (const artifact of input.artifacts) {
     if (artifact.tenantId !== tenantId || artifact.runId !== run.id) {
       throw new Error("Outcome evidence artifacts must belong to the trusted tenant and inspected run.");
     }
-    if (artifactIds.has(artifact.id)) {
+    if (artifactsById.has(artifact.id)) {
       throw new Error("Outcome evidence artifact identifiers must be unique.");
     }
-    artifactIds.add(artifact.id);
+    const { recordedAt: _recordedAt, contentHash, ...artifactInput } = artifact;
+    if (hashEvidenceContent(artifactInput) !== contentHash) {
+      throw new Error("Outcome evidence artifact content does not match its recorded hash.");
+    }
+    artifactsById.set(artifact.id, artifact);
   }
+  const verificationIds = new Set<string>();
   for (const verification of input.verifications) {
     if (verification.tenantId !== tenantId || verification.runId !== run.id) {
       throw new Error("Outcome evidence verifications must belong to the trusted tenant and inspected run.");
+    }
+    if (verificationIds.has(verification.id)) {
+      throw new Error("Outcome evidence verification identifiers must be unique.");
+    }
+    verificationIds.add(verification.id);
+    const artifact = artifactsById.get(verification.artifactId);
+    if (!artifact || verification.artifactHash !== artifact.contentHash) {
+      throw new Error("Outcome evidence verifications must reference a listed artifact with its exact content hash.");
     }
   }
 
