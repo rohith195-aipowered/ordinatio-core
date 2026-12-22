@@ -93,6 +93,7 @@ export class TavilyResearchProvider implements ResearchProvider {
       controller.abort(new Error("Tavily request timed out."));
     }, this.timeoutMs);
 
+    const maxSources = request.maxSources ?? 10;
     const sourcesByUrl = new Map<string, ResearchSource>();
     const findings: ResearchProviderResult["findings"] = [];
     const unansweredQuestions: string[] = [];
@@ -112,7 +113,7 @@ export class TavilyResearchProvider implements ResearchProvider {
             { category: "unknown" },
           );
         }
-        const remaining = request.maxSources - sourcesByUrl.size;
+        const remaining = maxSources - sourcesByUrl.size;
         if (remaining <= 0) {
           unansweredQuestions.push(question);
           continue;
@@ -210,8 +211,8 @@ export class TavilyResearchProvider implements ResearchProvider {
 
         const supportingSourceIds: string[] = [];
         for (const raw of payload.results as TavilySearchResult[]) {
-          if (sourcesByUrl.size >= request.maxSources) break;
-          if (!raw || !nonEmptyString(raw.title) || !nonEmptyString(raw.url) || !nonEmptyString(raw.content)) continue;
+          if (sourcesByUrl.size >= maxSources) break;
+          if (!raw || !nonEmptyString(raw.title) || !nonEmptyString(raw.url) || raw.url.length > 2048 || !nonEmptyString(raw.content)) continue;
           let parsedUrl: URL;
           try { parsedUrl = new URL(raw.url); } catch { continue; }
           if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password) continue;
