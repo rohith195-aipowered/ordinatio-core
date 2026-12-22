@@ -30,7 +30,7 @@ Evidence is modeled as immutable, tenant- and run-scoped artifacts with provenan
 
 `interpretRunOutcome` builds a deterministic user-facing read model from a trusted tenant ID, the authoritative Core run snapshot, its event journal, and tenant/run-scoped evidence artifacts and verification decisions. It reports execution state, step progress, evaluator criteria, and evidence-verification level without invoking a model or copying raw capability outputs/provider errors into the report.
 
-A run is reported as evaluated completion only when its Core status is `succeeded` and its evaluator result passed. Independent verification is a separate claim and requires hash-matched independent or human verification for every satisfied criterion. Traceable capability output, provider attestation, and independent verification are never conflated. Interrupted, rejected, failed, or unevaluated runs are not described as completed. Cross-tenant/cross-run evidence and events are rejected.
+A run is reported as evaluated completion only when its Core status is `succeeded` and its evaluator result passes while accounting for every objective success criterion with no unmet or unknown criteria. Independent verification is a separate claim and requires hash-matched independent or human verification for every satisfied criterion. Traceable capability output, provider attestation, and independent verification are never conflated. Interrupted, rejected, failed, or unevaluated runs are not described as completed. Cross-tenant/cross-run evidence and events are rejected.
 
 Example application composition:
 
