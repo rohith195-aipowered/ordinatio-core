@@ -190,6 +190,27 @@ describe("interpretRunOutcome", () => {
     expect(result.summary).toContain("objective evaluation did not pass");
   });
 
+  it("does not accept a passing evaluation that omits objective success criteria", () => {
+    const result = interpretRunOutcome({
+      tenantId: "tenant-a",
+      run: makeRun({
+        evaluation: {
+          passed: true,
+          satisfiedCriteria: [],
+          unmetCriteria: [],
+          explanation: "The evaluator returned pass without accounting for the criterion.",
+        },
+      }),
+      events: [event],
+      artifacts: [],
+      verifications: [],
+    });
+
+    expect(result.status).toBe("evaluation_failed");
+    expect(result.canReportEvaluatedCompletion).toBe(false);
+    expect(result.summary).toContain("does not account for every objective success criterion");
+  });
+
   it("does not report completion when the run was interrupted", () => {
     const result = interpretRunOutcome({
       tenantId: "tenant-a",
