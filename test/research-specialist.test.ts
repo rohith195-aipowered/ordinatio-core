@@ -127,6 +127,18 @@ describe("Research Specialist capability", () => {
     expect(result.usage).toEqual({ costMicros: 125_000 });
   });
 
+  it("applies a bounded default source limit before calling the provider", async () => {
+    const research = vi.fn(async () => structuredClone(providerResult));
+    const capability = createResearchCapability(provider({ research }), { maxCostMicros: 500_000 });
+    const { maxSources: _ignored, ...withoutLimit } = request;
+
+    await capability.execute(withoutLimit, context());
+
+    expect(research).toHaveBeenCalledWith({ ...withoutLimit, maxSources: 10 }, {
+      idempotencyKey: "stable-step-idempotency-key",
+    });
+  });
+
   it("validates the final output through the Core capability registry", async () => {
     const capability = createResearchCapability(provider(), { maxCostMicros: 500_000 });
     const registry = new CapabilityRegistry([capability]);
