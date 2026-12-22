@@ -50,6 +50,7 @@ The summary is an orientation to the returned findings, not an independent fact 
 
 - Provider adapters must not place credentials in prompts, capability output, or ordinary logs.
 - Provider errors should be mapped to existing `CapabilityExecutionError` categories only when the adapter has authoritative knowledge of the failure class. Unknown errors remain non-retryable.
+- Because idempotency is declared unsupported in GAP-013A, the Core policy grant must explicitly allow that risk and the runtime will require approval for each invocation. This is intentionally conservative until a concrete provider adapter demonstrates reliable deduplication semantics.
 - Cancellation, timeout, or a lost worker lease does not prove the external provider stopped processing.
 - The capability declares idempotency unsupported until adapter semantics are demonstrated. Core's uncertain receipt/reconciliation rules remain authoritative.
 - The capability declares a trusted `maxCostMicros`. Provider usage is forwarded when available; omitted usage causes the configured reservation to be charged under existing Core resource-budget semantics.
