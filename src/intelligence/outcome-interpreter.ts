@@ -169,6 +169,20 @@ export function interpretRunOutcome(input: {
     verifications: input.verifications,
   });
 
+  const objectiveCriteria = new Set(run.objective.successCriteria);
+  const satisfiedCriteria = new Set(evaluation?.satisfiedCriteria ?? []);
+  const unmetCriteria = new Set(evaluation?.unmetCriteria ?? []);
+  const evaluationAccountsForEveryCriterion =
+    objectiveCriteria.size > 0 &&
+    satisfiedCriteria.size === (evaluation?.satisfiedCriteria.length ?? 0) &&
+    unmetCriteria.size === (evaluation?.unmetCriteria.length ?? 0) &&
+    [...satisfiedCriteria].every((criterion) => objectiveCriteria.has(criterion) && !unmetCriteria.has(criterion)) &&
+    [...unmetCriteria].every((criterion) => objectiveCriteria.has(criterion)) &&
+    [...objectiveCriteria].every((criterion) => satisfiedCriteria.has(criterion));
+  const evaluationPasses = evaluation?.passed === true &&
+    evaluationAccountsForEveryCriterion &&
+    (evaluation?.unmetCriteria.length ?? 0) === 0;
+
   let status: InterpretedOutcomeStatus;
   let summary: string;
   switch (run.status) {
@@ -202,7 +216,7 @@ export function interpretRunOutcome(input: {
       summary = "Execution was rejected by governance. The objective is not reported as completed.";
       break;
     case "succeeded":
-      if (evaluation?.passed === true) {
+      if (evaluationPasses) {
         status = "completed";
         if (evidence.status === "independently_verified") {
           summary = "Execution completed, evaluation passed, and every satisfied criterion has independently verified evidence.";
@@ -217,9 +231,11 @@ export function interpretRunOutcome(input: {
         } else {
           summary = "Execution completed and evaluation passed. No evidence verification classification is applicable.";
         }
-      } else if (evaluation?.passed === false) {
+      } else if (evaluation) {
         status = "evaluation_failed";
-        summary = "Execution reached a succeeded runtime state, but the objective evaluation did not pass. Unmet criteria remain.";
+        summary = evaluation.passed
+          ? "The evaluator marked the run as passed, but its result does not account for every objective success criterion. Completion cannot be confirmed."
+          : "Execution reached a succeeded runtime state, but the objective evaluation did not pass. Unmet criteria remain.";
       } else {
         status = "evaluation_unavailable";
         summary = "Execution reached a succeeded runtime state, but no evaluation is available. Objective completion cannot be confirmed.";
@@ -228,7 +244,7 @@ export function interpretRunOutcome(input: {
   }
 
   const lastEvent = orderedEvents.at(-1);
-  const canReportEvaluatedCompletion = run.status === "succeeded" && evaluation?.passed === true;
+  const canReportEvaluatedCompletion = run.status === "succeeded" && evaluationPasses;
   return {
     schemaVersion: 1,
     runId: run.id,
