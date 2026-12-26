@@ -184,7 +184,9 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
     });
     const tenantUsageKey = this.scopeKey(tenantId, "tenant", policy.tenantBudgetId);
     const tenantUsage = this.tenantUsage.get(tenantUsageKey) ?? new Map<string, UsageLedger>();
-    for (const limit of policy.tenantMaxUsageUnits ?? []) {
+    const configuredTenantUnits = policy.tenantMaxUsageUnits ?? [];
+    if (tenantUsage.size !== configuredTenantUnits.length) throw new Error("Tenant usage policy changed within an existing budget window.");
+    for (const limit of configuredTenantUnits) {
       const existing = tenantUsage.get(limit.unit);
       if (existing && existing.limit !== limit.quantity) throw new Error("Tenant usage policy changed for " + limit.unit + " within an existing budget window.");
       if (!existing) tenantUsage.set(limit.unit, { limit: limit.quantity, reserved: 0, spent: 0 });
@@ -262,6 +264,9 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
       const actual = actualUnits.find((item) => item.unit === reserved.unit)!;
       const tenantUnit = tenantUnitLedger.get(reserved.unit)!;
       const runUnit = runUnitLedger.get(reserved.unit)!;
+      if (!Number.isSafeInteger(tenantUnit.spent + actual.quantity) || !Number.isSafeInteger(runUnit.spent + actual.quantity)) {
+        throw new Error("Provider usage settlement exceeds the safe integer range.");
+      }
       tenantUnit.reserved -= reserved.quantity; tenantUnit.spent += actual.quantity;
       runUnit.reserved -= reserved.quantity; runUnit.spent += actual.quantity;
     }
