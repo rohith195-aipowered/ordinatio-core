@@ -123,7 +123,7 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
     } finally { client.release(); }
   }
 
-  async reserveCapability(tenantId: string, runId: string, stepId: string, attempt: number, amountMicros: number, usageUnits: import("../core/resource-budget.js").UsageUnit[] = []): Promise<ResourceBudgetReservation> {
+  async reserveCapability(tenantId: string, runId: string, stepId: string, attempt: number, amountMicros: number, usageUnits: import("../core/resource-budget.js").ResourceBudgetUsageUnit[] = []): Promise<ResourceBudgetReservation> {
     if (tenantId !== this.tenantId) throw new Error("Resource budget tenant mismatch.");
     if (usageUnits.length > 0) throw new Error("PostgreSQL provider-unit budget enforcement is not available until GAP-013D3; refusing unmetered execution.");
     if (!Number.isSafeInteger(amountMicros) || amountMicros < 0 || !Number.isSafeInteger(attempt) || attempt < 1 || !stepId.trim()) {
@@ -198,7 +198,7 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
     } finally { client.release(); }
   }
 
-  async settleCapability(tenantId: string, runId: string, stepId: string, attempt: number, actualCostMicros: number, actualUsageUnits?: import("../core/resource-budget.js").UsageUnit[]): Promise<ResourceBudgetReservation> {
+  async settleCapability(tenantId: string, runId: string, stepId: string, attempt: number, actualCostMicros: number, actualUsageUnits?: import("../core/resource-budget.js").ResourceBudgetUsageUnit[]): Promise<ResourceBudgetReservation> {
     if (tenantId !== this.tenantId) throw new Error("Resource budget tenant mismatch.");
     if (actualUsageUnits && actualUsageUnits.length > 0) throw new Error("PostgreSQL provider-unit budget enforcement is not available until GAP-013D3; refusing unmetered settlement.");
     if (!Number.isSafeInteger(actualCostMicros) || actualCostMicros < 0) throw new Error("actualCostMicros must be a non-negative safe integer.");
