@@ -29,14 +29,25 @@ function historyFromTurns(turns: readonly IntakeTurn[]): IntentConversationTurn[
   });
 }
 
-function stableTurnId(key: string): string {\n  const hex = createHash("sha256").update(key).digest("hex").slice(0, 32).split("");\n  hex[12] = "5"; hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);\n  const value = hex.join("");\n  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;\n}\n\nfunction makeReview(interpretation: Extract<GovernedInterpretationResult, { status: "interpreted" }>["interpretation"], sourceTurnIds: string[]): NonNullable<IntakeSnapshot["review"]> | undefined {
+function stableTurnId(key: string): string {
+  const hex = createHash("sha256").update(key).digest("hex").slice(0, 32).split("");
+  hex[12] = "5";
+  hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  const value = hex.join("");
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
+
+function makeReview(
+  interpretation: Extract<GovernedInterpretationResult, { status: "interpreted" }>["interpretation"],
+  sourceTurnIds: string[],
+): NonNullable<IntakeSnapshot["review"]> | undefined {
   if (interpretation.status !== "ready_for_objective") return undefined;
   const draft = {
     goal: interpretation.goal,
     desiredOutcomes: interpretation.desiredOutcomes,
     userStatedFacts: interpretation.extractedFacts
       .filter((fact) => fact.origin === "user_stated")
-      .map((fact) => ({ id: fact.id, key: fact.key, value: fact.value, sourceTurnIds })),
+      .map((fact) => ({ id: fact.id, key: fact.key, value: fact.value, sourceTurnIds: sourceTurnIds.slice(-50) })),
     inferredAssumptions: interpretation.assumptions,
     constraints: [] as string[],
     unresolvedRisks: interpretation.unresolvedRisks,
@@ -46,10 +57,8 @@ function stableTurnId(key: string): string {\n  const hex = createHash("sha256")
 
 /**
  * Multi-turn, durable founder-intake adapter.
- *
- * This slice deliberately stops at a reviewable interpretation. It never composes
- * an objective, proposes a plan, or submits to Core; GAP-014D owns confirmation
- * and the governed handoff.
+ * It stops at a reviewable interpretation. GAP-014D owns confirmation and
+ * the governed objective/planning/Core handoff.
  */
 export class IntakeOrchestrator {
   constructor(private readonly options: IntakeOrchestratorOptions) {
@@ -58,6 +67,9 @@ export class IntakeOrchestrator {
 
   async start(input: { message: string; idempotencyKey: string }): Promise<IntakeOrchestrationResult> {
     requireMessage(input.message);
+    if (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.trim() || input.idempotencyKey.length > 256) {
+      throw new Error("A valid idempotencyKey is required.");
+    }
     const conversation = await this.options.store.createConversation(this.options.principal);
     return this.sendMessage({ conversationId: conversation.id, ...input });
   }
@@ -88,8 +100,28 @@ export class IntakeOrchestrator {
     ]);
     if (!snapshot) return { status: "blocked", conversationId: input.conversationId, reason: "Conversation snapshot is unavailable." };
 
+    // A completed command is replayed from durable state before any model call.
+    const priorTurn = turns.find((turn) => turn.idempotencyKey === input.idempotencyKey);
+    if (priorTurn) {
+      if (priorTurn.actor !== "founder" || priorTurn.kind !== "message" || priorTurn.content !== input.message) {
+        throw new Error("Intake idempotency key was reused with a different message.");
+      }
+      if (snapshot.interpretation?.status === "needs_clarification") {
+        return {
+          status: "needs_clarification",
+          conversationId: input.conversationId,
+          revision: conversation.revision,
+          interpretation: snapshot.interpretation,
+          blockers: evaluateIntakeReadiness(snapshot.interpretation, snapshot.answers, snapshot.unresolvedConflicts).blockers,
+        };
+      }
+      if (snapshot.interpretation?.status === "ready_for_objective" && snapshot.review) {
+        return { status: "ready_for_review", conversationId: input.conversationId, revision: conversation.revision, interpretation: snapshot.interpretation, review: snapshot.review };
+      }
+      return { status: "blocked", conversationId: input.conversationId, reason: "A prior turn exists but its interpretation checkpoint is unavailable." };
+    }
+
     const history = historyFromTurns(turns);
-    history.push({ role: "user", content: input.message });
     const interpreted = await intelligence.interpretTurn({
       request: { message: input.message, conversationId: input.conversationId },
       idempotencyKey: input.idempotencyKey,
@@ -102,23 +134,19 @@ export class IntakeOrchestrator {
     const nextRevision = conversation.revision + 1;
     const interpretation = interpreted.interpretation;
     const conflicts = interpretation.status === "needs_clarification"
-      ? interpretation.conflicts.map((conflict) => ({
-          id: conflict.id,
-          description: conflict.description,
-          factIds: [...conflict.factIds],
-        }))
+      ? interpretation.conflicts.map((conflict) => ({ id: conflict.id, description: conflict.description, factIds: [...conflict.factIds] }))
       : [];
+    const sourceTurnIds = [...turns.filter((turn) => turn.actor === "founder").map((turn) => turn.id), stableTurnId(input.idempotencyKey)];
+    const review = makeReview(interpretation, sourceTurnIds);
     const nextSnapshot: IntakeSnapshot = {
       schemaVersion: INTAKE_SCHEMA_VERSION,
       revision: nextRevision,
       interpretation,
-      activeQuestionIds: interpretation.status === "needs_clarification"
-        ? interpretation.questions.map((question) => question.id)
-        : [],
+      activeQuestionIds: interpretation.status === "needs_clarification" ? interpretation.questions.map((question) => question.id) : [],
       answeredQuestionIds: snapshot.answeredQuestionIds,
       unresolvedConflicts: conflicts,
       answers: snapshot.answers,
-      ...(makeReview(interpretation, [...turns.filter((turn) => turn.actor === "founder").map((turn) => turn.id), stableTurnId(input.idempotencyKey)]) ? { review: makeReview(interpretation, [...turns.filter((turn) => turn.actor === "founder").map((turn) => turn.id), stableTurnId(input.idempotencyKey)])! } : {}),
+      ...(review ? { review } : {}),
     };
     const readiness = evaluateIntakeReadiness(interpretation, nextSnapshot.answers, nextSnapshot.unresolvedConflicts);
     const nextStatus = readiness.ready ? "awaiting_confirmation" as const : "collecting" as const;
@@ -142,20 +170,8 @@ export class IntakeOrchestrator {
       return { status: "blocked", conversationId: input.conversationId, reason: `Conversation changed concurrently; current revision is ${applied.currentRevision}. Reload before continuing.` };
     }
     if (interpretation.status === "needs_clarification") {
-      return {
-        status: "needs_clarification",
-        conversationId: input.conversationId,
-        revision: applied.result.conversation.revision,
-        interpretation,
-        blockers: readiness.blockers,
-      };
+      return { status: "needs_clarification", conversationId: input.conversationId, revision: applied.result.conversation.revision, interpretation, blockers: readiness.blockers };
     }
-    return {
-      status: "ready_for_review",
-      conversationId: input.conversationId,
-      revision: applied.result.conversation.revision,
-      interpretation,
-      review: nextSnapshot.review!,
-    };
+    return { status: "ready_for_review", conversationId: input.conversationId, revision: applied.result.conversation.revision, interpretation, review: review! };
   }
 }
