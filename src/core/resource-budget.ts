@@ -10,7 +10,11 @@ export interface ResourceBudgetPolicy {
   /** Require human approval when projected maximum run cost reaches this threshold. */
   approvalThresholdMicros?: number;
   maxRunDurationMs: number;
+  tenantMaxUsageUnits?: UsageUnit[];
+  runMaxUsageUnits?: UsageUnit[];
 }
+
+export interface UsageUnit { unit: string; quantity: number; }
 
 export type ResourceBudgetBinding = Readonly<ResourceBudgetPolicy>;
 
@@ -21,6 +25,8 @@ export interface ResourceBudgetReservation {
   attempt: number;
   reservedCostMicros: number;
   actualCostMicros?: number;
+  reservedUsageUnits: UsageUnit[];
+  actualUsageUnits?: UsageUnit[];
   status: "reserved" | "settled";
   createdAt: string;
   updatedAt: string;
@@ -40,6 +46,7 @@ export interface ResourceBudgetStore {
     stepId: string,
     attempt: number,
     amountMicros: number,
+    usageUnits?: UsageUnit[],
   ): Promise<ResourceBudgetReservation>;
   settleCapability(
     tenantId: string,
@@ -47,6 +54,7 @@ export interface ResourceBudgetStore {
     stepId: string,
     attempt: number,
     actualCostMicros: number,
+    actualUsageUnits?: UsageUnit[],
   ): Promise<ResourceBudgetReservation>;
   assertWithinDuration(
     tenantId: string,
@@ -54,6 +62,20 @@ export interface ResourceBudgetStore {
     createdAt: string,
     now: string,
   ): Promise<void>;
+}
+
+function canonicalUnits(units: UsageUnit[]): string { return JSON.stringify([...units].sort((a, b) => a.unit.localeCompare(b.unit))); }
+
+function validateUsageUnitLimits(units: UsageUnit[] | undefined, label: string): void {
+  if (units === undefined) return;
+  if (!Array.isArray(units) || units.length > 20) throw new Error(label + " must contain at most 20 usage units.");
+  const seen = new Set<string>();
+  for (const [index, item] of units.entries()) {
+    if (!item || typeof item.unit !== "string" || !/^[a-z][a-z0-9_.-]{0,63}$/.test(item.unit)) throw new Error(label + "[" + index + "].unit must be a lowercase identifier.");
+    requireInteger(item.quantity, label + "[" + index + "].quantity");
+    if (seen.has(item.unit)) throw new Error(label + " contains duplicate unit " + item.unit + ".");
+    seen.add(item.unit);
+  }
 }
 
 function requireInteger(value: number, label: string, minimum = 0): void {
@@ -73,6 +95,14 @@ export function validateResourceBudgetPolicy(policy: ResourceBudgetPolicy): void
   requireInteger(policy.tenantMaxSteps, "tenantMaxSteps", 1);
   requireInteger(policy.runMaxSteps, "runMaxSteps", 1);
   requireInteger(policy.maxRunDurationMs, "maxRunDurationMs", 1);
+  validateUsageUnitLimits(policy.tenantMaxUsageUnits, "tenantMaxUsageUnits");
+  validateUsageUnitLimits(policy.runMaxUsageUnits, "runMaxUsageUnits");
+  const tenantLimits = new Map((policy.tenantMaxUsageUnits ?? []).map((item) => [item.unit, item.quantity]));
+  for (const item of policy.runMaxUsageUnits ?? []) {
+    const tenantLimit = tenantLimits.get(item.unit);
+    if (tenantLimit === undefined) throw new Error("runMaxUsageUnits contains " + item.unit + " without a tenant ceiling.");
+    if (item.quantity > tenantLimit) throw new Error("Run usage ceiling for " + item.unit + " cannot exceed its tenant ceiling.");
+  }
   if (policy.approvalThresholdMicros !== undefined) {
     requireInteger(policy.approvalThresholdMicros, "approvalThresholdMicros");
     if (policy.approvalThresholdMicros > policy.runMaxCostMicros) {
@@ -81,7 +111,10 @@ export function validateResourceBudgetPolicy(policy: ResourceBudgetPolicy): void
   }
 }
 
+interface UsageLedger { limit: number; reserved: number; spent: number; }
+
 interface BudgetScope {
+  usage: Map<string, UsageLedger>;
   limitMicros: number;
   reservedMicros: number;
   spentMicros: number;
@@ -103,6 +136,8 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
   private readonly scopes = new Map<string, BudgetScope>();
   private readonly runPolicies = new Map<string, { createdAt: string; plannedSteps: number; policy: ResourceBudgetBinding }>();
   private readonly reservations = new Map<string, ResourceBudgetReservation>();
+  private readonly tenantUsage = new Map<string, Map<string, UsageLedger>>();
+  private readonly runUsage = new Map<string, Map<string, UsageLedger>>();
 
   private scopeKey(tenantId: string, type: "tenant" | "run", id: string): string {
     return `${tenantId}:${type}:${id}`;
@@ -148,19 +183,29 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
       maxCalls: policy.runMaxCapabilityCalls, calls: 0,
       maxSteps: policy.runMaxSteps, steps: plannedSteps, maxRunDurationMs: policy.maxRunDurationMs,
     });
+    const tenantUsageKey = this.scopeKey(tenantId, "tenant", policy.tenantBudgetId);
+    const tenantUsage = this.tenantUsage.get(tenantUsageKey) ?? new Map<string, UsageLedger>();
+    for (const limit of policy.tenantMaxUsageUnits ?? []) {
+      const existing = tenantUsage.get(limit.unit);
+      if (existing && existing.limit !== limit.quantity) throw new Error("Tenant usage policy changed for " + limit.unit + " within an existing budget window.");
+      if (!existing) tenantUsage.set(limit.unit, { limit: limit.quantity, reserved: 0, spent: 0 });
+    }
+    this.tenantUsage.set(tenantUsageKey, tenantUsage);
+    this.runUsage.set(runKey, new Map((policy.runMaxUsageUnits ?? []).map((item) => [item.unit, { limit: item.quantity, reserved: 0, spent: 0 }])));
     this.runPolicies.set(runKey, { createdAt, plannedSteps, policy: structuredClone(policy) });
   }
 
-  async reserveCapability(tenantId: string, runId: string, stepId: string, attempt: number, amountMicros: number): Promise<ResourceBudgetReservation> {
+  async reserveCapability(tenantId: string, runId: string, stepId: string, attempt: number, amountMicros: number, usageUnits: UsageUnit[] = []): Promise<ResourceBudgetReservation> {
     requireInteger(amountMicros, "amountMicros");
     requireInteger(attempt, "attempt", 1);
     if (!stepId.trim()) throw new Error("stepId is required for a budget reservation.");
     const key = this.reservationKey(tenantId, runId, stepId, attempt);
     const existing = this.reservations.get(key);
     if (existing) {
-      if (existing.reservedCostMicros !== amountMicros) throw new Error("Resource reservation amount changed for the same capability attempt.");
+      if (existing.reservedCostMicros !== amountMicros || canonicalUnits(existing.reservedUsageUnits) !== canonicalUnits(usageUnits)) throw new Error("Resource reservation amount changed for the same capability attempt.");
       return structuredClone(existing);
     }
+    validateUsageUnitLimits(usageUnits, "usageUnits");
     const runPolicy = this.runPolicies.get(this.scopeKey(tenantId, "run", runId));
     if (!runPolicy) throw new Error("Run resource budget has not been initialized.");
     await this.assertWithinDuration(tenantId, runId, runPolicy.createdAt, new Date().toISOString());
@@ -170,24 +215,38 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
     if (run.spentMicros + run.reservedMicros + amountMicros > run.limitMicros) throw new Error("Run resource budget exceeded: cost limit.");
     if (tenant.calls >= tenant.maxCalls) throw new Error("Tenant resource budget exceeded: capability call limit.");
     if (run.calls >= run.maxCalls) throw new Error("Run resource budget exceeded: capability call limit.");
+    const tenantUnitLedger = this.tenantUsage.get(this.scopeKey(tenantId, "tenant", runPolicy.policy.tenantBudgetId)) ?? new Map<string, UsageLedger>();
+    const runUnitLedger = this.runUsage.get(this.scopeKey(tenantId, "run", runId)) ?? new Map<string, UsageLedger>();
+    for (const item of usageUnits) {
+      const tenantUnit = tenantUnitLedger.get(item.unit);
+      const runUnit = runUnitLedger.get(item.unit);
+      if (!tenantUnit || !runUnit) throw new Error("No tenant and run usage ceilings are configured for " + item.unit + ".");
+      if (!Number.isSafeInteger(tenantUnit.spent + tenantUnit.reserved + item.quantity) || tenantUnit.spent + tenantUnit.reserved + item.quantity > tenantUnit.limit) throw new Error("Tenant resource budget exceeded: " + item.unit + " usage limit.");
+      if (!Number.isSafeInteger(runUnit.spent + runUnit.reserved + item.quantity) || runUnit.spent + runUnit.reserved + item.quantity > runUnit.limit) throw new Error("Run resource budget exceeded: " + item.unit + " usage limit.");
+    }
     tenant.calls += 1; run.calls += 1;
     tenant.reservedMicros += amountMicros; run.reservedMicros += amountMicros;
+    for (const item of usageUnits) { tenantUnitLedger.get(item.unit)!.reserved += item.quantity; runUnitLedger.get(item.unit)!.reserved += item.quantity; }
     const timestamp = new Date().toISOString();
     const reservation: ResourceBudgetReservation = {
-      tenantId, runId, stepId, attempt, reservedCostMicros: amountMicros,
+      tenantId, runId, stepId, attempt, reservedCostMicros: amountMicros, reservedUsageUnits: structuredClone(usageUnits),
       status: "reserved", createdAt: timestamp, updatedAt: timestamp,
     };
     this.reservations.set(key, reservation);
     return structuredClone(reservation);
   }
 
-  async settleCapability(tenantId: string, runId: string, stepId: string, attempt: number, actualCostMicros: number): Promise<ResourceBudgetReservation> {
+  async settleCapability(tenantId: string, runId: string, stepId: string, attempt: number, actualCostMicros: number, actualUsageUnits?: UsageUnit[]): Promise<ResourceBudgetReservation> {
     requireInteger(actualCostMicros, "actualCostMicros");
     const key = this.reservationKey(tenantId, runId, stepId, attempt);
     const reservation = this.reservations.get(key);
     if (!reservation) throw new Error("A capability budget reservation is required before settlement.");
+    const actualUnits = actualUsageUnits === undefined ? structuredClone(reservation.reservedUsageUnits) : structuredClone(actualUsageUnits);
+    validateUsageUnitLimits(actualUnits, "actualUsageUnits");
+    if (actualUnits.some((item) => !reservation.reservedUsageUnits.some((reserved) => reserved.unit === item.unit && item.quantity <= reserved.quantity))) throw new Error("Actual provider usage exceeds or does not match its reserved unit ceiling.");
+    for (const reserved of reservation.reservedUsageUnits) if (!actualUnits.some((item) => item.unit === reserved.unit)) actualUnits.push({ unit: reserved.unit, quantity: reserved.quantity });
     if (reservation.status === "settled") {
-      if (reservation.actualCostMicros !== actualCostMicros) throw new Error("Capability budget settlement is immutable.");
+      if (reservation.actualCostMicros !== actualCostMicros || canonicalUnits(reservation.actualUsageUnits ?? []) !== canonicalUnits(actualUnits)) throw new Error("Capability budget settlement is immutable.");
       return structuredClone(reservation);
     }
     const runPolicy = this.runPolicies.get(this.scopeKey(tenantId, "run", runId));
@@ -198,7 +257,17 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
     run.reservedMicros -= reservation.reservedCostMicros;
     tenant.spentMicros += actualCostMicros;
     run.spentMicros += actualCostMicros;
+    const tenantUnitLedger = this.tenantUsage.get(this.scopeKey(tenantId, "tenant", runPolicy.policy.tenantBudgetId)) ?? new Map<string, UsageLedger>();
+    const runUnitLedger = this.runUsage.get(this.scopeKey(tenantId, "run", runId)) ?? new Map<string, UsageLedger>();
+    for (const reserved of reservation.reservedUsageUnits) {
+      const actual = actualUnits.find((item) => item.unit === reserved.unit)!;
+      const tenantUnit = tenantUnitLedger.get(reserved.unit)!;
+      const runUnit = runUnitLedger.get(reserved.unit)!;
+      tenantUnit.reserved -= reserved.quantity; tenantUnit.spent += actual.quantity;
+      runUnit.reserved -= reserved.quantity; runUnit.spent += actual.quantity;
+    }
     reservation.actualCostMicros = actualCostMicros;
+    reservation.actualUsageUnits = actualUnits;
     reservation.status = "settled";
     reservation.updatedAt = new Date().toISOString();
     return structuredClone(reservation);
