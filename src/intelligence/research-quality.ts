@@ -97,11 +97,13 @@ export function assessResearchQuality(
   });
 
   const totalFindings = findings.length;
+  const citedSourceIds = new Set(findings.flatMap((finding) => finding.supportingSourceIds));
+  const citedSourceCount = citedSourceIds.size;
   const crossDomainRatio = totalFindings === 0 ? 0 : crossDomainFindingCount / totalFindings;
   const evidenceCoverage: ResearchQualityAssessment["evidenceCoverage"] =
     totalFindings > 0 && crossDomainRatio >= 0.7 && unansweredQuestions.length === 0
       ? "broad"
-      : totalFindings > 0 && (crossDomainRatio >= 0.3 || sources.length >= 2)
+      : totalFindings > 0 && (crossDomainRatio >= 0.3 || citedSourceCount >= 2)
         ? "partial"
         : "thin";
 
