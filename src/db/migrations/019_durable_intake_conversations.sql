@@ -105,7 +105,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app') THEN
     GRANT SELECT, INSERT, DELETE ON ordinatio_intake_conversations TO ordinatio_app;
     REVOKE UPDATE ON ordinatio_intake_conversations FROM ordinatio_app;
-    GRANT UPDATE (status,revision,next_turn_sequence,snapshot,submitted_run_id,submitted_objective_id,blocked_code,updated_at) ON ordinatio_intake_conversations TO ordinatio_app;
+    GRANT UPDATE (status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,submitted_run_id,submitted_objective_id,blocked_code,updated_at) ON ordinatio_intake_conversations TO ordinatio_app;
     REVOKE UPDATE, DELETE ON ordinatio_intake_turns FROM ordinatio_app;
     GRANT SELECT, INSERT ON ordinatio_intake_turns TO ordinatio_app;
     REVOKE UPDATE, DELETE ON ordinatio_intake_commands FROM ordinatio_app;
