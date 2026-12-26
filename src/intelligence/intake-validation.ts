@@ -5,7 +5,7 @@ import { INTAKE_SCHEMA_VERSION } from "./intake-contracts.js";
 export class IntakeContractValidationError extends Error {
   constructor(message: string) { super(message); this.name = "IntakeContractValidationError"; }
 }
-const fail = (message: string): never => { throw new IntakeContractValidationError(message); };
+function fail(message: string): never { throw new IntakeContractValidationError(message); }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value) &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
