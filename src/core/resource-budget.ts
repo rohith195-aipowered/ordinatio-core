@@ -183,9 +183,10 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
       maxSteps: policy.runMaxSteps, steps: plannedSteps, maxRunDurationMs: policy.maxRunDurationMs,
     });
     const tenantUsageKey = this.scopeKey(tenantId, "tenant", policy.tenantBudgetId);
-    const tenantUsage = this.tenantUsage.get(tenantUsageKey) ?? new Map<string, UsageLedger>();
+    const existingTenantUsage = this.tenantUsage.get(tenantUsageKey);
+    const tenantUsage = existingTenantUsage ?? new Map<string, UsageLedger>();
     const configuredTenantUnits = policy.tenantMaxUsageUnits ?? [];
-    if (tenantUsage.size !== configuredTenantUnits.length) throw new Error("Tenant usage policy changed within an existing budget window.");
+    if (existingTenantUsage && tenantUsage.size !== configuredTenantUnits.length) throw new Error("Tenant usage policy changed within an existing budget window.");
     for (const limit of configuredTenantUnits) {
       const existing = tenantUsage.get(limit.unit);
       if (existing && existing.limit !== limit.quantity) throw new Error("Tenant usage policy changed for " + limit.unit + " within an existing budget window.");
