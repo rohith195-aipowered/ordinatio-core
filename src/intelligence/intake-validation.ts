@@ -9,25 +9,25 @@ const fail = (message: string): never => { throw new IntakeContractValidationErr
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value) &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-const str = (value: unknown, label: string, max = 512): asserts value is string => {
+function str(value: unknown, label: string, max = 512): asserts value is string {
   if (typeof value !== "string" || !value.trim() || value.length > max) fail(`${label} must be a non-empty string up to ${max} characters.`);
-};
-const integer = (value: unknown, label: string, min = 0): asserts value is number => {
+}
+function integer(value: unknown, label: string, min = 0): asserts value is number {
   if (!Number.isSafeInteger(value) || (value as number) < min) fail(`${label} must be a safe integer >= ${min}.`);
-};
-const timestamp = (value: unknown, label: string): asserts value is string => {
+}
+function timestamp(value: unknown, label: string): asserts value is string {
   str(value, label, 40);
   if (!Number.isFinite(Date.parse(value))) fail(`${label} must be an ISO-compatible timestamp.`);
 };
 const exact = (value: Record<string, unknown>, allowed: string[], label: string) => {
   const extra = Object.keys(value).filter((key) => !allowed.includes(key));
   if (extra.length) fail(`${label} contains unsupported fields: ${extra.join(", ")}.`);
-};
-const boundedJson = (value: unknown, label: string, maxBytes = 256 * 1024) => {
+}
+function boundedJson(value: unknown, label: string, maxBytes = 256 * 1024): void {
   let json: string;
   try { json = canonicalJson(value); } catch { fail(`${label} must be plain bounded JSON data.`); }
   if (Buffer.byteLength(json!, "utf8") > maxBytes) fail(`${label} exceeds ${maxBytes} bytes.`);
-};
+}
 
 export function validateIntakePrincipal(value: unknown): asserts value is IntakePrincipal {
   if (!isRecord(value)) fail("Trusted intake principal must be an object.");
