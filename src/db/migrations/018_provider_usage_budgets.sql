@@ -10,14 +10,14 @@ ALTER TABLE ordinatio_resource_budgets
 -- Once a scope's unit policy (including an empty policy) is pinned, application
 -- credentials must never be able to reopen it for mutation.
 CREATE OR REPLACE FUNCTION ordinatio_resource_budget_policy_pin_guard()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $guard$
 BEGIN
   IF OLD.usage_policy_pinned AND NOT NEW.usage_policy_pinned THEN
     RAISE EXCEPTION 'Resource budget usage policy pin is permanent';
   END IF;
   RETURN NEW;
 END;
-$;
+$guard$;
 DROP TRIGGER IF EXISTS ordinatio_resource_budget_policy_pin_guard_trigger
   ON ordinatio_resource_budgets;
 CREATE TRIGGER ordinatio_resource_budget_policy_pin_guard_trigger
