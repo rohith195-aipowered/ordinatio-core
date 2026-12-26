@@ -115,6 +115,31 @@ integration("PostgresIntakeSessionStore integration", () => {
     await expect(store.getConversation({ tenantId: "forged-tenant", principalId: "founder-a" }, conversation.id)).rejects.toThrow(/does not match/);
   });
 
+  it("enforces aggregate turn-data limits and database append-only protections", async () => {
+    const conversation = await store.createConversation(principal);
+    let revision = 1;
+    for (let i = 0; i < 52; i += 1) {
+      const message = "x".repeat(20_000);
+      const result = await store.applyCommand({
+        principal, conversationId: conversation.id,
+        command: command(`bounded-${i}`, revision, message),
+        nextStatus: "collecting", snapshot: snapshot(revision + 1), turn: turn(message),
+      });
+      expect(result.outcome).toBe("applied");
+      revision += 1;
+    }
+    await expect(store.applyCommand({
+      principal, conversationId: conversation.id,
+      command: command("aggregate-overflow", revision, "x".repeat(20_000)),
+      nextStatus: "collecting", snapshot: snapshot(revision + 1), turn: turn("x".repeat(20_000)),
+    })).rejects.toThrow(/1 MiB aggregate/);
+    expect((await store.getConversation(principal, conversation.id))?.revision).toBe(revision);
+    await expect(appPool.query(
+      "UPDATE ordinatio_intake_turns SET content='tampered' WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3",
+      [tenantId, principal.principalId, conversation.id],
+    )).rejects.toThrow();
+  });
+
   it("rejects malformed nested snapshot data before persistence", async () => {
     const conversation = await store.createConversation(principal);
     const malformed = { ...snapshot(2), answers: [{ questionId: "q1", value: "yes", provenance: "model", sourceTurnId: "turn-1" }] } as unknown as IntakeSnapshot;
