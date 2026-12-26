@@ -175,6 +175,25 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
       throw new Error("Tenant budget policy changed within an existing budget window.");
     }
     if (tenant.steps + plannedSteps > tenant.maxSteps) throw new Error("Tenant resource budget exceeded: planned step limit.");
+
+    // Validate and stage usage policy changes before mutating any budget scope.
+    // Compare unit identities as well as map size: replacing one unit with another
+    // must not leave a stale ledger in the tenant billing window.
+    const tenantUsageKey = this.scopeKey(tenantId, "tenant", policy.tenantBudgetId);
+    const existingTenantUsage = this.tenantUsage.get(tenantUsageKey);
+    const tenantUsage = existingTenantUsage ? new Map(existingTenantUsage) : new Map<string, UsageLedger>();
+    const configuredTenantUnits = policy.tenantMaxUsageUnits ?? [];
+    if (existingTenantUsage && tenantUsage.size !== configuredTenantUnits.length) throw new Error("Tenant usage policy changed within an existing budget window.");
+    for (const limit of configuredTenantUnits) {
+      const existing = tenantUsage.get(limit.unit);
+      if (existing && existing.limit !== limit.quantity) throw new Error("Tenant usage policy changed for " + limit.unit + " within an existing budget window.");
+      if (!existing && existingTenantUsage) throw new Error("Tenant usage policy changed within an existing budget window.");
+      if (!existing) tenantUsage.set(limit.unit, { limit: limit.quantity, reserved: 0, spent: 0 });
+    }
+    if (existingTenantUsage && [...tenantUsage.keys()].some((unit) => !configuredTenantUnits.some((item) => item.unit === unit))) {
+      throw new Error("Tenant usage policy changed within an existing budget window.");
+    }
+
     tenant.steps += plannedSteps;
     this.scopes.set(tenantKey, tenant);
     this.scopes.set(runKey, {
@@ -182,16 +201,6 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
       maxCalls: policy.runMaxCapabilityCalls, calls: 0,
       maxSteps: policy.runMaxSteps, steps: plannedSteps, maxRunDurationMs: policy.maxRunDurationMs,
     });
-    const tenantUsageKey = this.scopeKey(tenantId, "tenant", policy.tenantBudgetId);
-    const existingTenantUsage = this.tenantUsage.get(tenantUsageKey);
-    const tenantUsage = existingTenantUsage ?? new Map<string, UsageLedger>();
-    const configuredTenantUnits = policy.tenantMaxUsageUnits ?? [];
-    if (existingTenantUsage && tenantUsage.size !== configuredTenantUnits.length) throw new Error("Tenant usage policy changed within an existing budget window.");
-    for (const limit of configuredTenantUnits) {
-      const existing = tenantUsage.get(limit.unit);
-      if (existing && existing.limit !== limit.quantity) throw new Error("Tenant usage policy changed for " + limit.unit + " within an existing budget window.");
-      if (!existing) tenantUsage.set(limit.unit, { limit: limit.quantity, reserved: 0, spent: 0 });
-    }
     this.tenantUsage.set(tenantUsageKey, tenantUsage);
     this.runUsage.set(runKey, new Map((policy.runMaxUsageUnits ?? []).map((item) => [item.unit, { limit: item.quantity, reserved: 0, spent: 0 }])));
     this.runPolicies.set(runKey, { createdAt, plannedSteps, policy: structuredClone(policy) });
