@@ -136,3 +136,163 @@ BEGIN
     REVOKE DELETE ON ordinatio_resource_budget_reservation_units FROM ordinatio_app;
   END IF;
 END $$;
+
+
+-- A scope's policy is pinned after its complete unit set is inserted. Serialize
+-- policy-row creation against pinning so a concurrent INSERT cannot race the pin.
+CREATE OR REPLACE FUNCTION ordinatio_resource_budget_usage_unit_insert_guard()
+RETURNS trigger LANGUAGE plpgsql AS $insert_guard$
+DECLARE pinned BOOLEAN;
+BEGIN
+  SELECT usage_policy_pinned INTO pinned
+  FROM ordinatio_resource_budgets
+  WHERE tenant_id = NEW.tenant_id
+    AND scope_type = NEW.scope_type
+    AND scope_id = NEW.scope_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Resource budget scope does not exist for usage policy unit';
+  END IF;
+  IF pinned THEN
+    RAISE EXCEPTION 'Resource budget usage policy is already pinned';
+  END IF;
+  RETURN NEW;
+END;
+$insert_guard$;
+DROP TRIGGER IF EXISTS ordinatio_resource_budget_usage_unit_insert_guard_trigger
+  ON ordinatio_resource_budget_usage_units;
+CREATE TRIGGER ordinatio_resource_budget_usage_unit_insert_guard_trigger
+BEFORE INSERT ON ordinatio_resource_budget_usage_units
+FOR EACH ROW EXECUTE FUNCTION ordinatio_resource_budget_usage_unit_insert_guard();
+
+CREATE OR REPLACE FUNCTION ordinatio_resource_budget_usage_unit_delete_guard()
+RETURNS trigger LANGUAGE plpgsql AS $delete_guard$
+BEGIN
+  RAISE EXCEPTION 'Resource budget usage policy units are immutable';
+END;
+$delete_guard$;
+DROP TRIGGER IF EXISTS ordinatio_resource_budget_usage_unit_delete_guard_trigger
+  ON ordinatio_resource_budget_usage_units;
+CREATE TRIGGER ordinatio_resource_budget_usage_unit_delete_guard_trigger
+BEFORE DELETE ON ordinatio_resource_budget_usage_units
+FOR EACH ROW EXECUTE FUNCTION ordinatio_resource_budget_usage_unit_delete_guard();
+
+-- Counter columns are checked against the durable reservation journal at COMMIT.
+-- This permits the adapter's multi-statement transaction while making arbitrary
+-- direct SQL counter changes fail atomically, even if each individual value is
+-- non-negative and within BIGINT range.
+CREATE OR REPLACE FUNCTION ordinatio_assert_resource_usage_ledger_consistent(
+  p_tenant_id TEXT, p_scope_type TEXT, p_scope_id TEXT, p_unit TEXT
+) RETURNS VOID LANGUAGE plpgsql AS $consistency$
+DECLARE
+  expected_reserved NUMERIC;
+  expected_spent NUMERIC;
+  actual_reserved NUMERIC;
+  actual_spent NUMERIC;
+BEGIN
+  SELECT COALESCE(SUM(CASE WHEN r.status = 'reserved' THEN ru.reserved_quantity ELSE 0 END), 0),
+         COALESCE(SUM(CASE WHEN r.status = 'settled' THEN ru.actual_quantity ELSE 0 END), 0)
+    INTO expected_reserved, expected_spent
+  FROM ordinatio_resource_budget_reservation_units ru
+  JOIN ordinatio_resource_budget_reservations r
+    ON r.tenant_id=ru.tenant_id AND r.run_id=ru.run_id
+   AND r.step_id=ru.step_id AND r.attempt=ru.attempt
+  JOIN ordinatio_resource_budgets rb
+    ON rb.tenant_id=r.tenant_id AND rb.scope_type='run' AND rb.scope_id=r.run_id
+  WHERE ru.tenant_id=p_tenant_id AND ru.unit=p_unit
+    AND (
+      (p_scope_type='run' AND r.run_id=p_scope_id)
+      OR (p_scope_type='tenant' AND rb.tenant_budget_id=p_scope_id)
+    );
+
+  SELECT reserved_quantity, spent_quantity
+    INTO actual_reserved, actual_spent
+  FROM ordinatio_resource_budget_usage_units
+  WHERE tenant_id=p_tenant_id AND scope_type=p_scope_type
+    AND scope_id=p_scope_id AND unit=p_unit;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Resource usage ledger row is missing for %/%/%', p_scope_type, p_scope_id, p_unit;
+  END IF;
+  IF actual_reserved IS DISTINCT FROM expected_reserved
+     OR actual_spent IS DISTINCT FROM expected_spent THEN
+    RAISE EXCEPTION 'Resource usage ledger counters do not match reservation journal for %/%/% (reserved %, expected %; spent %, expected %)',
+      p_scope_type, p_scope_id, p_unit, actual_reserved, expected_reserved, actual_spent;
+  END IF;
+END;
+$consistency$;
+
+CREATE OR REPLACE FUNCTION ordinatio_check_resource_usage_ledger_row()
+RETURNS trigger LANGUAGE plpgsql AS $check_ledger$
+BEGIN
+  PERFORM ordinatio_assert_resource_usage_ledger_consistent(
+    NEW.tenant_id, NEW.scope_type, NEW.scope_id, NEW.unit
+  );
+  RETURN NULL;
+END;
+$check_ledger$;
+DROP TRIGGER IF EXISTS ordinatio_resource_usage_ledger_consistency_trigger
+  ON ordinatio_resource_budget_usage_units;
+CREATE CONSTRAINT TRIGGER ordinatio_resource_usage_ledger_consistency_trigger
+AFTER INSERT OR UPDATE ON ordinatio_resource_budget_usage_units
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION ordinatio_check_resource_usage_ledger_row();
+
+CREATE OR REPLACE FUNCTION ordinatio_check_resource_usage_reservation_unit()
+RETURNS trigger LANGUAGE plpgsql AS $check_reservation_unit$
+DECLARE budget_id TEXT;
+BEGIN
+  SELECT tenant_budget_id INTO budget_id
+  FROM ordinatio_resource_budgets
+  WHERE tenant_id=NEW.tenant_id AND scope_type='run' AND scope_id=NEW.run_id;
+  IF budget_id IS NULL THEN
+    RAISE EXCEPTION 'Run budget binding missing for provider usage reservation';
+  END IF;
+  PERFORM ordinatio_assert_resource_usage_ledger_consistent(
+    NEW.tenant_id, 'run', NEW.run_id, NEW.unit
+  );
+  PERFORM ordinatio_assert_resource_usage_ledger_consistent(
+    NEW.tenant_id, 'tenant', budget_id, NEW.unit
+  );
+  RETURN NULL;
+END;
+$check_reservation_unit$;
+DROP TRIGGER IF EXISTS ordinatio_resource_usage_reservation_unit_consistency_trigger
+  ON ordinatio_resource_budget_reservation_units;
+CREATE CONSTRAINT TRIGGER ordinatio_resource_usage_reservation_unit_consistency_trigger
+AFTER INSERT OR UPDATE ON ordinatio_resource_budget_reservation_units
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION ordinatio_check_resource_usage_reservation_unit();
+
+CREATE OR REPLACE FUNCTION ordinatio_check_resource_usage_reservation_status()
+RETURNS trigger LANGUAGE plpgsql AS $check_reservation_status$
+DECLARE budget_id TEXT;
+DECLARE unit_row RECORD;
+BEGIN
+  SELECT tenant_budget_id INTO budget_id
+  FROM ordinatio_resource_budgets
+  WHERE tenant_id=NEW.tenant_id AND scope_type='run' AND scope_id=NEW.run_id;
+  IF budget_id IS NULL THEN
+    RAISE EXCEPTION 'Run budget binding missing for provider usage reservation';
+  END IF;
+  FOR unit_row IN
+    SELECT unit FROM ordinatio_resource_budget_reservation_units
+    WHERE tenant_id=NEW.tenant_id AND run_id=NEW.run_id
+      AND step_id=NEW.step_id AND attempt=NEW.attempt
+  LOOP
+    PERFORM ordinatio_assert_resource_usage_ledger_consistent(
+      NEW.tenant_id, 'run', NEW.run_id, unit_row.unit
+    );
+    PERFORM ordinatio_assert_resource_usage_ledger_consistent(
+      NEW.tenant_id, 'tenant', budget_id, unit_row.unit
+    );
+  END LOOP;
+  RETURN NULL;
+END;
+$check_reservation_status$;
+DROP TRIGGER IF EXISTS ordinatio_resource_usage_reservation_status_consistency_trigger
+  ON ordinatio_resource_budget_reservations;
+CREATE CONSTRAINT TRIGGER ordinatio_resource_usage_reservation_status_consistency_trigger
+AFTER INSERT OR UPDATE OF status ON ordinatio_resource_budget_reservations
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION ordinatio_check_resource_usage_reservation_status();
