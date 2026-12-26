@@ -22,7 +22,7 @@ import {
 
 interface ConversationRow {
   conversation_id: string; schema_version: number; tenant_id: string; principal_id: string;
-  status: IntakeStatus; revision: string | number; next_turn_sequence: string | number; snapshot: IntakeSnapshot;
+  status: IntakeStatus; revision: string | number; next_turn_sequence: string | number; turn_count: number; content_bytes: number; snapshot: IntakeSnapshot;
   submitted_run_id: string | null; submitted_objective_id: string | null; blocked_code: string | null;
   created_at: Date | string; updated_at: Date | string;
 }
@@ -118,8 +118,8 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
     return this.run(principal, async (client) => {
       const result = await client.query<ConversationRow>(
         `INSERT INTO ordinatio_intake_conversations
-         (tenant_id,principal_id,conversation_id,schema_version,status,revision,next_turn_sequence,snapshot,created_at,updated_at)
-         VALUES ($1,$2,$3,1,'collecting',1,1,$4::jsonb,$5,$5)
+         (tenant_id,principal_id,conversation_id,schema_version,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,created_at,updated_at)
+         VALUES ($1,$2,$3,1,'collecting',1,1,0,0,$4::jsonb,$5,$5)
          RETURNING conversation_id,schema_version,tenant_id,principal_id,status,revision,snapshot,
                    submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at`,
         [this.tenantId, principal.principalId, id, canonicalJson(snapshot), now],
@@ -133,7 +133,7 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
   async getConversation(principal: IntakePrincipal, conversationId: string): Promise<IntakeConversation | null> {
     this.assertPrincipal(principal);
     const result = await this.run(principal, (client) => client.query<ConversationRow>(
-      `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,snapshot,
+      `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,
               submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at
        FROM ordinatio_intake_conversations
        WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3`,
@@ -183,7 +183,7 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
 
     return this.run(input.principal, async (client) => {
       const selected = await client.query<ConversationRow>(
-        `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,snapshot,
+        `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,
                 submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at
          FROM ordinatio_intake_conversations
          WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3
@@ -212,6 +212,11 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
       assertIntakeTransition(current.status, input.nextStatus);
 
       const now = new Date().toISOString();
+      const nextTurnCount = Number(current.turn_count) + (input.turn ? 1 : 0);
+      const nextContentBytes = Number(current.content_bytes) +
+        (input.turn ? Buffer.byteLength(canonicalJson(input.turn), "utf8") : 0);
+      if (nextTurnCount > 500) throw new Error("Intake conversation exceeds the 500-turn limit.");
+      if (nextContentBytes > 1024 * 1024) throw new Error("Intake conversation exceeds the 1 MiB aggregate turn-data limit.");
       let turn: IntakeTurn | undefined;
       if (input.turn) {
         turn = {
@@ -239,7 +244,7 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
       const updated = await client.query<ConversationRow>(
         `UPDATE ordinatio_intake_conversations
          SET status=$4,revision=revision+1,next_turn_sequence=next_turn_sequence+$5,
-             snapshot=$6::jsonb,submitted_run_id=COALESCE($7,submitted_run_id),
+             snapshot=$6::jsonb,turn_count=turn_count+$11,content_bytes=content_bytes+$12,submitted_run_id=COALESCE($7,submitted_run_id),
              submitted_objective_id=COALESCE($8,submitted_objective_id),
              blocked_code=COALESCE($9,blocked_code),updated_at=$10
          WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3
@@ -247,7 +252,7 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
                    submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at`,
         [this.tenantId, input.principal.principalId, input.conversationId, input.nextStatus,
           turn ? 1 : 0, canonicalJson(input.snapshot), input.submittedRunId ?? null,
-          input.submittedObjectiveId ?? null, input.blockedCode ?? null, now],
+          input.submittedObjectiveId ?? null, input.blockedCode ?? null, now, turn ? 1 : 0, turn ? Buffer.byteLength(canonicalJson(turn), 'utf8') : 0],
       );
       const updatedRow = updated.rows[0];
       if (!updatedRow) throw new Error("Intake conversation disappeared during a locked command.");
