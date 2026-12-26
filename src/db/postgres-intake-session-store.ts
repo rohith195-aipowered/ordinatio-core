@@ -271,7 +271,8 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
     this.assertPrincipal(principal);
     const result = await this.run(principal, (client) => client.query(
       `DELETE FROM ordinatio_intake_conversations
-       WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3`,
+       WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3
+       RETURNING conversation_id`,
       [this.tenantId, principal.principalId, conversationId],
     ));
     return result.rows.length === 1;
