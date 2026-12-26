@@ -10,6 +10,7 @@ import {
   type IntakeSnapshot,
   type IntakeStatus,
   type IntakeTurn,
+  type IntakeSessionStore,
 } from "../intelligence/intake-contracts.js";
 import {
   validateIntakeCommand,
@@ -57,7 +58,7 @@ export interface ApplyIntakeStoreCommand {
 }
 
 /** PostgreSQL-backed, tenant- and principal-scoped durable intake store. */
-export class PostgresIntakeSessionStore {
+export class PostgresIntakeSessionStore implements IntakeSessionStore {
   private readonly transactions: PostgresTenantTransactionRunner;
 
   constructor(private readonly pool: TenantSqlPool, readonly tenantId: string) {
