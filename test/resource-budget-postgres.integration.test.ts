@@ -57,6 +57,78 @@ integration("PostgresResourceBudgetStore integration", () => {
     expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
   });
 
+  it("persists provider-unit reservations across store instances and charges omitted usage at the reserved maximum", async () => {
+    const windowId = "integration-units-" + crypto.randomUUID();
+    const runId = "budget-run-units-" + crypto.randomUUID();
+    const unitPolicy: ResourceBudgetPolicy = {
+      ...policy,
+      tenantBudgetId: windowId,
+      tenantMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+      runMaxUsageUnits: [{ unit: "input_tokens", quantity: 80 }],
+    };
+    await store.initializeRun(tenantId, runId, new Date().toISOString(), 1, unitPolicy);
+    const restartedStore = new PostgresResourceBudgetStore(appPool, tenantId);
+    const reservation = await restartedStore.reserveCapability(tenantId, runId, "unit-step", 1, 10, [{ unit: "input_tokens", quantity: 50 }]);
+    expect(reservation.reservedUsageUnits).toEqual([{ unit: "input_tokens", quantity: 50 }]);
+    const replay = await store.reserveCapability(tenantId, runId, "unit-step", 1, 10, [{ unit: "input_tokens", quantity: 50 }]);
+    expect(replay.reservedUsageUnits).toEqual([{ unit: "input_tokens", quantity: 50 }]);
+    await expect(store.reserveCapability(tenantId, runId, "unit-step", 1, 10, [{ unit: "input_tokens", quantity: 49 }])).rejects.toThrow(/changed/);
+    const settled = await restartedStore.settleCapability(tenantId, runId, "unit-step", 1, 8);
+    expect(settled.actualUsageUnits).toEqual([{ unit: "input_tokens", quantity: 50 }]);
+    const settlementReplay = await store.settleCapability(tenantId, runId, "unit-step", 1, 8);
+    expect(settlementReplay.actualUsageUnits).toEqual([{ unit: "input_tokens", quantity: 50 }]);
+    await expect(store.settleCapability(tenantId, runId, "unit-step", 1, 7)).rejects.toThrow(/immutable/);
+  });
+
+  it("pins empty usage policies and rejects later policy changes on resume", async () => {
+    const runId = "budget-run-empty-policy-" + crypto.randomUUID();
+    const windowId = "integration-empty-" + crypto.randomUUID();
+    const emptyPolicy = { ...policy, tenantBudgetId: windowId, tenantMaxUsageUnits: [], runMaxUsageUnits: [] };
+    const createdAt = new Date().toISOString();
+    await store.initializeRun(tenantId, runId, createdAt, 1, emptyPolicy);
+    await expect(store.initializeRun(tenantId, runId, createdAt, 1, {
+      ...emptyPolicy,
+      tenantMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+      runMaxUsageUnits: [{ unit: "input_tokens", quantity: 80 }],
+    })).rejects.toThrow(/usage policy changed|does not match/i);
+  });
+
+  it("prevents concurrent runs from exceeding a shared provider-unit ceiling", async () => {
+    const windowId = "integration-unit-race-" + crypto.randomUUID();
+    const unitPolicy: ResourceBudgetPolicy = {
+      ...policy,
+      tenantBudgetId: windowId,
+      tenantMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+      runMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+    };
+    const runA = "budget-unit-race-a-" + crypto.randomUUID();
+    const runB = "budget-unit-race-b-" + crypto.randomUUID();
+    await store.initializeRun(tenantId, runA, new Date().toISOString(), 1, unitPolicy);
+    await store.initializeRun(tenantId, runB, new Date().toISOString(), 1, unitPolicy);
+    const results = await Promise.allSettled([
+      store.reserveCapability(tenantId, runA, "step-a", 1, 1, [{ unit: "input_tokens", quantity: 70 }]),
+      store.reserveCapability(tenantId, runB, "step-b", 1, 1, [{ unit: "input_tokens", quantity: 70 }]),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+  });
+
+  it("rejects unknown and over-reserved provider usage without settling", async () => {
+    const runId = "budget-run-invalid-units-" + crypto.randomUUID();
+    const unitPolicy: ResourceBudgetPolicy = {
+      ...policy,
+      tenantBudgetId: "integration-invalid-" + crypto.randomUUID(),
+      tenantMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+      runMaxUsageUnits: [{ unit: "input_tokens", quantity: 80 }],
+    };
+    await store.initializeRun(tenantId, runId, new Date().toISOString(), 1, unitPolicy);
+    await store.reserveCapability(tenantId, runId, "invalid-step", 1, 1, [{ unit: "input_tokens", quantity: 40 }]);
+    await expect(store.settleCapability(tenantId, runId, "invalid-step", 1, 1, [{ unit: "output_tokens", quantity: 1 }])).rejects.toThrow(/not reserved/);
+    await expect(store.settleCapability(tenantId, runId, "invalid-step", 1, 1, [{ unit: "input_tokens", quantity: 41 }])).rejects.toThrow(/exceeds/);
+    const settled = await store.settleCapability(tenantId, runId, "invalid-step", 1, 1, [{ unit: "input_tokens", quantity: 30 }]);
+    expect(settled.actualUsageUnits).toEqual([{ unit: "input_tokens", quantity: 30 }]);
+  });
+
   it("settles once and prevents cross-tenant access", async () => {
     const runId = `budget-run-settle-${crypto.randomUUID()}`;
     const settlePolicy = { ...policy, tenantBudgetId: "integration-window-settlement" };
