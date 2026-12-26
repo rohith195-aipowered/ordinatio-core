@@ -142,7 +142,7 @@ export interface IntakeSessionStore {
     command: IntakeCommand;
     nextStatus: IntakeStatus;
     snapshot: IntakeSnapshot;
-    turn?: Omit<IntakeTurn, "id" | "conversationId" | "sequence" | "createdAt" | "idempotencyKey">;
+    turn?: Omit<IntakeTurn, "conversationId" | "sequence" | "createdAt" | "idempotencyKey"> & { id?: string };
     submittedRunId?: string;
     submittedObjectiveId?: string;
     blockedCode?: string;
