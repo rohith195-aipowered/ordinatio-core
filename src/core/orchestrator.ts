@@ -577,7 +577,7 @@ export class Orchestrator {
               if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted execution fails closed.`);
               const priorBudget = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost, registration?.maxUsageUnits ?? []);
               const actualCost = priorReceipt.result.usage?.costMicros ?? priorBudget.reservedCostMicros;
-              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, result.usage?.units);
+              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, priorReceipt.result.usage?.units);
             }
             record.result = priorReceipt.result;
             record.status = "succeeded";
@@ -635,7 +635,7 @@ export class Orchestrator {
             if (begun.receipt.status === "completed" && begun.receipt.result) {
               if (budgetReservation) {
                 const actualCost = begun.receipt.result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-                await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, result.usage?.units);
+                await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, begun.receipt.result.usage?.units);
               }
               record.result = begun.receipt.result;
               record.status = "succeeded";
