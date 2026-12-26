@@ -31,6 +31,7 @@ integration("PostgresResourceBudgetStore integration", () => {
     else await adminPool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await adminPool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await adminPool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_resource_budgets, ordinatio_resource_budget_reservations TO ordinatio_app");
+    await adminPool.query("GRANT SELECT, INSERT, UPDATE ON ordinatio_resource_budget_usage_units, ordinatio_resource_budget_reservation_units TO ordinatio_app");
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
     appUrl.password = "ordinatio_app";
