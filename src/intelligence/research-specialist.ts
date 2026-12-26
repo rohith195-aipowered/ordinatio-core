@@ -1,4 +1,5 @@
 import type { CapabilityRegistration, CapabilityValueSchema } from "../core/capability-registry.js";
+import type { ResourceBudgetUsageUnit } from "../core/resource-budget.js";
 import type { SpecialistDefinition } from "./specialist-catalogue.js";
 import type { CapabilityUsage, ExecutionContext, UsageUnit } from "../core/types.js";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
@@ -59,6 +60,8 @@ export interface ResearchProvider {
 export interface ResearchCapabilityOptions {
   /** Trusted upper bound charged when provider usage is absent. */
   maxCostMicros: number;
+  /** Trusted per-invocation provider usage ceilings, enforced by Core budgets. */
+  maxUsageUnits?: ResourceBudgetUsageUnit[];
   timeoutMs?: number;
   requiredPermissions?: string[];
 }
@@ -395,6 +398,7 @@ export function createResearchCapability(
     sideEffect: "read_only",
     idempotencySupport: "unsupported",
     maxCostMicros: options.maxCostMicros,
+    ...(options.maxUsageUnits ? { maxUsageUnits: options.maxUsageUnits } : {}),
     timeoutMs,
     risk: "low",
     requiredPermissions: [...requiredPermissions],
