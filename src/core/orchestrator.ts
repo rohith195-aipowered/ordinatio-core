@@ -116,6 +116,9 @@ export class Orchestrator {
     if (this.dependencies.capabilityRegistry) {
       const registered = this.dependencies.capabilityRegistry.resolve(capability.id, version);
       this.dependencies.capabilityRegistry.validateResult(registered, result);
+      if ((result.usage?.units?.length ?? 0) > 0 && (registered.maxUsageUnits?.length ?? 0) === 0) {
+        throw new Error(`Capability ${capability.id} reported provider usage units without trusted maxUsageUnits metadata; refusing unmetered success.`);
+      }
     }
   }
 
@@ -500,6 +503,10 @@ export class Orchestrator {
     for (const step of plan.steps) {
       const capability = this.resolveCapability(step.capability, step.capabilityVersion);
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
+      const registration = this.dependencies.capabilityRegistry?.resolve(capability.id, step.capabilityVersion);
+      if ((registration?.maxUsageUnits?.length ?? 0) > 0 && !run.resourceBudget) {
+        throw new Error(`Capability ${capability.id} declares provider usage ceilings but no ResourceBudgetPolicy is configured.`);
+      }
       const policyContext = capabilityPolicyRequest(safeObjective.requestedBy, capability);
       const decision = await policyEngine.evaluate(policyContext);
       const requiresApproval = decision.requiresApproval || budgetApprovalRequired;
