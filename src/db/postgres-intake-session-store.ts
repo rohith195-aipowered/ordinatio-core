@@ -21,7 +21,7 @@ import {
 
 interface ConversationRow {
   conversation_id: string; schema_version: number; tenant_id: string; principal_id: string;
-  status: IntakeStatus; revision: string | number; snapshot: IntakeSnapshot;
+  status: IntakeStatus; revision: string | number; next_turn_sequence: string | number; snapshot: IntakeSnapshot;
   submitted_run_id: string | null; submitted_objective_id: string | null; blocked_code: string | null;
   created_at: Date | string; updated_at: Date | string;
 }
@@ -124,7 +124,7 @@ export class PostgresIntakeSessionStore {
   async getConversation(principal: IntakePrincipal, conversationId: string): Promise<IntakeConversation | null> {
     this.assertPrincipal(principal);
     const result = await this.transactions.run((client) => client.query<ConversationRow>(
-      `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,snapshot,
+      `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,snapshot,
               submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at
        FROM ordinatio_intake_conversations
        WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3`,
@@ -207,7 +207,7 @@ export class PostgresIntakeSessionStore {
       if (input.turn) {
         turn = {
           id: randomUUID(), conversationId: input.conversationId,
-          sequence: Number(current["next_turn_sequence"] ?? 1),
+          sequence: Number(current.next_turn_sequence),
           actor: input.turn.actor, kind: input.turn.kind, idempotencyKey: input.command.idempotencyKey,
           createdAt: now,
           ...(input.turn.content === undefined ? {} : { content: input.turn.content }),
@@ -265,6 +265,6 @@ export class PostgresIntakeSessionStore {
        WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3`,
       [this.tenantId, principal.principalId, conversationId],
     ));
-    return (result as { rowCount?: number }).rowCount === 1;
+    return result.rows.length === 1;
   }
 }
