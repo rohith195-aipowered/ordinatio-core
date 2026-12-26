@@ -123,4 +123,61 @@ describe("Resource budget governance", () => {
     await expect(budgetStore.reserveCapability("tenant-a", "run-usage", "step-a", 1, 99)).rejects.toThrow(/same capability attempt/);
     expect((await budgetStore.settleCapability("tenant-a", "run-usage", "step-a", 1, 30)).actualCostMicros).toBe(30);
   });
+  it("reserves and settles provider usage units independently from currency", async () => {
+    const store = new MemoryResourceBudgetStore();
+    const unitPolicy: ResourceBudgetPolicy = {
+      ...policy,
+      tenantMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 20 }],
+      runMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 12 }],
+    };
+    await store.initializeRun("tenant-units", "run-units", new Date().toISOString(), 1, unitPolicy);
+    const reserved = await store.reserveCapability("tenant-units", "run-units", "research", 1, 100, [
+      { unit: "tavily_api_credits", quantity: 10 },
+    ]);
+    expect(reserved.reservedUsageUnits).toEqual([{ unit: "tavily_api_credits", quantity: 10 }]);
+    expect(await store.reserveCapability("tenant-units", "run-units", "research", 1, 100, [
+      { unit: "tavily_api_credits", quantity: 10 },
+    ])).toEqual(reserved);
+    await expect(store.reserveCapability("tenant-units", "run-units", "another", 1, 0, [
+      { unit: "tavily_api_credits", quantity: 3 },
+    ])).rejects.toThrow(/Run resource budget exceeded.*usage limit/);
+    const settled = await store.settleCapability("tenant-units", "run-units", "research", 1, 25, [
+      { unit: "tavily_api_credits", quantity: 6 },
+    ]);
+    expect(settled).toMatchObject({
+      actualCostMicros: 25,
+      actualUsageUnits: [{ unit: "tavily_api_credits", quantity: 6 }],
+      status: "settled",
+    });
+    expect(await store.settleCapability("tenant-units", "run-units", "research", 1, 25, [
+      { unit: "tavily_api_credits", quantity: 6 },
+    ])).toEqual(settled);
+    await expect(store.settleCapability("tenant-units", "run-units", "research", 1, 25, [
+      { unit: "tavily_api_credits", quantity: 5 },
+    ])).rejects.toThrow(/immutable/);
+  });
+
+  it("fails closed when provider usage has no matching tenant and run ceilings", async () => {
+    const store = new MemoryResourceBudgetStore();
+    await store.initializeRun("tenant-missing", "run-missing", new Date().toISOString(), 1, policy);
+    await expect(store.reserveCapability("tenant-missing", "run-missing", "research", 1, 0, [
+      { unit: "tavily_api_credits", quantity: 1 },
+    ])).rejects.toThrow(/No tenant and run usage ceilings/);
+  });
+
+  it("charges the full reserved provider usage when actual usage is omitted", async () => {
+    const store = new MemoryResourceBudgetStore();
+    const unitPolicy: ResourceBudgetPolicy = {
+      ...policy,
+      tenantMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 20 }],
+      runMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 12 }],
+    };
+    await store.initializeRun("tenant-conservative", "run-conservative", new Date().toISOString(), 1, unitPolicy);
+    await store.reserveCapability("tenant-conservative", "run-conservative", "research", 1, 0, [
+      { unit: "tavily_api_credits", quantity: 4 },
+    ]);
+    const settled = await store.settleCapability("tenant-conservative", "run-conservative", "research", 1, 0);
+    expect(settled.actualUsageUnits).toEqual([{ unit: "tavily_api_credits", quantity: 4 }]);
+  });
+
 });
