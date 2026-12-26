@@ -61,15 +61,16 @@ describe("IntakeOrchestrator", () => {
     const h = harness();
     const first = await h.orchestrator.start({ message: "I want to launch a premium cleaning business.", idempotencyKey: "turn-1" });
     expect(first.status).toBe("needs_clarification");
-    expect(h.turns()).toHaveLength(1);
+    expect(h.turns()).toHaveLength(2);
+    expect(h.turns()[1]).toMatchObject({ actor: "assistant", kind: "clarification" });
 
     const second = await h.orchestrator.sendMessage({ conversationId: "conversation-1", message: "The city is Hyderabad.", idempotencyKey: "turn-2" });
     expect(second.status).toBe("ready_for_review");
-    expect(h.turns()).toHaveLength(2);
+    expect(h.turns()).toHaveLength(3);
     expect(h.interpretTurn).toHaveBeenCalledTimes(2);
-    expect(h.interpretTurn.mock.calls[1]?.[0].history).toEqual([
-      { role: "user", content: "I want to launch a premium cleaning business." },
-    ]);
+    expect(h.interpretTurn.mock.calls[1]?.[0].history).toHaveLength(2);
+    expect(h.interpretTurn.mock.calls[1]?.[0].history[0]).toEqual({ role: "user", content: "I want to launch a premium cleaning business." });
+    expect(h.interpretTurn.mock.calls[1]?.[0].history[1]?.role).toBe("assistant");
     if (second.status === "ready_for_review") {
       expect(second.review.goal).toContain("Hyderabad");
       expect(second.review.userStatedFacts[0]?.sourceTurnIds).toHaveLength(2);
@@ -83,7 +84,7 @@ describe("IntakeOrchestrator", () => {
     const replay = await h.orchestrator.sendMessage({ conversationId: "conversation-1", message: "I want a cleaning business.", idempotencyKey: "same-key" });
     expect(replay.status).toBe("needs_clarification");
     expect(h.interpretTurn).toHaveBeenCalledTimes(1);
-    expect(h.turns()).toHaveLength(1);
+    expect(h.turns()).toHaveLength(2);
   });
 
   it("rejects idempotency-key reuse with a different message", async () => {
