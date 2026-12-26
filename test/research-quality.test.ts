@@ -28,6 +28,23 @@ describe("Research quality assessment", () => {
     expect(assessResearchQuality([findings[0]!], sources, ["Question two"], { now }).evidenceCoverage).toBe("partial");
   });
 
+  it("does not inflate coverage with retrieved sources that no finding cites", () => {
+    const result = assessResearchQuality(
+      [{ question: "Question one", claim: "Claim one", supportingSourceIds: ["a"] }],
+      sources,
+      [],
+      { now },
+    );
+
+    expect(result.sourceCount).toBe(4);
+    expect(result.findingAssessments[0]).toMatchObject({
+      supportingSourceCount: 1,
+      distinctDomainCount: 1,
+      corroboration: "single_domain",
+    });
+    expect(result.evidenceCoverage).toBe("thin");
+  });
+
   it("marks undated and stale sources without pretending to assess truth", () => {
     const result = assessResearchQuality(
       [{ question: "Question three", claim: "Claim three", supportingSourceIds: ["c", "d"] }],
