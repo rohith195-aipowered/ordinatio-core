@@ -119,11 +119,12 @@ describe("Research Specialist capability", () => {
       signal: controller.signal,
     });
     expect(result.output).toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       providerId: "test-research-provider",
       query: request.query,
       findings: providerResult.findings,
       sources: providerResult.sources,
+      quality: { evidenceCoverage: "broad", crossDomainFindingCount: 2 },
     });
     expect(result.output.quality).toMatchObject({ schemaVersion: 1, sourceCount: 2, distinctDomainCount: 2, crossDomainFindingCount: 2 });\n    expect(result.usage).toEqual({ costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] });
   });
