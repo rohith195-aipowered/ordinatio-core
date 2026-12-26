@@ -120,7 +120,7 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
         `INSERT INTO ordinatio_intake_conversations
          (tenant_id,principal_id,conversation_id,schema_version,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,created_at,updated_at)
          VALUES ($1,$2,$3,1,'collecting',1,1,0,0,$4::jsonb,$5,$5)
-         RETURNING conversation_id,schema_version,tenant_id,principal_id,status,revision,snapshot,
+         RETURNING conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,
                    submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at`,
         [this.tenantId, principal.principalId, id, canonicalJson(snapshot), now],
       );
