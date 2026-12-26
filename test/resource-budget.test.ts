@@ -172,15 +172,17 @@ describe("Resource budget governance", () => {
       tenantMaxUsageUnits: [{ unit: "provider_a_credits", quantity: 20 }],
       runMaxUsageUnits: [{ unit: "provider_a_credits", quantity: 10 }],
     };
-    await store.initializeRun("tenant-policy", "run-original", "2026-12-20T00:00:00.000Z", 1, original);
+    const startedAt = Date.now();
+    const timestamp = (offsetMs: number) => new Date(startedAt + offsetMs).toISOString();
+    await store.initializeRun("tenant-policy", "run-original", timestamp(0), 1, original);
     const replacement: ResourceBudgetPolicy = {
       ...policy,
       tenantMaxUsageUnits: [{ unit: "provider_b_credits", quantity: 20 }],
       runMaxUsageUnits: [{ unit: "provider_b_credits", quantity: 10 }],
     };
-    await expect(store.initializeRun("tenant-policy", "run-replacement", "2026-12-20T00:00:01.000Z", 1, replacement))
+    await expect(store.initializeRun("tenant-policy", "run-replacement", timestamp(1), 1, replacement))
       .rejects.toThrow(/Tenant usage policy changed/);
-    await store.initializeRun("tenant-policy", "run-after-rejection", "2026-12-20T00:00:02.000Z", 1, original);
+    await store.initializeRun("tenant-policy", "run-after-rejection", timestamp(2), 1, original);
     await expect(store.reserveCapability("tenant-policy", "run-after-rejection", "research", 1, 0, [
       { unit: "provider_a_credits", quantity: 1 },
     ])).resolves.toMatchObject({ status: "reserved" });
