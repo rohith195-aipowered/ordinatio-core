@@ -99,7 +99,7 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
       createdAt: new Date(row.created_at).toISOString(),
       ...(row.content === null ? {} : { content: row.content }),
       ...(row.question_id === null ? {} : { questionId: row.question_id }),
-      ...(row.answer === null ? {} : { answer: row.answer }),
+      ...(row.answer == null ? {} : { answer: row.answer }),
       ...(row.supersedes_turn_id === null ? {} : { supersedesTurnId: row.supersedes_turn_id }),
     };
     validateIntakeTurn(turn);
