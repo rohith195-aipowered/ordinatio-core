@@ -214,6 +214,9 @@ integration("PostgresResourceBudgetStore integration", () => {
       );
       await expect(client.query("COMMIT")).rejects.toThrow(/do not match reservation journal/i);
       await client.query("ROLLBACK").catch(() => undefined);
+      // ROLLBACK clears transaction-local tenant context; restore it before
+      // reading through the tenant-scoped RLS policy.
+      await client.query("SELECT set_config('ordinatio.tenant_id', $1, false)", [tenantId]);
       const row = await client.query<{ reserved_quantity: string }>(
         `SELECT reserved_quantity FROM ordinatio_resource_budget_usage_units
          WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2 AND unit='input_tokens'`,
