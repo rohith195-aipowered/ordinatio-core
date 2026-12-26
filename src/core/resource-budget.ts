@@ -255,12 +255,12 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
     if (!runPolicy) throw new Error("Run resource budget has not been initialized.");
     const tenant = this.scope(runPolicy.policy, tenantId, "tenant", runId);
     const run = this.scope(runPolicy.policy, tenantId, "run", runId);
-    tenant.reservedMicros -= reservation.reservedCostMicros;
-    run.reservedMicros -= reservation.reservedCostMicros;
-    tenant.spentMicros += actualCostMicros;
-    run.spentMicros += actualCostMicros;
     const tenantUnitLedger = this.tenantUsage.get(this.scopeKey(tenantId, "tenant", runPolicy.policy.tenantBudgetId)) ?? new Map<string, UsageLedger>();
     const runUnitLedger = this.runUsage.get(this.scopeKey(tenantId, "run", runId)) ?? new Map<string, UsageLedger>();
+    if (tenant.reservedMicros < reservation.reservedCostMicros || run.reservedMicros < reservation.reservedCostMicros ||
+        !Number.isSafeInteger(tenant.spentMicros + actualCostMicros) || !Number.isSafeInteger(run.spentMicros + actualCostMicros)) {
+      throw new Error("Provider cost settlement exceeds the safe integer range or reservation balance.");
+    }
     const settlement = reservation.reservedUsageUnits.map((reserved) => {
       const actual = actualUnits.find((item) => item.unit === reserved.unit)!;
       const tenantUnit = tenantUnitLedger.get(reserved.unit);
@@ -271,7 +271,11 @@ export class MemoryResourceBudgetStore implements ResourceBudgetStore {
       }
       return { reserved, actual, tenantUnit, runUnit };
     });
-    // Validate every unit before mutating any ledger: settlement is atomic in memory too.
+    // Validate every currency and usage ledger before mutating any of them.
+    tenant.reservedMicros -= reservation.reservedCostMicros;
+    run.reservedMicros -= reservation.reservedCostMicros;
+    tenant.spentMicros += actualCostMicros;
+    run.spentMicros += actualCostMicros;
     for (const { reserved, actual, tenantUnit, runUnit } of settlement) {
       tenantUnit.reserved -= reserved.quantity; tenantUnit.spent += actual.quantity;
       runUnit.reserved -= reserved.quantity; runUnit.spent += actual.quantity;
