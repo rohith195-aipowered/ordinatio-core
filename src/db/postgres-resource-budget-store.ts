@@ -65,6 +65,7 @@ export class PostgresResourceBudgetStore implements ResourceBudgetStore {
   async initializeRun(tenantId: string, runId: string, createdAt: string, plannedSteps: number, policy: ResourceBudgetBinding): Promise<void> {
     if (tenantId !== this.tenantId) throw new Error("Resource budget tenant mismatch.");
     validateResourceBudgetPolicy(policy);
+    if ((policy.tenantMaxUsageUnits?.length ?? 0) > 0 || (policy.runMaxUsageUnits?.length ?? 0) > 0) throw new Error("PostgreSQL provider-unit budget enforcement is not available until GAP-013D3; refusing to initialize an unmetered run.");
     if (!runId.trim() || !Number.isSafeInteger(plannedSteps) || plannedSteps < 1) throw new Error("Valid run identity and planned step count are required.");
     if (plannedSteps > policy.runMaxSteps) throw new Error("Run resource budget exceeded: planned step limit.");
     const client = await this.connect();
