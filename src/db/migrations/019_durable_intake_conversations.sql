@@ -67,7 +67,7 @@ BEGIN
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('DROP POLICY IF EXISTS ordinatio_intake_tenant_isolation ON %I', t);
     EXECUTE format(
-      'CREATE POLICY ordinatio_intake_tenant_isolation ON %I USING (tenant_id=current_setting(''ordinatio.tenant_id'',true)) WITH CHECK (tenant_id=current_setting(''ordinatio.tenant_id'',true))',
+      'CREATE POLICY ordinatio_intake_tenant_isolation ON %I USING (tenant_id=current_setting(''ordinatio.tenant_id'',true) AND principal_id=current_setting(''ordinatio.principal_id'',true)) WITH CHECK (tenant_id=current_setting(''ordinatio.tenant_id'',true) AND principal_id=current_setting(''ordinatio.principal_id'',true))',
       t
     );
   END LOOP;
@@ -98,7 +98,9 @@ BEFORE UPDATE ON ordinatio_intake_commands FOR EACH ROW EXECUTE FUNCTION ordinat
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ordinatio_app') THEN
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_intake_conversations TO ordinatio_app;
+    GRANT SELECT, INSERT, DELETE ON ordinatio_intake_conversations TO ordinatio_app;
+    REVOKE UPDATE ON ordinatio_intake_conversations FROM ordinatio_app;
+    GRANT UPDATE (status,revision,next_turn_sequence,snapshot,submitted_run_id,submitted_objective_id,blocked_code,updated_at) ON ordinatio_intake_conversations TO ordinatio_app;
     REVOKE UPDATE, DELETE ON ordinatio_intake_turns FROM ordinatio_app;
     GRANT SELECT, INSERT ON ordinatio_intake_turns TO ordinatio_app;
     REVOKE UPDATE, DELETE ON ordinatio_intake_commands FROM ordinatio_app;
