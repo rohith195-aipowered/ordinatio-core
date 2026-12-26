@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CapabilityRegistry } from "../src/core/capability-registry.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { MemoryEvidenceStore } from "../src/core/evidence.js";
+import { MemoryResourceBudgetStore } from "../src/core/resource-budget.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
@@ -255,8 +256,12 @@ describe("Research Specialist capability", () => {
   });
 
   it("executes through Core governance and captures the report as run evidence", async () => {
-    const capability = createResearchCapability(provider(), { maxCostMicros: 500_000 });
+    const capability = createResearchCapability(provider(), {
+      maxCostMicros: 500_000,
+      maxUsageUnits: [{ unit: "tavily_api_credits", quantity: 5 }],
+    });
     const evidenceStore = new MemoryEvidenceStore("tenant-a");
+    const resourceBudgetStore = new MemoryResourceBudgetStore();
     const objective = {
       tenantId: "tenant-a",
       id: "objective-research",
@@ -306,6 +311,19 @@ describe("Research Specialist capability", () => {
       }]),
       store: new MemoryExecutionStore(),
       evidenceStore,
+      resourceBudgetStore,
+      resourceBudgetPolicy: async () => ({
+        tenantBudgetId: "2026-12",
+        tenantMaxCostMicros: 1_000_000,
+        runMaxCostMicros: 500_000,
+        tenantMaxCapabilityCalls: 20,
+        runMaxCapabilityCalls: 10,
+        tenantMaxSteps: 30,
+        runMaxSteps: 10,
+        maxRunDurationMs: 60_000,
+        tenantMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 100 }],
+        runMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 5 }],
+      }),
       createId: () => "run-research-1",
     });
 

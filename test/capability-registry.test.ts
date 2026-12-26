@@ -97,6 +97,27 @@ describe("CapabilityRegistry", () => {
     } as never)).toThrow(/optional units/);
   });
 
+  it("validates and freezes trusted maximum provider usage declarations", () => {
+    const declared = new CapabilityRegistry([registration({
+      maxUsageUnits: [{ unit: "tavily_api_credits", quantity: 12 }],
+    })]);
+    const resolved = declared.resolve("billing.refund", "1.0.0");
+    expect(resolved.maxUsageUnits).toEqual([{ unit: "tavily_api_credits", quantity: 12 }]);
+    expect(Object.isFrozen(resolved.maxUsageUnits)).toBe(true);
+    expect(() => new CapabilityRegistry([registration({
+      maxUsageUnits: [{ unit: "Tavily Credits", quantity: 1 }],
+    })])).toThrow(/invalid unit identifier/);
+    expect(() => new CapabilityRegistry([registration({
+      maxUsageUnits: [{ unit: "tavily_api_credits", quantity: -1 }],
+    })])).toThrow(/non-negative safe integer/);
+    expect(() => new CapabilityRegistry([registration({
+      maxUsageUnits: [
+        { unit: "tavily_api_credits", quantity: 1 },
+        { unit: "tavily_api_credits", quantity: 2 },
+      ],
+    })])).toThrow(/duplicate unit/);
+  });
+
   it("rejects duplicate versions and requires explicit version selection when ambiguous", () => {
     const registry = new CapabilityRegistry([registration(), registration({ version: "2.0.0" })]);
     expect(() => registry.resolve("billing.refund")).toThrow(/multiple versions/i);
