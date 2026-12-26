@@ -69,7 +69,7 @@ export interface ResearchCapabilityOptions {
 
 export const RESEARCH_SPECIALIST_DEFINITION: SpecialistDefinition = cloneAndFreezeJson({
   id: "research",
-  version: "1.0.0",
+  version: "1.1.0",
   domain: "research_and_strategy",
   description: "Researches a defined market question and returns source-linked findings, limitations, and unanswered questions.",
   capabilityBindings: [{
