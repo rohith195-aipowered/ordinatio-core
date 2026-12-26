@@ -26,11 +26,12 @@ integration("PostgresResourceBudgetStore integration", () => {
   beforeAll(async () => {
     await adminPool.query(await readFile("src/db/migrations/009_resource_budgets.sql", "utf8"));
     await adminPool.query(await readFile("src/db/migrations/018_provider_usage_budgets.sql", "utf8"));
-    // Integration suites share this role; avoid concurrent ALTER ROLE writes to pg_authid.
-    await adminPool.query(`DO $ BEGIN
-      CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app';
-    EXCEPTION WHEN duplicate_object THEN NULL;
-    END $;`);
+    // Integration suites share this role; tolerate another suite creating it first.
+    try {
+      await adminPool.query("CREATE ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
+    } catch (error) {
+      if ((error as { code?: string }).code !== "42710") throw error;
+    }
     await adminPool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await adminPool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ordinatio_resource_budgets, ordinatio_resource_budget_reservations TO ordinatio_app");
     await adminPool.query("GRANT SELECT, INSERT, UPDATE ON ordinatio_resource_budget_usage_units, ordinatio_resource_budget_reservation_units TO ordinatio_app");
