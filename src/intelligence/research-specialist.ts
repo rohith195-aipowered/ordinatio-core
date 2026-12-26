@@ -3,9 +3,10 @@ import type { ResourceBudgetUsageUnit } from "../core/resource-budget.js";
 import type { SpecialistDefinition } from "./specialist-catalogue.js";
 import type { CapabilityUsage, ExecutionContext, UsageUnit } from "../core/types.js";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
+import { assessResearchQuality } from "./research-quality.js";
 
 export const RESEARCH_CAPABILITY_ID = "research.market_brief";
-export const RESEARCH_CAPABILITY_VERSION = "1.0.0";
+export const RESEARCH_CAPABILITY_VERSION = "1.1.0";
 
 export interface ResearchRequest {
   query: string;
@@ -136,7 +137,7 @@ const findingSchema: CapabilityValueSchema = {
 const outputSchema: CapabilityValueSchema = {
   type: "object",
   properties: {
-    schemaVersion: { type: "integer", enum: [1] },
+    schemaVersion: { type: "integer", enum: [2] },
     providerId: { type: "string", minLength: 1, maxLength: 128 },
     query: { type: "string", minLength: 5, maxLength: 500 },
     summary: { type: "string", minLength: 1, maxLength: 4000 },
@@ -392,7 +393,7 @@ export function createResearchCapability(
   return Object.freeze({
     id: RESEARCH_CAPABILITY_ID,
     version: RESEARCH_CAPABILITY_VERSION,
-    description: "Researches a bounded market brief and returns findings linked to retrieved source evidence.",
+    description: "Researches a bounded market brief and returns source-linked findings with deterministic evidence-coverage diagnostics.",
     inputSchema: requestSchema,
     outputSchema,
     sideEffect: "read_only",
