@@ -96,6 +96,29 @@ integration("PostgresResourceBudgetStore integration", () => {
     })).rejects.toThrow(/usage policy changed|does not match/i);
   });
 
+  it("prevents a pinned usage policy from being unpinned through direct SQL", async () => {
+    const runId = "budget-run-pin-guard-" + crypto.randomUUID();
+    const windowId = "integration-pin-guard-" + crypto.randomUUID();
+    await store.initializeRun(tenantId, runId, new Date().toISOString(), 1, {
+      ...policy,
+      tenantBudgetId: windowId,
+      tenantMaxUsageUnits: [],
+      runMaxUsageUnits: [],
+    });
+    const client = await appPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('ordinatio.tenant_id', $1, true)", [tenantId]);
+      await expect(client.query(
+        "UPDATE ordinatio_resource_budgets SET usage_policy_pinned=FALSE WHERE tenant_id=$1 AND scope_type='tenant' AND scope_id=$2",
+        [tenantId, windowId],
+      )).rejects.toThrow(/pin is permanent/i);
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+  });
+
   it("prevents concurrent runs from exceeding a shared provider-unit ceiling", async () => {
     const windowId = "integration-unit-race-" + crypto.randomUUID();
     const unitPolicy: ResourceBudgetPolicy = {
