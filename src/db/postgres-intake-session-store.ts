@@ -143,7 +143,7 @@ export class PostgresIntakeSessionStore {
 
   async getSnapshot(principal: IntakePrincipal, conversationId: string): Promise<IntakeSnapshot | null> {
     this.assertPrincipal(principal);
-    const result = await this.transactions.run((client) => client.query<{ snapshot: IntakeSnapshot }>(
+    const result = await this.run(principal, (client) => client.query<{ snapshot: IntakeSnapshot }>(
       `SELECT snapshot FROM ordinatio_intake_conversations
        WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3`,
       [this.tenantId, principal.principalId, conversationId],
@@ -156,7 +156,7 @@ export class PostgresIntakeSessionStore {
 
   async listTurns(principal: IntakePrincipal, conversationId: string): Promise<IntakeTurn[]> {
     this.assertPrincipal(principal);
-    const result = await this.transactions.run((client) => client.query<TurnRow>(
+    const result = await this.run(principal, (client) => client.query<TurnRow>(
       `SELECT turn_id,conversation_id,sequence,actor,kind,content,question_id,answer,
               supersedes_turn_id,idempotency_key,created_at
        FROM ordinatio_intake_turns
