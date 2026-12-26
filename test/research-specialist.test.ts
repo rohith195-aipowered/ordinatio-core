@@ -95,16 +95,16 @@ describe("Research Specialist capability", () => {
   it("declares a versioned, read-only capability and matching specialist binding", () => {
     const capability = createResearchCapability(provider(), { maxCostMicros: 500_000 });
     const registry = new CapabilityRegistry([capability]);
-    const resolved = registry.resolve(RESEARCH_CAPABILITY_ID, "1.0.0");
+    const resolved = registry.resolve(RESEARCH_CAPABILITY_ID, "1.1.0");
 
     expect(resolved.sideEffect).toBe("read_only");
     expect(resolved.idempotencySupport).toBe("unsupported");
     expect(resolved.maxCostMicros).toBe(500_000);
     expect(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings).toEqual([
-      { capabilityId: RESEARCH_CAPABILITY_ID, capabilityVersion: "1.0.0" },
+      { capabilityId: RESEARCH_CAPABILITY_ID, capabilityVersion: "1.1.0" },
     ]);
-    const catalogue = new SpecialistCatalogue("1.0.0", [RESEARCH_SPECIALIST_DEFINITION]);
-    expect(catalogue.resolve("research", "1.0.0").capabilityBindings).toEqual(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings);
+    const catalogue = new SpecialistCatalogue("1.1.0", [RESEARCH_SPECIALIST_DEFINITION]);
+    expect(catalogue.resolve("research", "1.1.0").capabilityBindings).toEqual(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings);
   });
 
   it("passes only the bounded research request, stable idempotency key, and cancellation signal to the provider", async () => {
@@ -125,7 +125,7 @@ describe("Research Specialist capability", () => {
       findings: providerResult.findings,
       sources: providerResult.sources,
     });
-    expect(result.usage).toEqual({ costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] });
+    expect(result.output.quality).toMatchObject({ schemaVersion: 1, sourceCount: 2, distinctDomainCount: 2, crossDomainFindingCount: 2 });\n    expect(result.usage).toEqual({ costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] });
   });
 
   it("applies a bounded default source limit before calling the provider", async () => {
@@ -276,7 +276,7 @@ describe("Research Specialist capability", () => {
         id: "market-research",
         description: "Research competitors and customer segments.",
         capability: RESEARCH_CAPABILITY_ID,
-        capabilityVersion: "1.0.0",
+        capabilityVersion: "1.1.0",
         input: request,
         dependsOn: [],
         risk: "low" as const,
