@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS ordinatio_intake_conversations (
   CHECK ((status <> 'blocked') OR (blocked_code IS NOT NULL AND length(btrim(blocked_code)) > 0))
 );
 
+ALTER TABLE ordinatio_intake_conversations ADD COLUMN IF NOT EXISTS turn_count INTEGER NOT NULL DEFAULT 0 CHECK (turn_count BETWEEN 0 AND 500);
+ALTER TABLE ordinatio_intake_conversations ADD COLUMN IF NOT EXISTS content_bytes INTEGER NOT NULL DEFAULT 0 CHECK (content_bytes BETWEEN 0 AND 1048576);
+
 CREATE TABLE IF NOT EXISTS ordinatio_intake_turns (
   tenant_id TEXT NOT NULL,
   principal_id TEXT NOT NULL,
