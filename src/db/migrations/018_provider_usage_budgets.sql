@@ -7,6 +7,23 @@
 ALTER TABLE ordinatio_resource_budgets
   ADD COLUMN IF NOT EXISTS usage_policy_pinned BOOLEAN NOT NULL DEFAULT FALSE;
 
+-- Once a scope's unit policy (including an empty policy) is pinned, application
+-- credentials must never be able to reopen it for mutation.
+CREATE OR REPLACE FUNCTION ordinatio_resource_budget_policy_pin_guard()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  IF OLD.usage_policy_pinned AND NOT NEW.usage_policy_pinned THEN
+    RAISE EXCEPTION 'Resource budget usage policy pin is permanent';
+  END IF;
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS ordinatio_resource_budget_policy_pin_guard_trigger
+  ON ordinatio_resource_budgets;
+CREATE TRIGGER ordinatio_resource_budget_policy_pin_guard_trigger
+BEFORE UPDATE OF usage_policy_pinned ON ordinatio_resource_budgets
+FOR EACH ROW EXECUTE FUNCTION ordinatio_resource_budget_policy_pin_guard();
+
 CREATE TABLE IF NOT EXISTS ordinatio_resource_budget_usage_units (
   tenant_id TEXT NOT NULL,
   scope_type TEXT NOT NULL CHECK (scope_type IN ('tenant', 'run')),
