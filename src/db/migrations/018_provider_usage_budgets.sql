@@ -1,6 +1,12 @@
 -- GAP-013D3: durable provider usage-unit ledgers and reservation details.
 -- Currency remains in migration 009's monetary columns; provider units are independent.
 
+-- A marker is required because an explicitly empty policy is still a pinned policy.
+-- Existing monetary-only scopes start unpinned and are pinned transactionally on
+-- their first D3 initializeRun call.
+ALTER TABLE ordinatio_resource_budgets
+  ADD COLUMN IF NOT EXISTS usage_policy_pinned BOOLEAN NOT NULL DEFAULT FALSE;
+
 CREATE TABLE IF NOT EXISTS ordinatio_resource_budget_usage_units (
   tenant_id TEXT NOT NULL,
   scope_type TEXT NOT NULL CHECK (scope_type IN ('tenant', 'run')),
@@ -15,7 +21,7 @@ CREATE TABLE IF NOT EXISTS ordinatio_resource_budget_usage_units (
   FOREIGN KEY (tenant_id, scope_type, scope_id)
     REFERENCES ordinatio_resource_budgets(tenant_id, scope_type, scope_id)
     ON DELETE RESTRICT,
-  CHECK (reserved_quantity + spent_quantity <= 9223372036854775807)
+  CHECK (reserved_quantity::NUMERIC + spent_quantity::NUMERIC <= 9223372036854775807::NUMERIC)
 );
 
 CREATE TABLE IF NOT EXISTS ordinatio_resource_budget_reservation_units (
