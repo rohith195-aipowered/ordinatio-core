@@ -642,7 +642,7 @@ export class Orchestrator {
             if (begun.receipt.status === "completed" && begun.receipt.result) {
               if (budgetReservation) {
                 const actualCost = begun.receipt.result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-                await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, begun.receipt.result.usage?.units);
+                await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, result.usage?.units);
               }
               record.result = begun.receipt.result;
               record.status = "succeeded";
@@ -945,7 +945,7 @@ export class Orchestrator {
             record.result = begun.receipt.result;
             if (budgetReservation) {
               const actualCost = begun.receipt.result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, result.usage?.units);
+              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, begun.receipt.result.usage?.units);
             }
             record.status = "succeeded";
             await this.captureCapabilityEvidence(run, record, capability, begun.receipt.result, lease);
