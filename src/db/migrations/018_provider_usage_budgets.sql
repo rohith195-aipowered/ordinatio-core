@@ -266,8 +266,9 @@ FOR EACH ROW EXECUTE FUNCTION ordinatio_check_resource_usage_reservation_unit();
 
 CREATE OR REPLACE FUNCTION ordinatio_check_resource_usage_reservation_status()
 RETURNS trigger LANGUAGE plpgsql AS $check_reservation_status$
-DECLARE budget_id TEXT;
-DECLARE unit_row RECORD;
+DECLARE
+  budget_id TEXT;
+  unit_row RECORD;
 BEGIN
   SELECT tenant_budget_id INTO budget_id
   FROM ordinatio_resource_budgets
