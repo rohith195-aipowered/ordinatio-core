@@ -29,14 +29,14 @@ function historyFromTurns(turns: readonly IntakeTurn[]): IntentConversationTurn[
   });
 }
 
-function makeReview(interpretation: Extract<GovernedInterpretationResult, { status: "interpreted" }>["interpretation"]): NonNullable<IntakeSnapshot["review"]> | undefined {
+function stableTurnId(key: string): string {\n  const hex = createHash("sha256").update(key).digest("hex").slice(0, 32).split("");\n  hex[12] = "5"; hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);\n  const value = hex.join("");\n  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;\n}\n\nfunction makeReview(interpretation: Extract<GovernedInterpretationResult, { status: "interpreted" }>["interpretation"], sourceTurnIds: string[]): NonNullable<IntakeSnapshot["review"]> | undefined {
   if (interpretation.status !== "ready_for_objective") return undefined;
   const draft = {
     goal: interpretation.goal,
     desiredOutcomes: interpretation.desiredOutcomes,
     userStatedFacts: interpretation.extractedFacts
       .filter((fact) => fact.origin === "user_stated")
-      .map((fact) => ({ id: fact.id, key: fact.key, value: fact.value, sourceTurnIds: [] })),
+      .map((fact) => ({ id: fact.id, key: fact.key, value: fact.value, sourceTurnIds })),
     inferredAssumptions: interpretation.assumptions,
     constraints: [] as string[],
     unresolvedRisks: interpretation.unresolvedRisks,
@@ -118,7 +118,7 @@ export class IntakeOrchestrator {
       answeredQuestionIds: snapshot.answeredQuestionIds,
       unresolvedConflicts: conflicts,
       answers: snapshot.answers,
-      ...(makeReview(interpretation) ? { review: makeReview(interpretation)! } : {}),
+      ...(makeReview(interpretation, [...turns.filter((turn) => turn.actor === "founder").map((turn) => turn.id), stableTurnId(input.idempotencyKey)]) ? { review: makeReview(interpretation, [...turns.filter((turn) => turn.actor === "founder").map((turn) => turn.id), stableTurnId(input.idempotencyKey)])! } : {}),
     };
     const readiness = evaluateIntakeReadiness(interpretation, nextSnapshot.answers, nextSnapshot.unresolvedConflicts);
     const nextStatus = readiness.ready ? "awaiting_confirmation" as const : "collecting" as const;
@@ -133,7 +133,7 @@ export class IntakeOrchestrator {
       },
       nextStatus,
       snapshot: nextSnapshot,
-      turn: { actor: "founder", kind: "message", content: input.message },
+      turn: { id: stableTurnId(input.idempotencyKey), actor: "founder", kind: "message", content: input.message },
     });
     if (applied.outcome === "not_found") {
       return { status: "blocked", conversationId: input.conversationId, reason: "Conversation disappeared before the turn could be saved." };
