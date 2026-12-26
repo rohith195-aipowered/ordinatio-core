@@ -442,8 +442,13 @@ export function createResearchCapability(
         }),
         request,
       );
+      const quality = assessResearchQuality(
+        result.findings,
+        result.sources,
+        result.unansweredQuestions,
+      );
       const output = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         providerId,
         query: request.query,
         summary: result.summary,
@@ -452,6 +457,7 @@ export function createResearchCapability(
         unansweredQuestions: result.unansweredQuestions,
         limitations: result.limitations,
         completedAt: result.completedAt,
+        quality,
       };
       if (Buffer.byteLength(canonicalJson(output), "utf8") > 128 * 1024) {
         throw new Error("Research output exceeds the 128 KiB result limit.");
