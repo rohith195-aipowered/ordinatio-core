@@ -33,7 +33,7 @@ interface TurnRow {
 }
 interface CommandRow { payload_hash: string; result: IntakeStoreAppliedResult; }
 interface TurnInput {
-  actor: IntakeTurn["actor"]; kind: IntakeTurn["kind"]; content?: string;
+  id?: string; actor: IntakeTurn["actor"]; kind: IntakeTurn["kind"]; content?: string;
   questionId?: string; answer?: IntakeTurn["answer"]; supersedesTurnId?: string;
 }
 export interface IntakeStoreAppliedResult {
@@ -215,7 +215,7 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
       let turn: IntakeTurn | undefined;
       if (input.turn) {
         turn = {
-          id: randomUUID(), conversationId: input.conversationId,
+          id: input.turn.id ?? randomUUID(), conversationId: input.conversationId,
           sequence: Number(current.next_turn_sequence),
           actor: input.turn.actor, kind: input.turn.kind, idempotencyKey: input.command.idempotencyKey,
           createdAt: now,
