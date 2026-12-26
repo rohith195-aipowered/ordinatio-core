@@ -65,6 +65,14 @@ export class PostgresIntakeSessionStore {
     this.transactions = new PostgresTenantTransactionRunner(pool, tenantId);
   }
 
+  private run<T>(principal: IntakePrincipal, operation: (client: import("./postgres-tenant-transaction.js").TenantSqlClient) => Promise<T>): Promise<T> {
+    this.assertPrincipal(principal);
+    return this.run(principal, async (client) => {
+      await client.query("SELECT set_config('ordinatio.principal_id',$1,true)", [principal.principalId]);
+      return operation(client);
+    });
+  }
+
   private assertPrincipal(principal: IntakePrincipal): void {
     validateIntakePrincipal(principal);
     if (principal.tenantId !== this.tenantId) throw new Error("Intake principal tenant does not match the store tenant.");
@@ -106,7 +114,7 @@ export class PostgresIntakeSessionStore {
       activeQuestionIds: [], answeredQuestionIds: [], unresolvedConflicts: [], answers: [],
     };
     validateIntakeSnapshot(snapshot);
-    return this.transactions.run(async (client) => {
+    return this.run(input.principal, async (client) => {
       const result = await client.query<ConversationRow>(
         `INSERT INTO ordinatio_intake_conversations
          (tenant_id,principal_id,conversation_id,schema_version,status,revision,next_turn_sequence,snapshot,created_at,updated_at)
@@ -123,7 +131,7 @@ export class PostgresIntakeSessionStore {
 
   async getConversation(principal: IntakePrincipal, conversationId: string): Promise<IntakeConversation | null> {
     this.assertPrincipal(principal);
-    const result = await this.transactions.run((client) => client.query<ConversationRow>(
+    const result = await this.run(principal, (client) => client.query<ConversationRow>(
       `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,snapshot,
               submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at
        FROM ordinatio_intake_conversations
@@ -260,7 +268,7 @@ export class PostgresIntakeSessionStore {
   /** Explicit owner-scoped privacy/retention deletion; dependent turns and receipts cascade. */
   async deleteConversation(principal: IntakePrincipal, conversationId: string): Promise<boolean> {
     this.assertPrincipal(principal);
-    const result = await this.transactions.run((client) => client.query(
+    const result = await this.run(principal, (client) => client.query(
       `DELETE FROM ordinatio_intake_conversations
        WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3`,
       [this.tenantId, principal.principalId, conversationId],
