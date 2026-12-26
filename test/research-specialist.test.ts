@@ -126,7 +126,8 @@ describe("Research Specialist capability", () => {
       sources: providerResult.sources,
       quality: { evidenceCoverage: "partial", crossDomainFindingCount: 1 },
     });
-    expect(result.output.quality).toMatchObject({ schemaVersion: 1, sourceCount: 2, distinctDomainCount: 2, crossDomainFindingCount: 1, singleDomainFindingCount: 1 });\n    expect(result.usage).toEqual({ costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] });
+    expect(result.output.quality).toMatchObject({ schemaVersion: 1, sourceCount: 2, distinctDomainCount: 2, crossDomainFindingCount: 1, singleDomainFindingCount: 1 });
+    expect(result.usage).toEqual({ costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] });
   });
 
   it("applies a bounded default source limit before calling the provider", async () => {
