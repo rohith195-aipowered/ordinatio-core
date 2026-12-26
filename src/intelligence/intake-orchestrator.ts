@@ -74,6 +74,43 @@ export class IntakeOrchestrator {
     return this.sendMessage({ conversationId: conversation.id, ...input });
   }
 
+  private async persistClarificationTurn(input: {
+    conversationId: string;
+    conversationRevision: number;
+    snapshot: IntakeSnapshot;
+    founderIdempotencyKey: string;
+  }): Promise<{ revision: number } | { blocked: string }> {
+    const interpretation = input.snapshot.interpretation;
+    if (!interpretation || interpretation.status !== "needs_clarification") return { revision: input.conversationRevision };
+    const assistantKey = `clarification-${createHash("sha256").update(input.founderIdempotencyKey).digest("hex").slice(0, 40)}`;
+    const content = [
+      interpretation.understoodGoal,
+      ...interpretation.questions.map((question, index) => `${index + 1}. ${question.question} ${question.required ? "(required)" : "(optional)"} — ${question.reason}`),
+    ].join("\\n");
+    const nextSnapshot: IntakeSnapshot = { ...input.snapshot, revision: input.conversationRevision + 1 };
+    const result = await this.options.store.applyCommand({
+      principal: this.options.principal,
+      conversationId: input.conversationId,
+      command: {
+        idempotencyKey: assistantKey,
+        expectedRevision: input.conversationRevision,
+        type: "update_interpretation",
+        payload: { questionIds: interpretation.questions.map((question) => question.id) },
+      },
+      nextStatus: "collecting",
+      snapshot: nextSnapshot,
+      turn: {
+        id: stableTurnId(`assistant:${input.founderIdempotencyKey}`),
+        actor: "assistant",
+        kind: "clarification",
+        content,
+      },
+    });
+    if (result.outcome === "conflict") return { blocked: `Conversation changed concurrently; current revision is ${result.currentRevision}. Reload before continuing.` };
+    if (result.outcome === "not_found") return { blocked: "Conversation disappeared while saving clarification questions." };
+    return { revision: result.result.conversation.revision };
+  }
+
   async sendMessage(input: {
     conversationId: string;
     message: string;
@@ -107,10 +144,21 @@ export class IntakeOrchestrator {
         throw new Error("Intake idempotency key was reused with a different message.");
       }
       if (snapshot.interpretation?.status === "needs_clarification") {
+        const assistantKey = `clarification-${createHash("sha256").update(input.idempotencyKey).digest("hex").slice(0, 40)}`;
+        const hasClarificationTurn = turns.some((turn) => turn.idempotencyKey === assistantKey);
+        const persisted = hasClarificationTurn
+          ? { revision: conversation.revision }
+          : await this.persistClarificationTurn({
+              conversationId: input.conversationId,
+              conversationRevision: conversation.revision,
+              snapshot,
+              founderIdempotencyKey: input.idempotencyKey,
+            });
+        if ("blocked" in persisted) return { status: "blocked", conversationId: input.conversationId, reason: persisted.blocked };
         return {
           status: "needs_clarification",
           conversationId: input.conversationId,
-          revision: conversation.revision,
+          revision: persisted.revision,
           interpretation: snapshot.interpretation,
           blockers: evaluateIntakeReadiness(snapshot.interpretation, snapshot.answers, snapshot.unresolvedConflicts).blockers,
         };
@@ -170,7 +218,14 @@ export class IntakeOrchestrator {
       return { status: "blocked", conversationId: input.conversationId, reason: `Conversation changed concurrently; current revision is ${applied.currentRevision}. Reload before continuing.` };
     }
     if (interpretation.status === "needs_clarification") {
-      return { status: "needs_clarification", conversationId: input.conversationId, revision: applied.result.conversation.revision, interpretation, blockers: readiness.blockers };
+      const persisted = await this.persistClarificationTurn({
+        conversationId: input.conversationId,
+        conversationRevision: applied.result.conversation.revision,
+        snapshot: nextSnapshot,
+        founderIdempotencyKey: input.idempotencyKey,
+      });
+      if ("blocked" in persisted) return { status: "blocked", conversationId: input.conversationId, reason: persisted.blocked };
+      return { status: "needs_clarification", conversationId: input.conversationId, revision: persisted.revision, interpretation, blockers: readiness.blockers };
     }
     return { status: "ready_for_review", conversationId: input.conversationId, revision: applied.result.conversation.revision, interpretation, review: review! };
   }
