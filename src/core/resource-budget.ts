@@ -114,7 +114,6 @@ export function validateResourceBudgetPolicy(policy: ResourceBudgetPolicy): void
 interface UsageLedger { limit: number; reserved: number; spent: number; }
 
 interface BudgetScope {
-  usage: Map<string, UsageLedger>;
   limitMicros: number;
   reservedMicros: number;
   spentMicros: number;
