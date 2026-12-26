@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS ordinatio_intake_conversations (
   status TEXT NOT NULL CHECK (status IN ('collecting','awaiting_confirmation','submission_pending','submitted','blocked','abandoned')),
   revision BIGINT NOT NULL CHECK (revision >= 1),
   next_turn_sequence BIGINT NOT NULL DEFAULT 1 CHECK (next_turn_sequence >= 1),
+  turn_count INTEGER NOT NULL DEFAULT 0 CHECK (turn_count BETWEEN 0 AND 500),
+  content_bytes INTEGER NOT NULL DEFAULT 0 CHECK (content_bytes BETWEEN 0 AND 1048576),
   snapshot JSONB NOT NULL CHECK (jsonb_typeof(snapshot)='object'),
   submitted_run_id TEXT,
   submitted_objective_id TEXT,
