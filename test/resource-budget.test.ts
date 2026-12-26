@@ -172,7 +172,8 @@ describe("Resource budget governance", () => {
       tenantMaxUsageUnits: [{ unit: "provider_a_credits", quantity: 20 }],
       runMaxUsageUnits: [{ unit: "provider_a_credits", quantity: 10 }],
     };
-    const startedAt = Date.now();
+    // Keep the run start safely in the past because reserveCapability defaults to the current time.
+    const startedAt = Date.now() - 1_000;
     const timestamp = (offsetMs: number) => new Date(startedAt + offsetMs).toISOString();
     await store.initializeRun("tenant-policy", "run-original", timestamp(0), 1, original);
     const replacement: ResourceBudgetPolicy = {
