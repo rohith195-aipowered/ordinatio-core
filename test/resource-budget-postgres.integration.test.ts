@@ -167,4 +167,97 @@ integration("PostgresResourceBudgetStore integration", () => {
     await expect(otherTenant.reserveCapability("budget-integration-other", runId, "step", 1, 1)).rejects.toThrow(/not been initialized/);
     expect(reservation.status).toBe("reserved");
   });
+
+  it("rejects direct SQL insertion of a unit after its scope policy is pinned", async () => {
+    const runId = "budget-run-pinned-insert-" + crypto.randomUUID();
+    const windowId = "integration-pinned-insert-" + crypto.randomUUID();
+    await store.initializeRun(tenantId, runId, new Date().toISOString(), 1, {
+      ...policy,
+      tenantBudgetId: windowId,
+      tenantMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+      runMaxUsageUnits: [{ unit: "input_tokens", quantity: 80 }],
+    });
+    const client = await appPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('ordinatio.tenant_id', $1, true)", [tenantId]);
+      await expect(client.query(
+        `INSERT INTO ordinatio_resource_budget_usage_units
+         (tenant_id, scope_type, scope_id, unit, limit_quantity)
+         VALUES ($1, 'tenant', $2, 'output_tokens', 100)`,
+        [tenantId, windowId],
+      )).rejects.toThrow(/already pinned/i);
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+  });
+
+  it("rejects direct SQL counter corruption at commit and preserves the ledger", async () => {
+    const runId = "budget-run-counter-guard-" + crypto.randomUUID();
+    const windowId = "integration-counter-guard-" + crypto.randomUUID();
+    await store.initializeRun(tenantId, runId, new Date().toISOString(), 1, {
+      ...policy,
+      tenantBudgetId: windowId,
+      tenantMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+      runMaxUsageUnits: [{ unit: "input_tokens", quantity: 80 }],
+    });
+    const client = await appPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('ordinatio.tenant_id', $1, true)", [tenantId]);
+      await client.query(
+        `UPDATE ordinatio_resource_budget_usage_units
+         SET reserved_quantity=reserved_quantity+1
+         WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2 AND unit='input_tokens'`,
+        [tenantId, runId],
+      );
+      await expect(client.query("COMMIT")).rejects.toThrow(/do not match reservation journal/i);
+      await client.query("ROLLBACK").catch(() => undefined);
+      const row = await client.query<{ reserved_quantity: string }>(
+        `SELECT reserved_quantity FROM ordinatio_resource_budget_usage_units
+         WHERE tenant_id=$1 AND scope_type='run' AND scope_id=$2 AND unit='input_tokens'`,
+        [tenantId, runId],
+      );
+      expect(row.rows[0]?.reserved_quantity).toBe("0");
+    } finally {
+      client.release();
+    }
+  });
+
+  it("applies RLS to both provider usage tables", async () => {
+    const otherTenant = "budget-integration-rls-other-" + crypto.randomUUID();
+    const otherRun = "budget-run-rls-other-" + crypto.randomUUID();
+    const otherStore = new PostgresResourceBudgetStore(appPool, otherTenant);
+    await otherStore.initializeRun(otherTenant, otherRun, new Date().toISOString(), 1, {
+      ...policy,
+      tenantBudgetId: "integration-rls-window-" + crypto.randomUUID(),
+      tenantMaxUsageUnits: [{ unit: "input_tokens", quantity: 100 }],
+      runMaxUsageUnits: [{ unit: "input_tokens", quantity: 80 }],
+    });
+    await otherStore.reserveCapability(otherTenant, otherRun, "rls-step", 1, 1, [{ unit: "input_tokens", quantity: 10 }]);
+
+    const client = await appPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('ordinatio.tenant_id', $1, true)", [tenantId]);
+      const usage = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM ordinatio_resource_budget_usage_units WHERE tenant_id=$1",
+        [otherTenant],
+      );
+      const reservations = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM ordinatio_resource_budget_reservation_units WHERE tenant_id=$1",
+        [otherTenant],
+      );
+      expect(usage.rows[0]?.count).toBe("0");
+      expect(reservations.rows[0]?.count).toBe("0");
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
 });
