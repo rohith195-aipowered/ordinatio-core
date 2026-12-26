@@ -674,7 +674,7 @@ export class Orchestrator {
         await this.captureCapabilityEvidence(run, record, capability, result);
         if (budgetReservation) {
           const actualCost = result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-          const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, result.usage?.units);
+          const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, begun.receipt.result.usage?.units);
           await this.record(run, "budget.settled", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, attempt }, record.step.id);
           if (actualCost > settled.reservedCostMicros) {
             await this.record(run, "budget.exceeded", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, overrunMicros: actualCost - settled.reservedCostMicros }, record.step.id);
