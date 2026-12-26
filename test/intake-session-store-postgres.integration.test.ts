@@ -118,7 +118,7 @@ integration("PostgresIntakeSessionStore integration", () => {
   it("enforces aggregate turn-data limits and database append-only protections", async () => {
     const conversation = await store.createConversation(principal);
     let revision = 1;
-    for (let i = 0; i < 50; i += 1) {
+    for (let i = 0; i < 51; i += 1) {
       const message = "x".repeat(20_000);
       const result = await store.applyCommand({
         principal, conversationId: conversation.id,
