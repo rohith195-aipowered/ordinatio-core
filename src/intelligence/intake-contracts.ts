@@ -130,3 +130,26 @@ export function evaluateIntakeReadiness(
   }
   return { ready: blockers.length === 0, blockers: [...new Set(blockers)] };
 }
+
+export interface IntakeSessionStore {
+  createConversation(principal: IntakePrincipal): Promise<IntakeConversation>;
+  getConversation(principal: IntakePrincipal, conversationId: string): Promise<IntakeConversation | null>;
+  getSnapshot(principal: IntakePrincipal, conversationId: string): Promise<IntakeSnapshot | null>;
+  listTurns(principal: IntakePrincipal, conversationId: string): Promise<IntakeTurn[]>;
+  applyCommand(input: {
+    principal: IntakePrincipal;
+    conversationId: string;
+    command: IntakeCommand;
+    nextStatus: IntakeStatus;
+    snapshot: IntakeSnapshot;
+    turn?: Omit<IntakeTurn, "id" | "conversationId" | "sequence" | "createdAt" | "idempotencyKey">;
+    submittedRunId?: string;
+    submittedObjectiveId?: string;
+    blockedCode?: string;
+  }): Promise<
+    | { outcome: "applied" | "replayed"; result: { conversation: IntakeConversation; turn?: IntakeTurn } }
+    | { outcome: "conflict"; currentRevision: number }
+    | { outcome: "not_found" }
+  >;
+  deleteConversation(principal: IntakePrincipal, conversationId: string): Promise<boolean>;
+}
