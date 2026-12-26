@@ -212,11 +212,6 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
       assertIntakeTransition(current.status, input.nextStatus);
 
       const now = new Date().toISOString();
-      const nextTurnCount = Number(current.turn_count) + (input.turn ? 1 : 0);
-      const nextContentBytes = Number(current.content_bytes) +
-        (input.turn ? Buffer.byteLength(canonicalJson(input.turn), "utf8") : 0);
-      if (nextTurnCount > 500) throw new Error("Intake conversation exceeds the 500-turn limit.");
-      if (nextContentBytes > 1024 * 1024) throw new Error("Intake conversation exceeds the 1 MiB aggregate turn-data limit.");
       let turn: IntakeTurn | undefined;
       if (input.turn) {
         turn = {
@@ -230,6 +225,13 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
           ...(input.turn.supersedesTurnId === undefined ? {} : { supersedesTurnId: input.turn.supersedesTurnId }),
         };
         validateIntakeTurn(turn);
+      }
+      const nextTurnCount = Number(current.turn_count) + (turn ? 1 : 0);
+      const nextContentBytes = Number(current.content_bytes) +
+        (turn ? Buffer.byteLength(canonicalJson(turn), "utf8") : 0);
+      if (nextTurnCount > 500) throw new Error("Intake conversation exceeds the 500-turn limit.");
+      if (nextContentBytes > 1024 * 1024) throw new Error("Intake conversation exceeds the 1 MiB aggregate turn-data limit.");
+      if (turn) {
         await client.query(
           `INSERT INTO ordinatio_intake_turns
            (tenant_id,principal_id,conversation_id,turn_id,sequence,actor,kind,content,question_id,answer,supersedes_turn_id,idempotency_key,created_at)
