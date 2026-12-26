@@ -115,6 +115,16 @@ integration("PostgresIntakeSessionStore integration", () => {
     await expect(store.getConversation({ tenantId: "forged-tenant", principalId: "founder-a" }, conversation.id)).rejects.toThrow(/does not match/);
   });
 
+  it("rejects malformed nested snapshot data before persistence", async () => {
+    const conversation = await store.createConversation(principal);
+    const malformed = { ...snapshot(2), answers: [{ questionId: "q1", value: "yes", provenance: "model", sourceTurnId: "turn-1" }] } as unknown as IntakeSnapshot;
+    await expect(store.applyCommand({
+      principal, conversationId: conversation.id, command: command("bad-answer", 1, "x"),
+      nextStatus: "collecting", snapshot: malformed,
+    })).rejects.toThrow(/provenance must be founder/);
+    expect((await store.getConversation(principal, conversation.id))?.revision).toBe(1);
+  });
+
   it("enforces lifecycle transitions and explicit owner-scoped retention deletion", async () => {
     const conversation = await store.createConversation(principal);
     await expect(store.applyCommand({
