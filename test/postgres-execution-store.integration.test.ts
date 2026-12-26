@@ -869,7 +869,7 @@ integration("PostgresExecutionStore integration", () => {
     await store.completeCapability(receiptKey, 1, researchResult);
 
     // A crashed process may still own an unexpired lease when this process starts.
-    const abandonedLease = await store.acquireLease(isolatedRunId, `crashed-worker-${isolatedRunId}`, 100);
+    const abandonedLease = await store.acquireLease(isolatedRunId, `crashed-worker-${isolatedRunId}`, 30_000);
     expect(abandonedLease).not.toBeNull();
     const recoveryWorkers = [
       new WorkerRuntime({ store, workerId: `recovery-worker-a-${isolatedRunId}`, leaseDurationMs: 30_000 }),
@@ -880,8 +880,12 @@ integration("PostgresExecutionStore integration", () => {
     ));
     expect(startupRecoveries.flat().some((item) => item.id === isolatedRunId)).toBe(false);
 
-    // A later polling cycle must recover the run after the abandoned lease expires.
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // Expire the crashed worker's lease explicitly. Wall-clock sleeps made this
+    // integration assertion flaky under concurrent CI load.
+    await pool.query(
+      "UPDATE ordinatio_worker_leases SET expires_at=NOW()-INTERVAL '1 second' WHERE run_id=$1 AND lease_token=$2",
+      [isolatedRunId, abandonedLease!.token],
+    );
     const worker = new WorkerRuntime({ store, workerId: `restart-worker-${isolatedRunId}`, leaseDurationMs: 30_000 });
     const claim = await worker.claimNext();
     const recoveredRun = await store.getRun(isolatedRunId);
@@ -1031,7 +1035,7 @@ integration("PostgresExecutionStore integration", () => {
     ];
     const planner: Planner = {
       async createPlan(input) {
-        return {
+        const planForObjective = {
           objectiveId: input.id,
           rationale: "Research is required before the brief can be composed.",
           steps: [
@@ -1039,6 +1043,9 @@ integration("PostgresExecutionStore integration", () => {
             { ...composeStep, input: { title: "Market brief" } },
           ],
         };
+        // Keep the planner's contract explicit for both recovered and fresh runs.
+        expect(planForObjective.steps[0]?.input).toEqual({ query: "home services" });
+        return planForObjective;
       },
     };
     const evaluator: Evaluator = {

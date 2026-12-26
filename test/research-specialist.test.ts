@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CapabilityRegistry } from "../src/core/capability-registry.js";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
 import { MemoryEvidenceStore } from "../src/core/evidence.js";
+import { MemoryResourceBudgetStore } from "../src/core/resource-budget.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
@@ -61,7 +62,7 @@ const providerResult: ResearchProviderResult = {
   unansweredQuestions: [],
   limitations: ["Publicly available sources do not establish customer willingness to pay."],
   completedAt: "2026-12-22T08:01:00.000Z",
-  usage: { costMicros: 125_000 },
+  usage: { costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] },
 };
 
 function context(overrides: Partial<ExecutionContext> = {}): ExecutionContext {
@@ -94,16 +95,16 @@ describe("Research Specialist capability", () => {
   it("declares a versioned, read-only capability and matching specialist binding", () => {
     const capability = createResearchCapability(provider(), { maxCostMicros: 500_000 });
     const registry = new CapabilityRegistry([capability]);
-    const resolved = registry.resolve(RESEARCH_CAPABILITY_ID, "1.0.0");
+    const resolved = registry.resolve(RESEARCH_CAPABILITY_ID, "1.1.0");
 
     expect(resolved.sideEffect).toBe("read_only");
     expect(resolved.idempotencySupport).toBe("unsupported");
     expect(resolved.maxCostMicros).toBe(500_000);
     expect(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings).toEqual([
-      { capabilityId: RESEARCH_CAPABILITY_ID, capabilityVersion: "1.0.0" },
+      { capabilityId: RESEARCH_CAPABILITY_ID, capabilityVersion: "1.1.0" },
     ]);
-    const catalogue = new SpecialistCatalogue("1.0.0", [RESEARCH_SPECIALIST_DEFINITION]);
-    expect(catalogue.resolve("research", "1.0.0").capabilityBindings).toEqual(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings);
+    const catalogue = new SpecialistCatalogue("1.1.0", [RESEARCH_SPECIALIST_DEFINITION]);
+    expect(catalogue.resolve("research", "1.1.0").capabilityBindings).toEqual(RESEARCH_SPECIALIST_DEFINITION.capabilityBindings);
   });
 
   it("passes only the bounded research request, stable idempotency key, and cancellation signal to the provider", async () => {
@@ -118,13 +119,15 @@ describe("Research Specialist capability", () => {
       signal: controller.signal,
     });
     expect(result.output).toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       providerId: "test-research-provider",
       query: request.query,
       findings: providerResult.findings,
       sources: providerResult.sources,
+      quality: { evidenceCoverage: "partial", crossDomainFindingCount: 1 },
     });
-    expect(result.usage).toEqual({ costMicros: 125_000 });
+    expect(result.output.quality).toMatchObject({ schemaVersion: 1, sourceCount: 2, distinctDomainCount: 2, crossDomainFindingCount: 1, singleDomainFindingCount: 1 });
+    expect(result.usage).toEqual({ costMicros: 125_000, units: [{ unit: "tavily_api_credits", quantity: 3 }] });
   });
 
   it("applies a bounded default source limit before calling the provider", async () => {
@@ -230,6 +233,24 @@ describe("Research Specialist capability", () => {
       .rejects.toThrow("source limit");
   });
 
+  it("rejects malformed, duplicate, or unsafe provider usage units", async () => {
+    const invalidUnits = [
+      [{ unit: "Tavily Credits", quantity: 1 }],
+      [{ unit: "tavily_api_credits", quantity: -1 }],
+      [{ unit: "tavily_api_credits", quantity: 1.5 }],
+      [{ unit: "tavily_api_credits", quantity: 1 }, { unit: "tavily_api_credits", quantity: 2 }],
+      [{ unit: "tavily_api_credits", quantity: 1, extra: true }],
+    ];
+    for (const units of invalidUnits) {
+      const capability = createResearchCapability(provider({
+        async research() {
+          return { ...structuredClone(providerResult), usage: { costMicros: 0, units } } as ResearchProviderResult;
+        },
+      }), { maxCostMicros: 500_000 });
+      await expect(capability.execute(request, context())).rejects.toThrow(/usage unit|unit identifiers/i);
+    }
+  });
+
   it("rejects missing cost ceilings and invalid provider configuration", () => {
     expect(() => createResearchCapability(provider(), { maxCostMicros: -1 })).toThrow("non-negative safe integer");
     expect(() => createResearchCapability(provider(), { maxCostMicros: 1, timeoutMs: 0 })).toThrow("timeoutMs");
@@ -237,8 +258,12 @@ describe("Research Specialist capability", () => {
   });
 
   it("executes through Core governance and captures the report as run evidence", async () => {
-    const capability = createResearchCapability(provider(), { maxCostMicros: 500_000 });
+    const capability = createResearchCapability(provider(), {
+      maxCostMicros: 500_000,
+      maxUsageUnits: [{ unit: "tavily_api_credits", quantity: 5 }],
+    });
     const evidenceStore = new MemoryEvidenceStore("tenant-a");
+    const resourceBudgetStore = new MemoryResourceBudgetStore();
     const objective = {
       tenantId: "tenant-a",
       id: "objective-research",
@@ -253,7 +278,7 @@ describe("Research Specialist capability", () => {
         id: "market-research",
         description: "Research competitors and customer segments.",
         capability: RESEARCH_CAPABILITY_ID,
-        capabilityVersion: "1.0.0",
+        capabilityVersion: "1.1.0",
         input: request,
         dependsOn: [],
         risk: "low" as const,
@@ -288,6 +313,19 @@ describe("Research Specialist capability", () => {
       }]),
       store: new MemoryExecutionStore(),
       evidenceStore,
+      resourceBudgetStore,
+      resourceBudgetPolicy: async () => ({
+        tenantBudgetId: "2026-12",
+        tenantMaxCostMicros: 1_000_000,
+        runMaxCostMicros: 500_000,
+        tenantMaxCapabilityCalls: 20,
+        runMaxCapabilityCalls: 10,
+        tenantMaxSteps: 30,
+        runMaxSteps: 10,
+        maxRunDurationMs: 60_000,
+        tenantMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 100 }],
+        runMaxUsageUnits: [{ unit: "tavily_api_credits", quantity: 5 }],
+      }),
       createId: () => "run-research-1",
     });
 

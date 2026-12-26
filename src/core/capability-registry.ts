@@ -34,6 +34,8 @@ export interface CapabilityRegistration extends Capability {
   idempotencySupport: CapabilityIdempotency;
   /** Maximum provider cost for one invocation, in USD microdollars. Required when budgets are enabled. */
   maxCostMicros?: number;
+  /** Trusted maximum provider usage quantities reserved before invocation. */
+  maxUsageUnits?: Array<{ unit: string; quantity: number }>;
   /** Maximum execution duration advertised to the runtime, in milliseconds. */
   timeoutMs: number;
   /** A separately registered capability that compensates this operation, when available. */
@@ -179,6 +181,16 @@ export class CapabilityRegistry {
     if (registration.sideEffect === "irreversible" && registration.idempotencySupport === "unsupported") {
       // Allowed, but explicitly visible in metadata; the policy engine must account for the risk.
     }
+    if (registration.maxUsageUnits !== undefined) {
+      if (!Array.isArray(registration.maxUsageUnits) || registration.maxUsageUnits.length > 20) throw new Error(`Capability ${registration.id} maxUsageUnits must contain at most 20 entries.`);
+      const seenUsageUnits = new Set<string>();
+      for (const [index, item] of registration.maxUsageUnits.entries()) {
+        if (!item || typeof item.unit !== "string" || !/^[a-z][a-z0-9_.-]{0,63}$/.test(item.unit)) throw new Error(`Capability ${registration.id} maxUsageUnits[${index}] has an invalid unit identifier.`);
+        if (!Number.isSafeInteger(item.quantity) || item.quantity < 0) throw new Error(`Capability ${registration.id} maxUsageUnits[${index}] quantity must be a non-negative safe integer.`);
+        if (seenUsageUnits.has(item.unit)) throw new Error(`Capability ${registration.id} maxUsageUnits contains duplicate unit ${item.unit}.`);
+        seenUsageUnits.add(item.unit);
+      }
+    }
     if (registration.rateLimit) validateCapabilityRateLimit(registration.rateLimit);
     if (registration.concurrencyLimit) validateCapabilityConcurrencyLimit(registration.concurrencyLimit);
     validateSchemaDefinition(registration.inputSchema, `${registration.id}.inputSchema`);
@@ -189,6 +201,7 @@ export class CapabilityRegistry {
       ...registration,
       inputSchema: cloneAndFreezeJson(registration.inputSchema),
       outputSchema: cloneAndFreezeJson(registration.outputSchema),
+      ...(registration.maxUsageUnits ? { maxUsageUnits: cloneAndFreezeJson(registration.maxUsageUnits) } : {}),
       requiredPermissions: Object.freeze([...(registration.requiredPermissions ?? [])]),
       ...(registration.rateLimit ? { rateLimit: Object.freeze({ ...registration.rateLimit }) } : {}),
       ...(registration.concurrencyLimit ? { concurrencyLimit: Object.freeze({ ...registration.concurrencyLimit }) } : {}),
@@ -217,11 +230,29 @@ export class CapabilityRegistry {
       fail(`capability.${capability.id}.result`, "result must contain an object output and a non-empty summary.");
     }
     validateCapabilityValue(result.output, capability.outputSchema, `capability.${capability.id}.output`);
-    if (result.usage !== undefined && (!result.usage || !Number.isSafeInteger(result.usage.costMicros) || result.usage.costMicros < 0)) {
-      fail(`capability.${capability.id}.result.usage`, "costMicros must be a non-negative safe integer.");
-    }
-    if (result.usage !== undefined && (!result.usage || !Number.isSafeInteger(result.usage.costMicros) || result.usage.costMicros < 0)) {
-      fail(`capability.${capability.id}.result.usage`, "costMicros must be a non-negative safe integer.");
+    if (result.usage !== undefined) {
+      const usage = result.usage as unknown;
+      if (!isRecord(usage) || Object.keys(usage).some((key) => key !== "costMicros" && key !== "units") ||
+          !Number.isSafeInteger(usage.costMicros) || (usage.costMicros as number) < 0) {
+        fail(`capability.${capability.id}.result.usage`, "usage must contain a non-negative safe integer costMicros and optional units.");
+      }
+      if (usage.units !== undefined) {
+        if (!Array.isArray(usage.units) || usage.units.length > 20) {
+          fail(`capability.${capability.id}.result.usage.units`, "units must contain at most 20 entries.");
+        }
+        const seen = new Set<string>();
+        for (const [index, raw] of usage.units.entries()) {
+          if (!isRecord(raw) || Object.keys(raw).length !== 2 ||
+              typeof raw.unit !== "string" || !/^[a-z][a-z0-9_.-]{0,63}$/.test(raw.unit) ||
+              !Number.isSafeInteger(raw.quantity) || (raw.quantity as number) < 0) {
+            fail(`capability.${capability.id}.result.usage.units[${index}]`, "each unit requires a lowercase identifier and non-negative safe integer quantity.");
+          }
+          if (seen.has(raw.unit as string)) {
+            fail(`capability.${capability.id}.result.usage.units[${index}]`, "unit identifiers must be unique.");
+          }
+          seen.add(raw.unit as string);
+        }
+      }
     }
   }
 
