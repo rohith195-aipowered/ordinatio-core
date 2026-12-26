@@ -67,7 +67,7 @@ export class PostgresIntakeSessionStore {
 
   private run<T>(principal: IntakePrincipal, operation: (client: import("./postgres-tenant-transaction.js").TenantSqlClient) => Promise<T>): Promise<T> {
     this.assertPrincipal(principal);
-    return this.run(principal, async (client) => {
+    return this.transactions.run(async (client) => {
       await client.query("SELECT set_config('ordinatio.principal_id',$1,true)", [principal.principalId]);
       return operation(client);
     });
@@ -114,7 +114,7 @@ export class PostgresIntakeSessionStore {
       activeQuestionIds: [], answeredQuestionIds: [], unresolvedConflicts: [], answers: [],
     };
     validateIntakeSnapshot(snapshot);
-    return this.run(input.principal, async (client) => {
+    return this.run(principal, async (client) => {
       const result = await client.query<ConversationRow>(
         `INSERT INTO ordinatio_intake_conversations
          (tenant_id,principal_id,conversation_id,schema_version,status,revision,next_turn_sequence,snapshot,created_at,updated_at)
@@ -180,9 +180,9 @@ export class PostgresIntakeSessionStore {
       submittedObjectiveId: input.submittedObjectiveId ?? null, blockedCode: input.blockedCode ?? null,
     })).digest("hex");
 
-    return this.transactions.run(async (client) => {
+    return this.run(input.principal, async (client) => {
       const selected = await client.query<ConversationRow>(
-        `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,snapshot,
+        `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,snapshot,
                 submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at
          FROM ordinatio_intake_conversations
          WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3
