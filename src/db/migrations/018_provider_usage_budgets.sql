@@ -217,7 +217,7 @@ BEGIN
   IF actual_reserved IS DISTINCT FROM expected_reserved
      OR actual_spent IS DISTINCT FROM expected_spent THEN
     RAISE EXCEPTION 'Resource usage ledger counters do not match reservation journal for %/%/% (reserved %, expected %; spent %, expected %)',
-      p_scope_type, p_scope_id, p_unit, actual_reserved, expected_reserved, actual_spent;
+      p_scope_type, p_scope_id, p_unit, actual_reserved, expected_reserved, actual_spent, expected_spent;
   END IF;
 END;
 $consistency$;
