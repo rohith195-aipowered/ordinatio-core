@@ -59,7 +59,10 @@ BEGIN
     INTO reservation
   FROM ordinatio_intelligence_requests
   WHERE tenant_id=NEW.tenant_id AND request_id=NEW.request_id;
-  IF NOT FOUND OR reservation.principal_id IS DISTINCT FROM NEW.principal_id
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Intelligence checkpoint request reservation does not exist';
+  END IF;
+  IF reservation.principal_id IS DISTINCT FROM NEW.principal_id
      OR reservation.operation IS DISTINCT FROM NEW.operation
      OR reservation.request_hash IS DISTINCT FROM NEW.request_hash
      OR reservation.provider IS DISTINCT FROM NEW.provider
