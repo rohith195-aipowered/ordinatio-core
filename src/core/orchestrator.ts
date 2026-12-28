@@ -4,7 +4,6 @@ import type { CapabilityConcurrencyStore, CapabilitySlotReservation } from "./ca
 import { CapabilityExecutionError } from "./capability-errors.js";
 import { classifyCapabilityError } from "./capability-errors.js";
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
-import { matchObjectiveSubmissionIdentity } from "./objective-submission-identity.js";
 import { cloneAndFreezeJson, validateObjective, validatePlan } from "./plan-validator.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js";
