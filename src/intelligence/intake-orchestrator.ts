@@ -81,7 +81,14 @@ export class IntakeOrchestrator {
     if (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.trim() || input.idempotencyKey.length > 256) {
       throw new Error("A valid idempotencyKey is required.");
     }
-    const conversation = await this.options.store.createConversation(this.options.principal);
+    const startRequestHash = createHash("sha256").update(canonicalJson({ message: input.message })).digest("hex");
+    const conversationId = stableTurnId(
+      `start:${this.options.principal.tenantId}:${this.options.principal.principalId}:${input.idempotencyKey}`,
+    );
+    const conversation = await this.options.store.createConversation(this.options.principal, {
+      conversationId,
+      startRequestHash,
+    });
     return this.sendMessage({ conversationId: conversation.id, ...input });
   }
 
