@@ -12,3 +12,4 @@ export * from "./intake-contracts.js";
 export * from "./intake-validation.js";
 export * from "./intake-orchestrator.js";
 export * from "./intake-clarification-commands.js";
+export * from "./intake-objective-review-commands.js";

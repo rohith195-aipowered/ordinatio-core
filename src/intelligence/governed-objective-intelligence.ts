@@ -266,10 +266,21 @@ export class GovernedObjectiveIntelligence {
     /** Stable client/application idempotency key, reused unchanged on retries. */
     idempotencyKey: string;
     history?: readonly IntentConversationTurn[];
+    /** Exact interpretation reviewed by the founder. When supplied, interpretation is not re-run. */
+    reviewedInterpretation?: ReadyForObjectiveInterpretation;
+    /** Stable objective identity durably allocated before this pipeline is invoked. */
+    objectiveId?: string;
   }): Promise<GovernedObjectiveResult> {
     validateFounderIntentRequest(input.request);
     requireString(input.idempotencyKey, "Governed intake idempotencyKey", 256);
+    if (input.objectiveId !== undefined) requireString(input.objectiveId, "Governed objectiveId", 128);
     const history = validateHistory(input.history);
+    const reviewedInterpretation = input.reviewedInterpretation === undefined
+      ? undefined
+      : parseIntentInterpretation(input.reviewedInterpretation);
+    if (reviewedInterpretation && reviewedInterpretation.status !== "ready_for_objective") {
+      throw new Error("Reviewed objective handoff requires a ready_for_objective interpretation.");
+    }
     const { host, gateway } = this.options;
     const correlationId = input.request.conversationId;
     const identity = host.context;
@@ -296,14 +307,18 @@ export class GovernedObjectiveIntelligence {
     };
 
     let interpretation: IntentInterpretation;
-    try {
-      const raw = await invoke("interpret_intent", {
-        request: input.request,
-        history,
-      });
-      interpretation = parseIntentInterpretation(raw);
-    } catch (error) {
-      return blocked(correlationId, stage, error, audit);
+    if (reviewedInterpretation) {
+      interpretation = reviewedInterpretation;
+    } else {
+      try {
+        const raw = await invoke("interpret_intent", {
+          request: input.request,
+          history,
+        });
+        interpretation = parseIntentInterpretation(raw);
+      } catch (error) {
+        return blocked(correlationId, stage, error, audit);
+      }
     }
 
     if (interpretation.status === "needs_clarification") {
@@ -315,7 +330,7 @@ export class GovernedObjectiveIntelligence {
       };
     }
 
-    const objectiveId = this.createId();
+    const objectiveId = input.objectiveId ?? this.createId();
     let selection: BusinessContextSelection | undefined;
     let contextSnapshot: ContextSnapshot | undefined;
     let contextFactsHash: string | undefined;
