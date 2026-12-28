@@ -64,7 +64,7 @@ describe("TavilyResearchProvider", () => {
     });
     expect(result.findings[0]?.supportingSourceIds).toEqual([result.sources[0]?.id]);
     expect(result.unansweredQuestions).toEqual([]);
-    expect(result.usage).toEqual({ costMicros: 250_000 });
+    expect(result.usage).toEqual({ costMicros: 250_000, units: [{ unit: "tavily_api_credits", quantity: 1 }] });
     expect(JSON.stringify(result)).not.toContain("secret-test-key");
   });
 

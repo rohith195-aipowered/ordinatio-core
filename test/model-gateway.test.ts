@@ -238,6 +238,54 @@ describe("BudgetedIntelligenceModelGateway", () => {
     });
   });
 
+
+  it("recovers a checkpointed provider result after usage settlement fails without a second inference", async () => {
+    class FlakySettlementStore extends MemoryIntelligenceUsageStore {
+      failNextSettlement = true;
+      override async settle(input: Parameters<MemoryIntelligenceUsageStore["settle"]>[0]): Promise<void> {
+        if (this.failNextSettlement) {
+          this.failNextSettlement = false;
+          throw new Error("simulated settlement outage");
+        }
+        return super.settle(input);
+      }
+    }
+    const store = new FlakySettlementStore();
+    const generate = vi.fn(async () => ({
+      output: { status: "ready_for_objective", goal: "Launch in Hyderabad" },
+      usage: { inputTokens: 11, outputTokens: 17, costMicros: 9 },
+    }));
+    const gateway = new BudgetedIntelligenceModelGateway(
+      { providerId: "fake-provider", generate },
+      store,
+      async () => policy(),
+    );
+    await expect(gateway.invoke(context("checkpoint-recovery"), "interpret_intent", { message: "launch in Hyderabad" }))
+      .rejects.toThrow(/audit settlement could not be confirmed/);
+    const recovered = await gateway.invoke(
+      context("checkpoint-recovery"),
+      "interpret_intent",
+      { message: "launch in Hyderabad" },
+    );
+    expect(recovered.output).toEqual({ status: "ready_for_objective", goal: "Launch in Hyderabad" });
+    expect(generate).toHaveBeenCalledOnce();
+    expect(store.listAuditEvents().filter((event) => event.event === "request_settled")).toHaveLength(1);
+  });
+
+  it("rejects a retry whose payload differs from the immutable checkpoint request hash", async () => {
+    const store = new MemoryIntelligenceUsageStore();
+    const generate = vi.fn(async () => ({ output: { ok: true }, usage: { costMicros: 1 } }));
+    const gateway = new BudgetedIntelligenceModelGateway(
+      { providerId: "fake-provider", generate },
+      store,
+      async () => policy(),
+    );
+    await gateway.invoke(context("checkpoint-hash"), "interpret_intent", { message: "first" });
+    await expect(gateway.invoke(context("checkpoint-hash"), "interpret_intent", { message: "changed" }))
+      .rejects.toThrow(/checkpoint does not match the retried request/);
+    expect(generate).toHaveBeenCalledOnce();
+  });
+
   it("rejects disallowed models and oversized input before reservation", async () => {
     const store = new MemoryIntelligenceUsageStore();
     const generate = vi.fn(async () => ({ output: { ok: true } }));

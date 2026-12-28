@@ -45,11 +45,32 @@ export interface IntelligenceRequestSettlement {
   completedAt: string;
 }
 
+export interface IntelligenceResultCheckpoint {
+  tenantId: string;
+  principalId: string;
+  requestId: string;
+  operation: IntelligenceModelOperation;
+  requestHash: string;
+  provider: string;
+  model: string;
+  output: unknown;
+  resultHash: string;
+  outputBytes: number;
+  actualCostMicros: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  completedAt: string;
+}
+
 export interface IntelligenceUsageStore {
   /** Atomically reserve request quota and spend before the provider is invoked. */
   reserve(request: IntelligenceRequestReservation): Promise<void>;
   /** Settle once; implementations must preserve the reservation if settlement fails. */
   settle(request: IntelligenceRequestSettlement): Promise<void>;
+  /** Recover a previously checkpointed provider result without invoking the provider again. */
+  getResultCheckpoint(identity: { tenantId: string; principalId: string; requestId: string }): Promise<IntelligenceResultCheckpoint | null>;
+  /** Persist an immutable provider result before intake persistence can proceed. */
+  saveResultCheckpoint(checkpoint: IntelligenceResultCheckpoint): Promise<void>;
 }
 
 export interface IntelligenceAuditEvent {

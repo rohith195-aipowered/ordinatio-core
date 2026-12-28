@@ -31,11 +31,24 @@ export interface PlannedStep {
   requiresApproval: boolean;
 }
 export interface ExecutionPlan { objectiveId: string; rationale: string; steps: PlannedStep[]; }
+export interface UsageUnit {
+  /** Provider-neutral, stable unit identifier, e.g. `tavily_api_credits`. */
+  unit: string;
+  /** Non-negative integer quantity reported by the provider. */
+  quantity: number;
+}
+
+export interface CapabilityUsage {
+  /** Provider-reported actual cost in USD microdollars; omitted means charge the reserved maximum. */
+  costMicros: number;
+  /** Optional provider-specific quantities; never interpreted as currency. */
+  units?: UsageUnit[];
+}
+
 export interface CapabilityResult {
   output: Record<string, unknown>;
   summary: string;
-  /** Provider-reported actual cost in USD microdollars; omitted means charge the reserved maximum. */
-  usage?: { costMicros: number };
+  usage?: CapabilityUsage;
 }
 export interface Capability {
   id: string;

@@ -1,10 +1,12 @@
 import type { CapabilityRegistration, CapabilityValueSchema } from "../core/capability-registry.js";
+import type { ResourceBudgetUsageUnit } from "../core/resource-budget.js";
 import type { SpecialistDefinition } from "./specialist-catalogue.js";
-import type { ExecutionContext } from "../core/types.js";
+import type { CapabilityUsage, ExecutionContext, UsageUnit } from "../core/types.js";
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
+import { assessResearchQuality } from "./research-quality.js";
 
 export const RESEARCH_CAPABILITY_ID = "research.market_brief";
-export const RESEARCH_CAPABILITY_VERSION = "1.0.0";
+export const RESEARCH_CAPABILITY_VERSION = "1.1.0";
 
 export interface ResearchRequest {
   query: string;
@@ -38,7 +40,7 @@ export interface ResearchProviderResult {
   unansweredQuestions: string[];
   limitations: string[];
   completedAt: string;
-  usage?: { costMicros: number };
+  usage?: CapabilityUsage;
 }
 
 /**
@@ -59,13 +61,15 @@ export interface ResearchProvider {
 export interface ResearchCapabilityOptions {
   /** Trusted upper bound charged when provider usage is absent. */
   maxCostMicros: number;
+  /** Trusted per-invocation provider usage ceilings, enforced by Core budgets. */
+  maxUsageUnits?: ResourceBudgetUsageUnit[];
   timeoutMs?: number;
   requiredPermissions?: string[];
 }
 
 export const RESEARCH_SPECIALIST_DEFINITION: SpecialistDefinition = cloneAndFreezeJson({
   id: "research",
-  version: "1.0.0",
+  version: "1.1.0",
   domain: "research_and_strategy",
   description: "Researches a defined market question and returns source-linked findings, limitations, and unanswered questions.",
   capabilityBindings: [{
@@ -133,7 +137,7 @@ const findingSchema: CapabilityValueSchema = {
 const outputSchema: CapabilityValueSchema = {
   type: "object",
   properties: {
-    schemaVersion: { type: "integer", enum: [1] },
+    schemaVersion: { type: "integer", enum: [2] },
     providerId: { type: "string", minLength: 1, maxLength: 128 },
     query: { type: "string", minLength: 5, maxLength: 500 },
     summary: { type: "string", minLength: 1, maxLength: 4000 },
@@ -150,10 +154,40 @@ const outputSchema: CapabilityValueSchema = {
       items: { type: "string", minLength: 1, maxLength: 1000 },
     },
     completedAt: { type: "string", minLength: 1, maxLength: 64 },
+    quality: {
+      type: "object",
+      properties: {
+        schemaVersion: { type: "integer", enum: [1] },
+        evidenceCoverage: { type: "string", enum: ["broad", "partial", "thin"] },
+        findingAssessments: { type: "array", maxItems: 50, items: {
+          type: "object",
+          properties: {
+            question: { type: "string", minLength: 1, maxLength: 500 },
+            supportingSourceCount: { type: "integer", minimum: 1, maximum: 20 },
+            distinctDomainCount: { type: "integer", minimum: 1, maximum: 20 },
+            corroboration: { type: "string", enum: ["cross_domain", "single_domain"] },
+            freshness: { type: "string", enum: ["recent", "mixed", "dated", "undated"] },
+          },
+          required: ["question", "supportingSourceCount", "distinctDomainCount", "corroboration", "freshness"],
+          additionalProperties: false,
+        } },
+        sourceCount: { type: "integer", minimum: 0, maximum: 20 },
+        distinctDomainCount: { type: "integer", minimum: 0, maximum: 20 },
+        crossDomainFindingCount: { type: "integer", minimum: 0, maximum: 50 },
+        singleDomainFindingCount: { type: "integer", minimum: 0, maximum: 50 },
+        unansweredQuestionCount: { type: "integer", minimum: 0, maximum: 10 },
+        undatedSourceCount: { type: "integer", minimum: 0, maximum: 20 },
+        staleSourceCount: { type: "integer", minimum: 0, maximum: 20 },
+        caveats: { type: "array", maxItems: 20, items: { type: "string", minLength: 1, maxLength: 1000 } },
+        interpretation: { type: "string", minLength: 1, maxLength: 1000 },
+      },
+      required: ["schemaVersion", "evidenceCoverage", "findingAssessments", "sourceCount", "distinctDomainCount", "crossDomainFindingCount", "singleDomainFindingCount", "unansweredQuestionCount", "undatedSourceCount", "staleSourceCount", "caveats", "interpretation"],
+      additionalProperties: false,
+    },
   },
   required: [
     "schemaVersion", "providerId", "query", "summary", "findings",
-    "sources", "unansweredQuestions", "limitations", "completedAt",
+    "sources", "unansweredQuestions", "limitations", "completedAt", "quality",
   ],
   additionalProperties: false,
 };
@@ -315,14 +349,38 @@ function validateProviderResult(
     requireText(limitation, `Research limitation ${index}`, 1000);
     return limitation;
   });
-  let usage: { costMicros: number } | undefined;
+  let usage: CapabilityUsage | undefined;
   if (value.usage !== undefined) {
     if (!isPlainRecord(value.usage)) throw new Error("Research provider usage must be an object.");
-    exactKeys(value.usage, ["costMicros"], "Research provider usage");
+    exactKeys(value.usage, ["costMicros", "units"], "Research provider usage");
     if (!Number.isSafeInteger(value.usage.costMicros) || (value.usage.costMicros as number) < 0) {
       throw new Error("Research provider costMicros must be a non-negative safe integer.");
     }
-    usage = { costMicros: value.usage.costMicros as number };
+    let units: UsageUnit[] | undefined;
+    if (value.usage.units !== undefined) {
+      if (!Array.isArray(value.usage.units) || value.usage.units.length > 20) {
+        throw new Error("Research provider usage units must contain at most 20 entries.");
+      }
+      const seenUnits = new Set<string>();
+      units = value.usage.units.map((raw, index) => {
+        if (!isPlainRecord(raw)) throw new Error(`Research usage unit ${index} must be a plain object.`);
+        exactKeys(raw, ["unit", "quantity"], `Research usage unit ${index}`);
+        requireText(raw.unit, `Research usage unit ${index}.unit`, 64);
+        if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(raw.unit)) {
+          throw new Error(`Research usage unit ${index}.unit must be a lowercase identifier.`);
+        }
+        if (!Number.isSafeInteger(raw.quantity) || (raw.quantity as number) < 0) {
+          throw new Error(`Research usage unit ${index}.quantity must be a non-negative safe integer.`);
+        }
+        if (seenUnits.has(raw.unit)) throw new Error("Research usage unit identifiers must be unique.");
+        seenUnits.add(raw.unit);
+        return { unit: raw.unit, quantity: raw.quantity as number };
+      });
+    }
+    usage = {
+      costMicros: value.usage.costMicros as number,
+      ...(units === undefined ? {} : { units }),
+    };
   }
   return {
     summary: value.summary,
@@ -365,12 +423,13 @@ export function createResearchCapability(
   return Object.freeze({
     id: RESEARCH_CAPABILITY_ID,
     version: RESEARCH_CAPABILITY_VERSION,
-    description: "Researches a bounded market brief and returns findings linked to retrieved source evidence.",
+    description: "Researches a bounded market brief and returns source-linked findings with deterministic evidence-coverage diagnostics.",
     inputSchema: requestSchema,
     outputSchema,
     sideEffect: "read_only",
     idempotencySupport: "unsupported",
     maxCostMicros: options.maxCostMicros,
+    ...(options.maxUsageUnits ? { maxUsageUnits: options.maxUsageUnits } : {}),
     timeoutMs,
     risk: "low",
     requiredPermissions: [...requiredPermissions],
@@ -383,8 +442,13 @@ export function createResearchCapability(
         }),
         request,
       );
+      const quality = assessResearchQuality(
+        result.findings,
+        result.sources,
+        result.unansweredQuestions,
+      );
       const output = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         providerId,
         query: request.query,
         summary: result.summary,
@@ -393,6 +457,7 @@ export function createResearchCapability(
         unansweredQuestions: result.unansweredQuestions,
         limitations: result.limitations,
         completedAt: result.completedAt,
+        quality,
       };
       if (Buffer.byteLength(canonicalJson(output), "utf8") > 128 * 1024) {
         throw new Error("Research output exceeds the 128 KiB result limit.");

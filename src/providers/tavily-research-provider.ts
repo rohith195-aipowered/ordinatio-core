@@ -276,7 +276,12 @@ export class TavilyResearchProvider implements ResearchProvider {
       unansweredQuestions,
       limitations,
       completedAt: new Date().toISOString(),
-      ...(allUsageReported ? { usage: { costMicros: usageCost } } : {}),
+      ...(allUsageReported ? {
+        usage: {
+          costMicros: usageCost,
+          units: [{ unit: "tavily_api_credits", quantity: totalCredits }],
+        },
+      } : {}),
     };
   }
 }

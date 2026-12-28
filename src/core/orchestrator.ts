@@ -116,6 +116,9 @@ export class Orchestrator {
     if (this.dependencies.capabilityRegistry) {
       const registered = this.dependencies.capabilityRegistry.resolve(capability.id, version);
       this.dependencies.capabilityRegistry.validateResult(registered, result);
+      if ((result.usage?.units?.length ?? 0) > 0 && (registered.maxUsageUnits?.length ?? 0) === 0) {
+        throw new Error(`Capability ${capability.id} reported provider usage units without trusted maxUsageUnits metadata; refusing unmetered success.`);
+      }
     }
   }
 
@@ -500,6 +503,10 @@ export class Orchestrator {
     for (const step of plan.steps) {
       const capability = this.resolveCapability(step.capability, step.capabilityVersion);
       this.validateCapabilityInput(capability, step.input, step.capabilityVersion);
+      const registration = this.dependencies.capabilityRegistry?.resolve(capability.id, step.capabilityVersion);
+      if ((registration?.maxUsageUnits?.length ?? 0) > 0 && !run.resourceBudget) {
+        throw new Error(`Capability ${capability.id} declares provider usage ceilings but no ResourceBudgetPolicy is configured.`);
+      }
       const policyContext = capabilityPolicyRequest(safeObjective.requestedBy, capability);
       const decision = await policyEngine.evaluate(policyContext);
       const requiresApproval = decision.requiresApproval || budgetApprovalRequired;
@@ -575,9 +582,9 @@ export class Orchestrator {
             if (run.resourceBudget) {
               const maxCost = registration?.maxCostMicros;
               if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted execution fails closed.`);
-              const priorBudget = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost);
+              const priorBudget = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost, registration?.maxUsageUnits ?? []);
               const actualCost = priorReceipt.result.usage?.costMicros ?? priorBudget.reservedCostMicros;
-              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
+              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, priorReceipt.result.usage?.units);
             }
             record.result = priorReceipt.result;
             record.status = "succeeded";
@@ -623,7 +630,7 @@ export class Orchestrator {
         if (run.resourceBudget) {
           const maxCost = this.dependencies.capabilityRegistry?.resolve(capability.id, record.step.capabilityVersion).maxCostMicros;
           if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted execution fails closed.`);
-          budgetReservation = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost);
+          budgetReservation = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost, registration?.maxUsageUnits ?? []);
           await this.record(run, "budget.reserved", { reservedCostMicros: maxCost, attempt }, record.step.id);
         }
         if (reservedCapabilitySlot) {
@@ -635,7 +642,7 @@ export class Orchestrator {
             if (begun.receipt.status === "completed" && begun.receipt.result) {
               if (budgetReservation) {
                 const actualCost = begun.receipt.result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-                await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
+                await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, begun.receipt.result.usage?.units);
               }
               record.result = begun.receipt.result;
               record.status = "succeeded";
@@ -667,7 +674,7 @@ export class Orchestrator {
         await this.captureCapabilityEvidence(run, record, capability, result);
         if (budgetReservation) {
           const actualCost = result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-          const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
+          const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, result.usage?.units);
           await this.record(run, "budget.settled", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, attempt }, record.step.id);
           if (actualCost > settled.reservedCostMicros) {
             await this.record(run, "budget.exceeded", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, overrunMicros: actualCost - settled.reservedCostMicros }, record.step.id);
@@ -825,9 +832,9 @@ export class Orchestrator {
           const capability = this.resolveCapability(step.step.capability, step.step.capabilityVersion);
           const maxCost = this.dependencies.capabilityRegistry?.resolve(capability.id, step.step.capabilityVersion).maxCostMicros;
           if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted recovery fails closed.`);
-          const reservation = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, step.step.id, step.attempt ?? 1, maxCost);
+          const reservation = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, step.step.id, step.attempt ?? 1, maxCost, this.dependencies.capabilityRegistry?.resolve(capability.id, step.step.capabilityVersion).maxUsageUnits ?? []);
           const actualCost = step.result.usage?.costMicros ?? reservation.reservedCostMicros;
-          await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, step.step.id, step.attempt ?? 1, actualCost);
+          await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, step.step.id, step.attempt ?? 1, actualCost, step.result.usage?.units);
         }
         completed.set(step.step.id, step.result);
         const capability = this.resolveCapability(step.step.capability, step.step.capabilityVersion);
@@ -876,8 +883,8 @@ export class Orchestrator {
             if (run.resourceBudget) {
               const maxCost = registration?.maxCostMicros;
               if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted recovery fails closed.`);
-              const priorBudget = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost);
-              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, priorReceipt.result.usage?.costMicros ?? priorBudget.reservedCostMicros);
+              const priorBudget = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, attempt, maxCost, registration?.maxUsageUnits ?? []);
+              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, priorReceipt.result.usage?.costMicros ?? priorBudget.reservedCostMicros, priorReceipt.result.usage?.units);
             }
             await this.captureCapabilityEvidence(run, record, capability, priorReceipt.result, lease);
             completed.set(record.step.id, priorReceipt.result);
@@ -919,7 +926,7 @@ export class Orchestrator {
         if (run.resourceBudget) {
           const maxCost = this.dependencies.capabilityRegistry?.resolve(capability.id, record.step.capabilityVersion).maxCostMicros;
           if (maxCost === undefined) throw new Error(`Capability ${capability.id} has no trusted maxCostMicros declaration; budgeted execution fails closed.`);
-          budgetReservation = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, record.attempt ?? 1, maxCost);
+          budgetReservation = await this.dependencies.resourceBudgetStore!.reserveCapability(run.objective.tenantId, run.id, record.step.id, record.attempt ?? 1, maxCost, registration?.maxUsageUnits ?? []);
           await this.record(run, "budget.reserved", { reservedCostMicros: maxCost, attempt: record.attempt ?? 1, resumed: true }, record.step.id, lease);
         }
         record.status = "running";
@@ -938,7 +945,7 @@ export class Orchestrator {
             record.result = begun.receipt.result;
             if (budgetReservation) {
               const actualCost = begun.receipt.result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
+              await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, begun.receipt.result.usage?.units);
             }
             record.status = "succeeded";
             await this.captureCapabilityEvidence(run, record, capability, begun.receipt.result, lease);
@@ -971,7 +978,7 @@ export class Orchestrator {
         await this.captureCapabilityEvidence(run, record, capability, result, lease);
         if (budgetReservation) {
           const actualCost = result.usage?.costMicros ?? budgetReservation.reservedCostMicros;
-          const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost);
+          const settled = await this.dependencies.resourceBudgetStore!.settleCapability(run.objective.tenantId, run.id, record.step.id, attempt, actualCost, result.usage?.units);
           await this.record(run, "budget.settled", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, attempt, resumed: true }, record.step.id, lease);
           if (actualCost > settled.reservedCostMicros) {
             await this.record(run, "budget.exceeded", { reservedCostMicros: settled.reservedCostMicros, actualCostMicros: actualCost, overrunMicros: actualCost - settled.reservedCostMicros }, record.step.id, lease);

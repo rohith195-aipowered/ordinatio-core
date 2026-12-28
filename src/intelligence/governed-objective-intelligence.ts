@@ -77,6 +77,10 @@ export interface GovernedModelAuditReference {
   resultHash: string;
 }
 
+export type GovernedInterpretationResult =
+  | { status: "interpreted"; correlationId: string; interpretation: IntentInterpretation; audit: GovernedModelAuditReference[] }
+  | { status: "blocked"; correlationId: string; reason: string; audit: GovernedModelAuditReference[] };
+
 export type GovernedObjectiveResult =
   | {
       status: "needs_clarification";
@@ -207,6 +211,54 @@ export class GovernedObjectiveIntelligence {
 
   constructor(private readonly options: GovernedObjectiveIntelligenceOptions) {
     this.createId = options.createId ?? randomUUID;
+  }
+
+  /**
+   * Run only the interpretation stage for a durable multi-turn intake.
+   * This method cannot compose objectives, plan, or submit to Core.
+   */
+  async interpretTurn(input: {
+    request: FounderIntentRequest;
+    idempotencyKey: string;
+    history?: readonly IntentConversationTurn[];
+  }): Promise<GovernedInterpretationResult> {
+    validateFounderIntentRequest(input.request);
+    requireString(input.idempotencyKey, "Governed intake idempotencyKey", 256);
+    const history = validateHistory(input.history);
+    const { host, gateway } = this.options;
+    const correlationId = input.request.conversationId;
+    const identity = host.context;
+    const audit: GovernedModelAuditReference[] = [];
+    try {
+      const requestId = deriveIntelligenceRequestId(identity.tenantId, identity.principalId, input.idempotencyKey, "interpret_intent");
+      const result = await gateway.invoke({
+        tenantId: identity.tenantId,
+        principalId: identity.principalId,
+        correlationId,
+        requestId,
+      }, "interpret_intent", { request: input.request, history });
+      audit.push({
+        operation: "interpret_intent",
+        requestId,
+        provider: result.provider,
+        model: result.model,
+        requestHash: result.requestHash,
+        resultHash: result.resultHash,
+      });
+      return {
+        status: "interpreted",
+        correlationId,
+        interpretation: parseIntentInterpretation(result.output),
+        audit,
+      };
+    } catch (error) {
+      return {
+        status: "blocked",
+        correlationId,
+        reason: error instanceof Error ? error.message : "Governed interpretation failed.",
+        audit,
+      };
+    }
   }
 
   async process(input: {

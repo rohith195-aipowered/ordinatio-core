@@ -45,7 +45,7 @@ describe("GAP-013C Research Specialist runtime wiring", () => {
               id: "research",
               description: "Research the market",
               capability: "research.market_brief",
-              capabilityVersion: "1.0.0",
+              capabilityVersion: "1.1.0",
               input: {
                 query: "Premium home services market",
                 questions: ["What is the market trend?"],
