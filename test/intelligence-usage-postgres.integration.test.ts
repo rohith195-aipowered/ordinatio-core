@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { canonicalJson } from "../src/core/plan-validator.js";
 import { readFile } from "node:fs/promises";
-import { Pool } from "pg";
+import { Pool, type QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresIntelligenceUsageStore } from "../src/db/postgres-intelligence-usage-store.js";
 import type { IntelligenceRequestReservation } from "../src/intelligence/model-gateway.js";
@@ -20,11 +21,12 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     else await adminPool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await adminPool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await adminPool.query(await readFile("src/db/migrations/017_intelligence_budget_audit.sql", "utf8"));
+    await adminPool.query(await readFile("src/db/migrations/021_intelligence_result_checkpoints.sql", "utf8"));
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
     appUrl.password = "ordinatio_app";
     appPool = new Pool({ connectionString: appUrl.toString() });
-    store = new PostgresIntelligenceUsageStore(appPool, tenantId);
+    store = new PostgresIntelligenceUsageStore(appPool, tenantId, Buffer.alloc(32, 7));
   });
 
   afterAll(async () => {
@@ -218,8 +220,69 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     await expect(store.reserve(first)).rejects.toThrow();
   });
 
+
+  it("persists encrypted immutable checkpoints and recovers the exact model output", async () => {
+    const request = reservation({ requestId: randomUUID(), windowId: "checkpoint-window" });
+    await store.reserve(request);
+    const checkpoint = {
+      tenantId,
+      principalId: request.principalId,
+      requestId: request.requestId,
+      operation: request.operation,
+      requestHash: request.requestHash,
+      provider: request.provider,
+      model: request.model,
+      output: { status: "ready_for_objective", goal: "Launch a service" },
+      resultHash: "d".repeat(64),
+      outputBytes: Buffer.byteLength(canonicalJson({ status: "ready_for_objective", goal: "Launch a service" }), "utf8"),
+      actualCostMicros: 7,
+      inputTokens: 10,
+      outputTokens: 20,
+      completedAt: new Date().toISOString(),
+    };
+    checkpoint.resultHash = createHash("sha256").update(canonicalJson(checkpoint.output)).digest("hex");
+    await store.saveResultCheckpoint(checkpoint);
+    await store.saveResultCheckpoint(checkpoint);
+    const recovered = await store.getResultCheckpoint({
+      tenantId, principalId: request.principalId, requestId: request.requestId,
+    });
+    expect(recovered).toMatchObject(checkpoint);
+    async function tenantQuery<T extends QueryResultRow>(sql: string, values: unknown[] = []) {
+      const client = await appPool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('ordinatio.tenant_id',$1,true)", [tenantId]);
+        const result = await client.query<T>(sql, values);
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        try { await client.query("ROLLBACK"); } catch { /* preserve the original failure */ }
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+    const raw = await tenantQuery<{ ciphertext: Buffer }>(
+      "SELECT ciphertext FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId],
+    );
+    expect(raw.rows[0]?.ciphertext.toString("utf8")).not.toContain("Launch a service");
+    await expect(tenantQuery(
+      "UPDATE ordinatio_intelligence_result_checkpoints SET result_hash=$3 WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId, "e".repeat(64)],
+    )).rejects.toThrow();
+    await expect(tenantQuery(
+      "DELETE FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId],
+    )).rejects.toThrow();
+    const otherTenant = new PostgresIntelligenceUsageStore(appPool, `${tenantId}-other`, Buffer.alloc(32, 7));
+    expect(await otherTenant.getResultCheckpoint({
+      tenantId: `${tenantId}-other`, principalId: request.principalId, requestId: request.requestId,
+    })).toBeNull();
+  });
+
   it("isolates audit reads by tenant", async () => {
-    const otherTenant = new PostgresIntelligenceUsageStore(appPool, `${tenantId}-other`);
+    const otherTenant = new PostgresIntelligenceUsageStore(appPool, `${tenantId}-other`, Buffer.alloc(32, 7));
     expect(await otherTenant.listAuditEvents()).toEqual([]);
   });
 });

@@ -39,15 +39,26 @@ function stableTurnId(key: string): string {
 
 function makeReview(
   interpretation: Extract<GovernedInterpretationResult, { status: "interpreted" }>["interpretation"],
-  sourceTurnIds: string[],
+  turns: readonly IntakeTurn[],
+  currentTurn: IntakeTurn,
 ): NonNullable<IntakeSnapshot["review"]> | undefined {
   if (interpretation.status !== "ready_for_objective") return undefined;
+  const allTurns = [...turns, currentTurn];
+  const userStatedFacts = interpretation.extractedFacts
+    .filter((fact) => fact.origin === "user_stated")
+    .flatMap((fact) => {
+      const evidence = fact.supportingText?.trim();
+      if (!evidence) return [];
+      const sourceTurnIds = allTurns
+        .filter((turn) => turn.actor === "founder" && typeof turn.content === "string" && turn.content.includes(evidence))
+        .map((turn) => turn.id);
+      if (sourceTurnIds.length === 0) return [];
+      return [{ id: fact.id, key: fact.key, value: fact.value, sourceTurnIds: [...new Set(sourceTurnIds)] }];
+    });
   const draft = {
     goal: interpretation.goal,
     desiredOutcomes: interpretation.desiredOutcomes,
-    userStatedFacts: interpretation.extractedFacts
-      .filter((fact) => fact.origin === "user_stated")
-      .map((fact) => ({ id: fact.id, key: fact.key, value: fact.value, sourceTurnIds: sourceTurnIds.slice(-50) })),
+    userStatedFacts,
     inferredAssumptions: interpretation.assumptions,
     constraints: [] as string[],
     unresolvedRisks: interpretation.unresolvedRisks,
@@ -70,7 +81,14 @@ export class IntakeOrchestrator {
     if (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.trim() || input.idempotencyKey.length > 256) {
       throw new Error("A valid idempotencyKey is required.");
     }
-    const conversation = await this.options.store.createConversation(this.options.principal);
+    const startRequestHash = createHash("sha256").update(canonicalJson({ message: input.message })).digest("hex");
+    const conversationId = stableTurnId(
+      `start:${this.options.principal.tenantId}:${this.options.principal.principalId}:${input.idempotencyKey}`,
+    );
+    const conversation = await this.options.store.createConversation(this.options.principal, {
+      conversationId,
+      startRequestHash,
+    });
     return this.sendMessage({ conversationId: conversation.id, ...input });
   }
 
@@ -86,7 +104,7 @@ export class IntakeOrchestrator {
     const content = [
       interpretation.understoodGoal,
       ...interpretation.questions.map((question, index) => `${index + 1}. ${question.question} ${question.required ? "(required)" : "(optional)"} — ${question.reason}`),
-    ].join("\\n");
+    ].join("\n");
     const nextSnapshot: IntakeSnapshot = { ...input.snapshot, revision: input.conversationRevision + 1 };
     const result = await this.options.store.applyCommand({
       principal: this.options.principal,
@@ -184,8 +202,17 @@ export class IntakeOrchestrator {
     const conflicts = interpretation.status === "needs_clarification"
       ? interpretation.conflicts.map((conflict) => ({ id: conflict.id, description: conflict.description, factIds: [...conflict.factIds] }))
       : [];
-    const sourceTurnIds = [...turns.filter((turn) => turn.actor === "founder").map((turn) => turn.id), stableTurnId(input.idempotencyKey)];
-    const review = makeReview(interpretation, sourceTurnIds);
+    const currentFounderTurn: IntakeTurn = {
+      id: stableTurnId(input.idempotencyKey),
+      conversationId: input.conversationId,
+      sequence: turns.length + 1,
+      actor: "founder",
+      kind: "message",
+      content: input.message,
+      idempotencyKey: input.idempotencyKey,
+      createdAt: new Date().toISOString(),
+    };
+    const review = makeReview(interpretation, turns, currentFounderTurn);
     const nextSnapshot: IntakeSnapshot = {
       schemaVersion: INTAKE_SCHEMA_VERSION,
       revision: nextRevision,

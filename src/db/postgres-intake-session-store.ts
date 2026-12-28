@@ -24,7 +24,7 @@ interface ConversationRow {
   conversation_id: string; schema_version: number; tenant_id: string; principal_id: string;
   status: IntakeStatus; revision: string | number; next_turn_sequence: string | number; turn_count: number; content_bytes: number; snapshot: IntakeSnapshot;
   submitted_run_id: string | null; submitted_objective_id: string | null; blocked_code: string | null;
-  created_at: Date | string; updated_at: Date | string;
+  created_at: Date | string; updated_at: Date | string; start_request_hash?: string | null;
 }
 interface TurnRow {
   turn_id: string; conversation_id: string; sequence: string | number; actor: IntakeTurn["actor"];
@@ -106,26 +106,42 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
     return turn;
   }
 
-  async createConversation(principal: IntakePrincipal): Promise<IntakeConversation> {
+  async createConversation(
+    principal: IntakePrincipal,
+    options: { conversationId?: string; startRequestHash?: string } = {},
+  ): Promise<IntakeConversation> {
     this.assertPrincipal(principal);
     const now = new Date().toISOString();
-    const id = randomUUID();
+    const id = options.conversationId ?? randomUUID();
+    const startRequestHash = options.startRequestHash ?? null;
+    if (startRequestHash !== null && !/^[0-9a-f]{64}$/.test(startRequestHash)) {
+      throw new Error("startRequestHash must be a lowercase SHA-256 digest.");
+    }
     const snapshot: IntakeSnapshot = {
       schemaVersion: INTAKE_SCHEMA_VERSION, revision: 1,
       activeQuestionIds: [], answeredQuestionIds: [], unresolvedConflicts: [], answers: [],
     };
     validateIntakeSnapshot(snapshot);
     return this.run(principal, async (client) => {
-      const result = await client.query<ConversationRow>(
+      await client.query(
         `INSERT INTO ordinatio_intake_conversations
-         (tenant_id,principal_id,conversation_id,schema_version,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,created_at,updated_at)
-         VALUES ($1,$2,$3,1,'collecting',1,1,0,0,$4::jsonb,$5,$5)
-         RETURNING conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,
-                   submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at`,
-        [this.tenantId, principal.principalId, id, canonicalJson(snapshot), now],
+         (tenant_id,principal_id,conversation_id,schema_version,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,start_request_hash,created_at,updated_at)
+         VALUES ($1,$2,$3,1,'collecting',1,1,0,0,$4::jsonb,$5,$6,$6)
+         ON CONFLICT (tenant_id,principal_id,conversation_id) DO NOTHING`,
+        [this.tenantId, principal.principalId, id, canonicalJson(snapshot), startRequestHash, now],
+      );
+      const result = await client.query<ConversationRow>(
+        `SELECT conversation_id,schema_version,tenant_id,principal_id,status,revision,next_turn_sequence,turn_count,content_bytes,snapshot,
+                submitted_run_id,submitted_objective_id,blocked_code,created_at,updated_at,start_request_hash
+         FROM ordinatio_intake_conversations
+         WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3`,
+        [this.tenantId, principal.principalId, id],
       );
       const row = result.rows[0];
-      if (!row) throw new Error("Intake conversation insert returned no row.");
+      if (!row) throw new Error("Intake conversation insert or recovery returned no row.");
+      if (startRequestHash !== null && row.start_request_hash !== startRequestHash) {
+        throw new Error("Intake start idempotency key was reused with a different request payload.");
+      }
       return this.mapConversation(row);
     });
   }
