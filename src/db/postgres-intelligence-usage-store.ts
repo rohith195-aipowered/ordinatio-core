@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { canonicalJson } from "../core/plan-validator.js";
 import { PostgresTenantTransactionRunner, type TenantSqlClient, type TenantSqlPool } from "./postgres-tenant-transaction.js";
 import {
@@ -11,6 +12,7 @@ import type {
   IntelligenceAuditEvent,
   IntelligenceRequestReservation,
   IntelligenceRequestSettlement,
+  IntelligenceResultCheckpoint,
   IntelligenceUsageStore,
 } from "../intelligence/usage-store.js";
 
@@ -54,9 +56,152 @@ function auditPayload(event: IntelligenceAuditEvent): string {
 export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
   private readonly transactions: PostgresTenantTransactionRunner;
 
-  constructor(pool: TenantSqlPool, readonly tenantId: string) {
+  constructor(
+    pool: TenantSqlPool,
+    readonly tenantId: string,
+    private readonly checkpointEncryptionKey?: Buffer,
+  ) {
     requireString(tenantId, "Intelligence usage tenantId");
+    if (checkpointEncryptionKey && checkpointEncryptionKey.length !== 32) {
+      throw new Error("Intelligence checkpoint encryption key must contain exactly 32 bytes.");
+    }
     this.transactions = new PostgresTenantTransactionRunner(pool, tenantId);
+  }
+
+  private requireCheckpointKey(): Buffer {
+    if (!this.checkpointEncryptionKey) {
+      throw new IntelligenceAuditPersistenceError("Durable model-result checkpoints require a configured 32-byte encryption key.");
+    }
+    return this.checkpointEncryptionKey;
+  }
+
+  private checkpointAad(checkpoint: Pick<IntelligenceResultCheckpoint, "tenantId" | "principalId" | "requestId" | "operation" | "requestHash" | "provider" | "model" | "resultHash">): Buffer {
+    return Buffer.from(canonicalJson({
+      tenantId: checkpoint.tenantId,
+      principalId: checkpoint.principalId,
+      requestId: checkpoint.requestId,
+      operation: checkpoint.operation,
+      requestHash: checkpoint.requestHash,
+      provider: checkpoint.provider,
+      model: checkpoint.model,
+      resultHash: checkpoint.resultHash,
+    }), "utf8");
+  }
+
+  async getResultCheckpoint(identity: { tenantId: string; principalId: string; requestId: string }): Promise<IntelligenceResultCheckpoint | null> {
+    if (identity.tenantId !== this.tenantId) throw new Error("Checkpoint tenant does not match the PostgreSQL usage store.");
+    requireString(identity.principalId, "Checkpoint principalId");
+    requireString(identity.requestId, "Checkpoint requestId");
+    const key = this.requireCheckpointKey();
+    return this.transactions.run(async (client) => {
+      const result = await client.query<{
+        principal_id: string; operation: IntelligenceResultCheckpoint["operation"];
+        request_hash: string; provider: string; model: string; result_hash: string;
+        output_bytes: string | number; actual_cost_micros: string | number;
+        input_tokens: string | number | null; output_tokens: string | number | null;
+        completed_at: Date | string; nonce: Buffer; ciphertext: Buffer; auth_tag: Buffer;
+      }>(
+        `SELECT principal_id,operation,request_hash,provider,model,result_hash,output_bytes,
+                actual_cost_micros,input_tokens,output_tokens,completed_at,nonce,ciphertext,auth_tag
+         FROM ordinatio_intelligence_result_checkpoints
+         WHERE tenant_id=$1 AND request_id=$2::uuid AND principal_id=$3`,
+        [this.tenantId, identity.requestId, identity.principalId],
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      const metadata = {
+        tenantId: this.tenantId,
+        principalId: row.principal_id,
+        requestId: identity.requestId,
+        operation: row.operation,
+        requestHash: row.request_hash,
+        provider: row.provider,
+        model: row.model,
+        resultHash: row.result_hash,
+      };
+      try {
+        const decipher = createDecipheriv("aes-256-gcm", key, row.nonce);
+        decipher.setAAD(this.checkpointAad(metadata));
+        decipher.setAuthTag(row.auth_tag);
+        const plaintext = Buffer.concat([decipher.update(row.ciphertext), decipher.final()]).toString("utf8");
+        const output = JSON.parse(plaintext) as unknown;
+        if (createHash("sha256").update(canonicalJson(output)).digest("hex") !== row.result_hash) {
+          throw new Error("Checkpoint output hash mismatch.");
+        }
+        return {
+          ...metadata,
+          output,
+          outputBytes: integer(row.output_bytes, "checkpoint output_bytes"),
+          actualCostMicros: integer(row.actual_cost_micros, "checkpoint actual_cost_micros"),
+          ...(row.input_tokens === null ? {} : { inputTokens: integer(row.input_tokens, "checkpoint input_tokens") }),
+          ...(row.output_tokens === null ? {} : { outputTokens: integer(row.output_tokens, "checkpoint output_tokens") }),
+          completedAt: new Date(row.completed_at).toISOString(),
+        };
+      } catch {
+        throw new IntelligenceAuditPersistenceError("Durable model-result checkpoint authentication or integrity verification failed.");
+      }
+    });
+  }
+
+  async saveResultCheckpoint(checkpoint: IntelligenceResultCheckpoint): Promise<void> {
+    if (checkpoint.tenantId !== this.tenantId) throw new Error("Checkpoint tenant does not match the PostgreSQL usage store.");
+    requireString(checkpoint.principalId, "Checkpoint principalId");
+    requireString(checkpoint.requestId, "Checkpoint requestId");
+    const key = this.requireCheckpointKey();
+    const plaintext = canonicalJson(checkpoint.output);
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce);
+    cipher.setAAD(this.checkpointAad(checkpoint));
+    const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    try {
+      await this.transactions.run(async (client) => {
+        const reservation = await client.query<{
+          principal_id: string; operation: IntelligenceResultCheckpoint["operation"];
+          request_hash: string; provider: string; model: string;
+        }>(
+          `SELECT principal_id,operation,request_hash,provider,model
+           FROM ordinatio_intelligence_requests
+           WHERE tenant_id=$1 AND request_id=$2::uuid`,
+          [this.tenantId, checkpoint.requestId],
+        );
+        const request = reservation.rows[0];
+        if (!request || request.principal_id !== checkpoint.principalId ||
+            request.operation !== checkpoint.operation || request.request_hash !== checkpoint.requestHash ||
+            request.provider !== checkpoint.provider || request.model !== checkpoint.model) {
+          throw new IntelligenceRequestConflictError("Model result checkpoint does not match its durable request reservation.");
+        }
+        await client.query(
+          `INSERT INTO ordinatio_intelligence_result_checkpoints
+           (tenant_id,request_id,principal_id,operation,request_hash,provider,model,result_hash,
+            output_bytes,actual_cost_micros,input_tokens,output_tokens,completed_at,nonce,ciphertext,auth_tag)
+           VALUES ($1,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+           ON CONFLICT (tenant_id,request_id) DO NOTHING`,
+          [this.tenantId, checkpoint.requestId, checkpoint.principalId, checkpoint.operation,
+            checkpoint.requestHash, checkpoint.provider, checkpoint.model, checkpoint.resultHash,
+            checkpoint.outputBytes, checkpoint.actualCostMicros, checkpoint.inputTokens ?? null,
+            checkpoint.outputTokens ?? null, checkpoint.completedAt, nonce, ciphertext, authTag],
+        );
+        const existing = await client.query<{
+          principal_id: string; operation: string; request_hash: string; provider: string;
+          model: string; result_hash: string;
+        }>(
+          `SELECT principal_id,operation,request_hash,provider,model,result_hash
+           FROM ordinatio_intelligence_result_checkpoints
+           WHERE tenant_id=$1 AND request_id=$2::uuid`,
+          [this.tenantId, checkpoint.requestId],
+        );
+        const row = existing.rows[0];
+        if (!row || row.principal_id !== checkpoint.principalId || row.operation !== checkpoint.operation ||
+            row.request_hash !== checkpoint.requestHash || row.provider !== checkpoint.provider ||
+            row.model !== checkpoint.model || row.result_hash !== checkpoint.resultHash) {
+          throw new IntelligenceRequestConflictError("Model request already has a different durable result checkpoint.");
+        }
+      });
+    } catch (error) {
+      if (error instanceof IntelligenceRequestConflictError || error instanceof IntelligenceAuditPersistenceError) throw error;
+      throw new IntelligenceAuditPersistenceError("Durable model-result checkpoint could not be committed.");
+    }
   }
 
   async reserve(request: IntelligenceRequestReservation): Promise<void> {
