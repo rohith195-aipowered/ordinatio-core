@@ -282,7 +282,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
   });
 
   it("isolates audit reads by tenant", async () => {
-    const otherTenant = new PostgresIntelligenceUsageStore(appPool, `${tenantId}-other`);
+    const otherTenant = new PostgresIntelligenceUsageStore(appPool, `${tenantId}-other`, Buffer.alloc(32, 7));
     expect(await otherTenant.listAuditEvents()).toEqual([]);
   });
 });
