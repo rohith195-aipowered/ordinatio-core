@@ -15,14 +15,14 @@ const identity: IntakeSubmissionReconciliationIdentity = {
 const lease: IntakeSubmissionReconciliationLease={ownerId:"worker-a",token:"lease-a",expiresAt:"2026-12-28T12:00:30.000Z"};
 function harness(initialStatus: IntakeSubmissionReconciliationStatus="not_started", reasonCode?:string) {
   let status=initialStatus;
-  let coreRunId:string|undefined;
+  let coreRunId:string|undefined = initialStatus==="confirmed_submitted" ? "run-a" : undefined;
   const record=():IntakeSubmissionReconciliationRecord=>({
     ...identity,status,attempt:1,createdAt:"2026-12-28T12:00:00.000Z",updatedAt:"2026-12-28T12:00:00.000Z",
     ...(reasonCode?{reasonCode}:{}),...(coreRunId?{coreRunId}:{}),
   });
   const store: IntakeSubmissionReconciliationStore={
     get:async()=>record(),
-    claim:async()=>({record:record(),lease}),
+    claim:async()=>{ if(status!=="confirmed_submitted") status="claimed"; return {record:record(),lease}; },
     transition:vi.fn(async(input)=>{
       status=input.nextStatus;
       reasonCode=input.reasonCode;
