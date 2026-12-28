@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson } from "../src/core/plan-validator.js";
 import { readFile } from "node:fs/promises";
-import { Pool } from "pg";
+import { Pool, type QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresIntelligenceUsageStore } from "../src/db/postgres-intelligence-usage-store.js";
 import type { IntelligenceRequestReservation } from "../src/intelligence/model-gateway.js";
@@ -247,7 +247,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       tenantId, principalId: request.principalId, requestId: request.requestId,
     });
     expect(recovered).toMatchObject(checkpoint);
-    async function tenantQuery<T>(sql: string, values: unknown[] = []) {
+    async function tenantQuery<T extends QueryResultRow>(sql: string, values: unknown[] = []) {
       const client = await appPool.connect();
       try {
         await client.query("BEGIN");
