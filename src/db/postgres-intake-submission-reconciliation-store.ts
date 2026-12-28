@@ -91,14 +91,14 @@ export class PostgresIntakeSubmissionReconciliationStore implements IntakeSubmis
         Number(row.confirmed_revision)!==identity.confirmedRevision || row.draft_hash!==identity.draftHash) {
         throw new Error("Reconciliation identity conflict; refusing to claim.");
       }
-      if(row.status==="confirmed_submitted" || row.status==="integrity_conflict" || row.status==="confirmed_absent") return null;
+      if(row.status==="integrity_conflict" || row.status==="confirmed_absent") return null;
       const leaseUntil=row.lease_expires_at ? new Date(row.lease_expires_at).getTime() : 0;
       if(row.lease_token && leaseUntil>now.getTime()) return null;
       if(row.next_attempt_at && new Date(row.next_attempt_at).getTime()>now.getTime()) return null;
-      const nextStatus: IntakeSubmissionReconciliationStatus = row.status==="not_started" ? "claimed" : "claimed";
+      const nextStatus: IntakeSubmissionReconciliationStatus = row.status==="confirmed_submitted" ? "confirmed_submitted" : "claimed";
       const updated=await client.query<ReconciliationRow>(
         `UPDATE ordinatio_intake_submission_reconciliations SET status=$4,attempt=attempt+1,
-         lease_owner_id=$5,lease_token=$6,lease_expires_at=$7,reason_code=NULL,updated_at=$8
+         lease_owner_id=$5,lease_token=$6,lease_expires_at=$7,updated_at=$8
          WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3 RETURNING *`,
         [...this.key(identity),nextStatus,input.workerId,token,expires,now.toISOString()]);
       const record=mapRow(updated.rows[0]!);
