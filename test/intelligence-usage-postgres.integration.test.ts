@@ -247,16 +247,31 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       tenantId, principalId: request.principalId, requestId: request.requestId,
     });
     expect(recovered).toMatchObject(checkpoint);
-    const raw = await adminPool.query<{ ciphertext: Buffer }>(
+    async function tenantQuery<T>(sql: string, values: unknown[] = []) {
+      const client = await appPool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('ordinatio.tenant_id',$1,true)", [tenantId]);
+        const result = await client.query<T>(sql, values);
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        try { await client.query("ROLLBACK"); } catch { /* preserve the original failure */ }
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+    const raw = await tenantQuery<{ ciphertext: Buffer }>(
       "SELECT ciphertext FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, request.requestId],
     );
     expect(raw.rows[0]?.ciphertext.toString("utf8")).not.toContain("Launch a service");
-    await expect(adminPool.query(
+    await expect(tenantQuery(
       "UPDATE ordinatio_intelligence_result_checkpoints SET result_hash=$3 WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, request.requestId, "e".repeat(64)],
     )).rejects.toThrow();
-    await expect(adminPool.query(
+    await expect(tenantQuery(
       "DELETE FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, request.requestId],
     )).rejects.toThrow();
