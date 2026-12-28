@@ -2,6 +2,7 @@ import { Pool } from "pg";
 import type { PoolConfig } from "pg";
 import type { ReferenceHostOptions } from "../examples/reference-host.js";
 import { createReferenceHost } from "../examples/reference-host.js";
+import { resolveTenantContext } from "../core/tenant-identity.js";
 import { PostgresExecutionStore } from "../db/postgres-execution-store.js";
 import { PostgresBusinessContextStore } from "../db/postgres-business-context-store.js";
 import { PostgresResourceBudgetStore } from "../db/postgres-resource-budget-store.js";
@@ -54,6 +55,8 @@ export interface StartProductionHostOptions extends ProductionHostOptions {
  */
 export async function startProductionHost(options: StartProductionHostOptions): Promise<ProductionHost> {
   const config = loadProductionHostConfig(options.env ?? process.env);
+  // Reject unverified tenant selection before allocating a database connection.
+  const context = resolveTenantContext(options.identity, options.tenantId);
   if ((options.businessContextPermissions || options.businessContextSelection) && !options.enableBusinessContext) {
     throw new Error("Business Context callbacks require enableBusinessContext=true.");
   }
@@ -69,7 +72,7 @@ export async function startProductionHost(options: StartProductionHostOptions): 
 
   try {
     await pool.query("SELECT 1");
-    const tenantId = options.tenantId;
+    const tenantId = context.tenantId;
     const execution = new PostgresExecutionStore(pool, tenantId);
     const resourceBudget = new PostgresResourceBudgetStore(pool, tenantId);
     const capabilityAdmission = new PostgresCapabilityAdmissionStore(pool, tenantId);
