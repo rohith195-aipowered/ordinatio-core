@@ -14,3 +14,4 @@ export * from "./intake-orchestrator.js";
 export * from "./intake-clarification-commands.js";
 export * from "./intake-objective-review-commands.js";
 export * from "./intake-submission-reconciliation-contracts.js";
+export * from "./intake-submission-reconciliation-worker.js";

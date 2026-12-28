@@ -19,7 +19,7 @@ export const INTAKE_SUBMISSION_RECONCILIATION_TRANSITIONS: Readonly<
   Record<IntakeSubmissionReconciliationStatus, readonly IntakeSubmissionReconciliationStatus[]>
 > = Object.freeze({
   not_started: ["claimed"],
-  claimed: ["claimed", "lookup_in_progress", "outcome_unknown", "integrity_conflict"],
+  claimed: ["claimed", "lookup_in_progress", "confirmed_submitted", "outcome_unknown", "integrity_conflict"],
   lookup_in_progress: ["claimed", "confirmed_submitted", "confirmed_absent", "outcome_unknown", "integrity_conflict"],
   confirmed_submitted: [],
   confirmed_absent: ["retry_scheduled"],
