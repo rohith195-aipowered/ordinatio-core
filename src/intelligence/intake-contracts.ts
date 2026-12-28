@@ -132,7 +132,7 @@ export function evaluateIntakeReadiness(
 }
 
 export interface IntakeSessionStore {
-  createConversation(principal: IntakePrincipal): Promise<IntakeConversation>;
+  createConversation(principal: IntakePrincipal, options?: { conversationId?: string; startRequestHash?: string }): Promise<IntakeConversation>;
   getConversation(principal: IntakePrincipal, conversationId: string): Promise<IntakeConversation | null>;
   getSnapshot(principal: IntakePrincipal, conversationId: string): Promise<IntakeSnapshot | null>;
   listTurns(principal: IntakePrincipal, conversationId: string): Promise<IntakeTurn[]>;
