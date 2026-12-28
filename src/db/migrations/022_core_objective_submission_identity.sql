@@ -21,5 +21,3 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS ordinatio_runs_tenant_objective_uidx
   ON ordinatio_runs (tenant_id, objective_id);
 
-CREATE INDEX IF NOT EXISTS ordinatio_runs_tenant_objective_lookup_idx
-  ON ordinatio_runs (tenant_id, objective_id);
