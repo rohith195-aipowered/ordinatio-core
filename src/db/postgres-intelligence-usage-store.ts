@@ -114,6 +114,11 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       );
       const row = result.rows[0];
       if (!row) return null;
+      const outputBytes = integer(row.output_bytes, "checkpoint output_bytes");
+      const actualCostMicros = integer(row.actual_cost_micros, "checkpoint actual_cost_micros");
+      const inputTokens = row.input_tokens === null ? undefined : integer(row.input_tokens, "checkpoint input_tokens");
+      const outputTokens = row.output_tokens === null ? undefined : integer(row.output_tokens, "checkpoint output_tokens");
+      const completedAt = new Date(row.completed_at).toISOString();
       const metadata = {
         tenantId: this.tenantId,
         principalId: row.principal_id,
@@ -123,6 +128,11 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         provider: row.provider,
         model: row.model,
         resultHash: row.result_hash,
+        outputBytes,
+        actualCostMicros,
+        ...(inputTokens === undefined ? {} : { inputTokens }),
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+        completedAt,
       };
       try {
         const decipher = createDecipheriv("aes-256-gcm", key, row.nonce);
@@ -130,17 +140,18 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         decipher.setAuthTag(row.auth_tag);
         const plaintext = Buffer.concat([decipher.update(row.ciphertext), decipher.final()]).toString("utf8");
         const output = JSON.parse(plaintext) as unknown;
-        if (createHash("sha256").update(canonicalJson(output)).digest("hex") !== row.result_hash) {
+        if (createHash("sha256").update(canonicalJson(output)).digest("hex") !== row.result_hash ||
+            Buffer.byteLength(canonicalJson(output), "utf8") !== outputBytes) {
           throw new Error("Checkpoint output hash mismatch.");
         }
         return {
           ...metadata,
           output,
-          outputBytes: integer(row.output_bytes, "checkpoint output_bytes"),
-          actualCostMicros: integer(row.actual_cost_micros, "checkpoint actual_cost_micros"),
-          ...(row.input_tokens === null ? {} : { inputTokens: integer(row.input_tokens, "checkpoint input_tokens") }),
-          ...(row.output_tokens === null ? {} : { outputTokens: integer(row.output_tokens, "checkpoint output_tokens") }),
-          completedAt: new Date(row.completed_at).toISOString(),
+          outputBytes,
+          actualCostMicros,
+          ...(inputTokens === undefined ? {} : { inputTokens }),
+          ...(outputTokens === undefined ? {} : { outputTokens }),
+          completedAt,
         };
       } catch {
         throw new IntelligenceAuditPersistenceError("Durable model-result checkpoint authentication or integrity verification failed.");
@@ -194,7 +205,9 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         );
         const existing = await client.query<{
           principal_id: string; operation: string; request_hash: string; provider: string;
-          model: string; result_hash: string;
+          model: string; result_hash: string; output_bytes: string | number;
+          actual_cost_micros: string | number; input_tokens: string | number | null;
+          output_tokens: string | number | null; completed_at: Date | string;
         }>(
           `SELECT principal_id,operation,request_hash,provider,model,result_hash,
                   output_bytes,actual_cost_micros,input_tokens,output_tokens,completed_at
