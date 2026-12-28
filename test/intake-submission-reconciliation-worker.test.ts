@@ -22,6 +22,7 @@ function harness(initialStatus: IntakeSubmissionReconciliationStatus="not_starte
   });
   const store: IntakeSubmissionReconciliationStore={
     get:async()=>record(),
+    listDue:async()=>[],
     claim:async()=>{ if(status!=="confirmed_submitted") status="claimed"; return {record:record(),lease}; },
     transition:vi.fn(async(input)=>{
       status=input.nextStatus;
