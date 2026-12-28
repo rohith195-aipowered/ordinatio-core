@@ -19,13 +19,14 @@ interface ReconciliationRow {
 const iso = (value: Date | string | null): string | undefined => value === null ? undefined : new Date(value).toISOString();
 
 function mapRow(row: ReconciliationRow): IntakeSubmissionReconciliationRecord {
+  const nextAttemptAt = iso(row.next_attempt_at);
   return {
     principal: { tenantId: row.tenant_id, principalId: row.principal_id },
     conversationId: row.conversation_id, objectiveId: row.objective_id,
     confirmationIdempotencyKey: row.confirmation_idempotency_key,
     confirmedRevision: Number(row.confirmed_revision), draftHash: row.draft_hash,
     status: row.status, attempt: Number(row.attempt),
-    ...(iso(row.next_attempt_at) ? { nextAttemptAt: iso(row.next_attempt_at) } : {}),
+    ...(nextAttemptAt ? { nextAttemptAt } : {}),
     ...(row.lease_owner_id && row.lease_token && row.lease_expires_at
       ? { lease: { ownerId: row.lease_owner_id, token: row.lease_token, expiresAt: iso(row.lease_expires_at)! } } : {}),
     ...(row.core_run_id ? { coreRunId: row.core_run_id } : {}),
