@@ -15,6 +15,7 @@ import type {
   IntelligenceModelOperation,
   IntelligenceRequestReservation,
   IntelligenceRequestSettlement,
+  IntelligenceResultCheckpoint,
   IntelligenceUsageStore,
 } from "./usage-store.js";
 
@@ -33,6 +34,7 @@ export type {
   IntelligenceModelOperation,
   IntelligenceRequestReservation,
   IntelligenceRequestSettlement,
+  IntelligenceResultCheckpoint,
   IntelligenceUsageStore,
 } from "./usage-store.js";
 
@@ -162,6 +164,7 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
     settlement?: IntelligenceRequestSettlement;
   }>();
   private readonly events: IntelligenceAuditEvent[] = [];
+  private readonly checkpoints = new Map<string, IntelligenceResultCheckpoint>();
 
   async reserve(request: IntelligenceRequestReservation): Promise<void> {
     const key = requestKey(request.tenantId, request.requestId);
@@ -297,6 +300,30 @@ export class MemoryIntelligenceUsageStore implements IntelligenceUsageStore {
     }));
   }
 
+  async getResultCheckpoint(identity: { tenantId: string; principalId: string; requestId: string }): Promise<IntelligenceResultCheckpoint | null> {
+    const checkpoint = this.checkpoints.get(requestKey(identity.tenantId, identity.requestId));
+    if (!checkpoint || checkpoint.principalId !== identity.principalId) return null;
+    return cloneAndFreezeJson(checkpoint);
+  }
+
+  async saveResultCheckpoint(checkpoint: IntelligenceResultCheckpoint): Promise<void> {
+    const key = requestKey(checkpoint.tenantId, checkpoint.requestId);
+    const reservation = this.requests.get(key)?.reservation;
+    if (!reservation || reservation.principalId !== checkpoint.principalId ||
+        reservation.operation !== checkpoint.operation || reservation.requestHash !== checkpoint.requestHash ||
+        reservation.provider !== checkpoint.provider || reservation.model !== checkpoint.model) {
+      throw new IntelligenceRequestConflictError("Model result checkpoint does not match its durable request reservation.");
+    }
+    const existing = this.checkpoints.get(key);
+    if (existing) {
+      if (canonicalJson(existing) !== canonicalJson(checkpoint)) {
+        throw new IntelligenceRequestConflictError("Model request already has a different durable result checkpoint.");
+      }
+      return;
+    }
+    this.checkpoints.set(key, cloneAndFreezeJson(checkpoint));
+  }
+
   listAuditEvents(tenantId?: string): IntelligenceAuditEvent[] {
     return this.events
       .filter((event) => tenantId === undefined || event.tenantId === tenantId)
@@ -342,6 +369,51 @@ export class BudgetedIntelligenceModelGateway {
     if (inputBytes > policy.maxInputBytes) throw new Error("Intelligence model input exceeds the configured byte limit.");
     const requestHash = sha256(canonicalJson({ operation, model, promptVersion, payload }));
     const createdAt = this.now().toISOString();
+
+    // A durable checkpoint is authoritative for this deterministic request identity.
+    // Recover and settle it before attempting a new reservation or provider call.
+    let recovered: IntelligenceResultCheckpoint | null;
+    try {
+      recovered = operation === "interpret_intent"
+        ? await this.usageStore.getResultCheckpoint({
+            tenantId: context.tenantId,
+            principalId: context.principalId,
+            requestId: context.requestId,
+          })
+        : null;
+    } catch {
+      throw new IntelligenceAuditPersistenceError("Durable model-result checkpoint could not be read; provider replay is blocked.");
+    }
+    if (recovered) {
+      if (recovered.operation !== operation || recovered.requestHash !== requestHash ||
+          recovered.provider !== this.providerId || recovered.model !== model) {
+        throw new IntelligenceRequestConflictError("Durable model-result checkpoint does not match the retried request.");
+      }
+      try {
+        await this.usageStore.settle({
+          tenantId: context.tenantId,
+          principalId: context.principalId,
+          requestId: context.requestId,
+          outcome: "succeeded",
+          actualCostMicros: recovered.actualCostMicros,
+          outputHash: recovered.resultHash,
+          outputBytes: recovered.outputBytes,
+          ...(recovered.inputTokens === undefined ? {} : { inputTokens: recovered.inputTokens }),
+          ...(recovered.outputTokens === undefined ? {} : { outputTokens: recovered.outputTokens }),
+          completedAt: recovered.completedAt,
+        });
+      } catch {
+        throw new IntelligenceAuditPersistenceError("Recovered model result exists, but usage settlement could not be confirmed.");
+      }
+      return {
+        output: cloneAndFreezeJson(recovered.output),
+        requestHash: recovered.requestHash,
+        resultHash: recovered.resultHash,
+        provider: recovered.provider,
+        model: recovered.model,
+      };
+    }
+
     try {
       await this.usageStore.reserve({
       ...context,
@@ -444,6 +516,35 @@ export class BudgetedIntelligenceModelGateway {
     const outcome: IntelligenceCallOutcome = !outputValid
       ? "invalid_output"
       : actualCost > policy.maxRequestCostMicros ? "budget_overrun" : "succeeded";
+
+    // GAP-014C owns durable interpretation recovery. Later process stages remain
+    // fail-closed until their objective/plan/Core submission has its own durable
+    // end-to-end idempotency record; replaying them could submit twice.
+    if (operation === "interpret_intent" && outputValid && actualCost <= policy.maxRequestCostMicros) {
+      try {
+        await this.usageStore.saveResultCheckpoint({
+          tenantId: context.tenantId,
+          principalId: context.principalId,
+          requestId: context.requestId,
+          operation,
+          requestHash,
+          provider: this.providerId,
+          model,
+          output: cloneAndFreezeJson(providerResult.output),
+          resultHash,
+          outputBytes,
+          actualCostMicros: actualCost,
+          ...(usage?.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+          ...(usage?.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+          completedAt: this.now().toISOString(),
+        });
+      } catch {
+        // The reservation remains consumed and replay remains forbidden. Do not
+        // pretend the provider result is recoverable if the checkpoint write failed.
+        throw new IntelligenceAuditPersistenceError("Provider succeeded, but its durable result checkpoint could not be confirmed; automatic provider replay is blocked.");
+      }
+    }
+
     try {
       await this.usageStore.settle({
         tenantId: context.tenantId,
