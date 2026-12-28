@@ -33,13 +33,13 @@ function completionKey(identity: IntakeSubmissionReconciliationIdentity): string
 }
 
 function exactRun(identity: IntakeSubmissionReconciliationIdentity, run: RunRecord): {runId:string;tenantId:string;principalId:string;objectiveId:string} {
-  if (run.tenantId !== identity.principal.tenantId ||
-      run.requestedBy !== identity.principal.principalId ||
-      run.objectiveId !== identity.objectiveId ||
+  if (run.objective.tenantId !== identity.principal.tenantId ||
+      run.objective.requestedBy !== identity.principal.principalId ||
+      run.objective.id !== identity.objectiveId ||
       typeof run.id !== "string" || !run.id.trim()) {
     throw new Error("Governed Core run does not match the pending intake identity.");
   }
-  return { runId: run.id, tenantId: run.tenantId, principalId: run.requestedBy, objectiveId: run.objectiveId };
+  return { runId: run.id, tenantId: run.objective.tenantId, principalId: run.objective.requestedBy, objectiveId: run.objective.id };
 }
 
 /**
@@ -69,7 +69,7 @@ export class IntakeSubmissionReconciliationRuntime {
         const result = await intelligence.process({
           request: { message: originalMessage, conversationId: identity.conversationId },
           idempotencyKey: identity.confirmationIdempotencyKey,
-          history: historyFromTurns(turns.filter((turn) => turn.kind !== "review")),
+          history: historyFromTurns(turns),
           reviewedInterpretation: state.snapshot.interpretation as ReadyForObjectiveInterpretation,
           objectiveId: identity.objectiveId,
         });
@@ -93,8 +93,8 @@ export class IntakeSubmissionReconciliationRuntime {
         snapshot.interpretation?.status !== "ready_for_objective") {
       throw new Error("Durable intake checkpoint does not match the reconciliation identity.");
     }
-    if (this.options.intelligence.host.context.tenantId !== identity.principal.tenantId ||
-        this.options.intelligence.host.context.principalId !== identity.principal.principalId) {
+    if (this.options.intelligence.tenantContext.tenantId !== identity.principal.tenantId ||
+        this.options.intelligence.tenantContext.principalId !== identity.principal.principalId) {
       throw new Error("Governed intelligence host identity does not match the pending intake principal.");
     }
     return { conversation, snapshot };
