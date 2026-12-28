@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { canonicalJson } from "../src/core/plan-validator.js";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -240,8 +241,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       completedAt: new Date().toISOString(),
     };
     // The integration test uses a fixed result hash only for persistence round-trip.
-    const { createHash } = await import("node:crypto");
-    checkpoint.resultHash = createHash("sha256").update(JSON.stringify(checkpoint.output)).digest("hex");
+    checkpoint.resultHash = createHash("sha256").update(canonicalJson(checkpoint.output)).digest("hex");
     await store.saveResultCheckpoint(checkpoint);
     await store.saveResultCheckpoint(checkpoint);
     const recovered = await store.getResultCheckpoint({
