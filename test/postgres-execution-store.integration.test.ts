@@ -51,6 +51,7 @@ integration("PostgresExecutionStore integration", () => {
     const migration14 = await readFile("src/db/migrations/014_durable_execution_outbox.sql", "utf8");
     const migration15 = await readFile("src/db/migrations/015_recovery_projections.sql", "utf8");
     const migration16 = await readFile("src/db/migrations/016_operator_action_idempotency.sql", "utf8");
+    const migration22 = await readFile("src/db/migrations/022_core_objective_submission_identity.sql", "utf8");
     await pool.query(migration1);
     await pool.query(migration2);
     await pool.query(migration3);
@@ -84,6 +85,7 @@ integration("PostgresExecutionStore integration", () => {
     await pool.query(migration14);
     await pool.query(migration15);
     await pool.query(migration16);
+    await pool.query(migration22);
     const migration12Grants = await pool.query<{
       policies_select: boolean; policies_insert: boolean; policies_update: boolean; policies_delete: boolean;
       slots_select: boolean; slots_insert: boolean; slots_update: boolean; slots_delete: boolean;
