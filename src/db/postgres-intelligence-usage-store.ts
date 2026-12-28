@@ -56,22 +56,22 @@ function auditPayload(event: IntelligenceAuditEvent): string {
 export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
   private readonly transactions: PostgresTenantTransactionRunner;
 
+  private readonly checkpointEncryptionKey: Buffer;
+
   constructor(
     pool: TenantSqlPool,
     readonly tenantId: string,
-    private readonly checkpointEncryptionKey?: Buffer,
+    checkpointEncryptionKey: Buffer,
   ) {
     requireString(tenantId, "Intelligence usage tenantId");
-    if (checkpointEncryptionKey && checkpointEncryptionKey.length !== 32) {
+    if (!Buffer.isBuffer(checkpointEncryptionKey) || checkpointEncryptionKey.length !== 32) {
       throw new Error("Intelligence checkpoint encryption key must contain exactly 32 bytes.");
     }
+    this.checkpointEncryptionKey = Buffer.from(checkpointEncryptionKey);
     this.transactions = new PostgresTenantTransactionRunner(pool, tenantId);
   }
 
   private requireCheckpointKey(): Buffer {
-    if (!this.checkpointEncryptionKey) {
-      throw new IntelligenceAuditPersistenceError("Durable model-result checkpoints require a configured 32-byte encryption key.");
-    }
     return this.checkpointEncryptionKey;
   }
 
