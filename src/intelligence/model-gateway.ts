@@ -374,11 +374,13 @@ export class BudgetedIntelligenceModelGateway {
     // Recover and settle it before attempting a new reservation or provider call.
     let recovered: IntelligenceResultCheckpoint | null;
     try {
-      recovered = await this.usageStore.getResultCheckpoint({
-        tenantId: context.tenantId,
-        principalId: context.principalId,
-        requestId: context.requestId,
-      });
+      recovered = operation === "interpret_intent"
+        ? await this.usageStore.getResultCheckpoint({
+            tenantId: context.tenantId,
+            principalId: context.principalId,
+            requestId: context.requestId,
+          })
+        : null;
     } catch {
       throw new IntelligenceAuditPersistenceError("Durable model-result checkpoint could not be read; provider replay is blocked.");
     }
@@ -515,7 +517,10 @@ export class BudgetedIntelligenceModelGateway {
       ? "invalid_output"
       : actualCost > policy.maxRequestCostMicros ? "budget_overrun" : "succeeded";
 
-    if (outputValid && actualCost <= policy.maxRequestCostMicros) {
+    // GAP-014C owns durable interpretation recovery. Later process stages remain
+    // fail-closed until their objective/plan/Core submission has its own durable
+    // end-to-end idempotency record; replaying them could submit twice.
+    if (operation === "interpret_intent" && outputValid && actualCost <= policy.maxRequestCostMicros) {
       try {
         await this.usageStore.saveResultCheckpoint({
           tenantId: context.tenantId,
