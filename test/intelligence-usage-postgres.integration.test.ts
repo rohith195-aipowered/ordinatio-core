@@ -248,16 +248,16 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       tenantId, principalId: request.principalId, requestId: request.requestId,
     });
     expect(recovered).toMatchObject(checkpoint);
-    const raw = await appPool.query<{ ciphertext: Buffer }>(
+    const raw = await adminPool.query<{ ciphertext: Buffer }>(
       "SELECT ciphertext FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, request.requestId],
     );
     expect(raw.rows[0]?.ciphertext.toString("utf8")).not.toContain("Launch a service");
-    await expect(appPool.query(
+    await expect(adminPool.query(
       "UPDATE ordinatio_intelligence_result_checkpoints SET result_hash=$3 WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, request.requestId, "e".repeat(64)],
     )).rejects.toThrow();
-    await expect(appPool.query(
+    await expect(adminPool.query(
       "DELETE FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, request.requestId],
     )).rejects.toThrow();
