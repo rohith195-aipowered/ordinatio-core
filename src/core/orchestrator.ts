@@ -4,6 +4,7 @@ import type { CapabilityConcurrencyStore, CapabilitySlotReservation } from "./ca
 import { CapabilityExecutionError } from "./capability-errors.js";
 import { classifyCapabilityError } from "./capability-errors.js";
 import type { ExecutionStore, WorkerLease } from "./execution-store.js";
+import { matchObjectiveSubmissionIdentity } from "./objective-submission-identity.js";
 import { cloneAndFreezeJson, validateObjective, validatePlan } from "./plan-validator.js";
 import { hashCapabilityPayload } from "./idempotency.js";
 import { capabilityPolicyRequest, DenyByDefaultPolicyEngine } from "./policy.js";
@@ -428,6 +429,13 @@ export class Orchestrator {
     supplied?: { plan: ExecutionPlan; contextSelection?: BusinessContextSelection; expectedContextFactsHash?: string },
   ): Promise<RunRecord> {
     validateObjective(objective);
+    if (this.dependencies.store?.getRunByObjectiveIdentity) {
+      const existing = await this.dependencies.store.getRunByObjectiveIdentity({
+        tenantId: objective.tenantId, principalId: objective.requestedBy, objectiveId: objective.id,
+      });
+      if (existing.outcome === "found") return existing.run;
+      if (existing.outcome === "conflict") throw new Error(`Core objective submission identity conflict: ${existing.reason}.`);
+    }
     const runId = this.createId();
     let objectiveWithContext = objective;
     if (this.dependencies.businessContextResolver) {
