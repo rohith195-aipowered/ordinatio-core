@@ -70,11 +70,16 @@ export class IntakeObjectiveReviewCommands {
     const conversation = await store.getConversation(principal, input.conversationId);
     const snapshot = await store.getSnapshot(principal, input.conversationId);
     if (!conversation || !snapshot) return { status: "blocked", conversationId: input.conversationId, reason: "Conversation or review snapshot was not found." };
-    if (conversation.revision !== input.expectedRevision || snapshot.revision !== input.expectedRevision) {
+    const isPendingRetry = conversation.status === "submission_pending" &&
+      conversation.revision === input.expectedRevision + 1 &&
+      snapshot.revision === conversation.revision;
+    if (!isPendingRetry && (conversation.revision !== input.expectedRevision || snapshot.revision !== input.expectedRevision)) {
       return { status: "conflict", conversationId: input.conversationId, currentRevision: conversation.revision };
     }
-    if (conversation.status !== "awaiting_confirmation") {
-      return { status: "blocked", conversationId: input.conversationId, reason: "Conversation is not awaiting founder confirmation." };
+    if (conversation.status !== "awaiting_confirmation" && !isPendingRetry) {
+      return { status: "blocked", conversationId: input.conversationId, reason: conversation.status === "submitted"
+        ? "This objective was already submitted; reload its Core run rather than confirming again."
+        : "Conversation is not awaiting founder confirmation." };
     }
     if (snapshot.interpretation?.status !== "ready_for_objective" || !snapshot.review) {
       return { status: "blocked", conversationId: input.conversationId, reason: "A validated objective review is not available." };
@@ -111,10 +116,16 @@ export class IntakeObjectiveReviewCommands {
     if (intent.outcome === "not_found") return { status: "blocked", conversationId: input.conversationId, reason: "Conversation disappeared before confirmation was recorded." };
     if (intent.outcome === "conflict") return { status: "conflict", conversationId: input.conversationId, currentRevision: intent.currentRevision };
     if (intent.outcome === "replayed") {
-      if (intent.result.conversation.status === "submitted") {
-        return { status: "submission_pending", conversation: intent.result.conversation, reason: "This confirmation was already completed; reload the submitted result." };
-      }
-      return { status: "submission_pending", conversation: intent.result.conversation, reason: "The durable submission intent already exists. Automatic replay is disabled until GAP-014E reconciliation is available." };
+      const replayedConversation = intent.result.conversation.status === "submitted"
+        ? intent.result.conversation
+        : conversation;
+      return {
+        status: "submission_pending",
+        conversation: replayedConversation,
+        reason: replayedConversation.status === "submitted"
+          ? "This confirmation was already completed; reload the submitted Core run."
+          : "The durable submission intent already exists. Automatic replay is disabled until GAP-014E reconciliation is available.",
+      };
     }
 
     const result = await intelligence.process({
@@ -142,7 +153,7 @@ export class IntakeObjectiveReviewCommands {
         idempotencyKey: `complete-${createHash("sha256").update(input.idempotencyKey).digest("hex").slice(0, 48)}`,
         expectedRevision: intent.result.conversation.revision,
         type: "confirm_submission",
-        payload: { draftHash: input.draftHash, runId: result.run.id },
+        payload: { draftHash: input.draftHash },
       },
       nextStatus: "submitted",
       snapshot: completedSnapshot,
