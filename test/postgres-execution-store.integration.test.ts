@@ -137,6 +137,41 @@ integration("PostgresExecutionStore integration", () => {
   });
 
 
+  it("performs authoritative tenant/objective lookup and enforces unique objective identity", async () => {
+    const isolatedRunId = `objective-identity-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = {
+      ...run, id: isolatedRunId,
+      objective: { ...run.objective, id: `objective-${isolatedRunId}`, requestedBy: "founder-a" },
+    };
+    try {
+      await store.saveRun(isolatedRun, {
+        id: `${isolatedRunId}-created`, runId: isolatedRunId, sequence: 1,
+        type: "run.created", occurredAt: isolatedRun.createdAt,
+      });
+      await expect(store.getRunByObjectiveIdentity({
+        tenantId: "tenant-a", principalId: "founder-a", objectiveId: isolatedRun.objective.id,
+      })).resolves.toMatchObject({ outcome: "found", run: { id: isolatedRunId } });
+      await expect(store.getRunByObjectiveIdentity({
+        tenantId: "tenant-a", principalId: "another-founder", objectiveId: isolatedRun.objective.id,
+      })).resolves.toEqual({ outcome: "conflict", reason: "principal_mismatch" });
+      await expect(store.getRunByObjectiveIdentity({
+        tenantId: "tenant-b", principalId: "founder-a", objectiveId: isolatedRun.objective.id,
+      })).rejects.toThrow(/tenant does not match/);
+      await expect(pool.query(
+        `INSERT INTO ordinatio_runs (id, tenant_id, status, objective_id, snapshot, snapshot_version, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+        [`${isolatedRunId}-duplicate`, "tenant-a", isolatedRun.status, isolatedRun.objective.id,
+          JSON.stringify({ ...isolatedRun, id: `${isolatedRunId}-duplicate` }), isolatedRun.schemaVersion,
+          isolatedRun.createdAt, isolatedRun.updatedAt],
+      )).rejects.toMatchObject({ code: "23505" });
+      await expect(store.getRunByObjectiveIdentity({
+        tenantId: "tenant-a", principalId: "founder-a", objectiveId: `absent-${isolatedRun.objective.id}`,
+      })).resolves.toEqual({ outcome: "absent" });
+    } finally {
+      await pool.query("DELETE FROM ordinatio_runs WHERE id = $1", [isolatedRunId]);
+    }
+  });
+
   it("enforces idempotency replay, redaction precedence, tenant-scoped keys, and fenced operation reclaim", async () => {
     const isolatedRunId=`operator-ledger-${crypto.randomUUID()}`;
     const isolatedRun:RunRecord={...run,id:isolatedRunId,objective:{...run.objective,id:`obj-${isolatedRunId}`}};
