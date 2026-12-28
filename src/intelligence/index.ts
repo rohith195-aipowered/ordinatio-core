@@ -8,3 +8,5 @@ export * from "./model-gateway.js";
 export * from "./governed-objective-intelligence.js";
 export * from "./outcome-interpreter.js";
 export * from "./research-specialist.js";
+export * from "./intake-contracts.js";
+export * from "./intake-validation.js";
