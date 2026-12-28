@@ -149,6 +149,11 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
     requireString(checkpoint.requestId, "Checkpoint requestId");
     const key = this.requireCheckpointKey();
     const plaintext = canonicalJson(checkpoint.output);
+    if (createHash("sha256").update(plaintext).digest("hex") !== checkpoint.resultHash ||
+        Buffer.byteLength(plaintext, "utf8") !== checkpoint.outputBytes ||
+        !Number.isSafeInteger(checkpoint.actualCostMicros) || checkpoint.actualCostMicros < 0) {
+      throw new IntelligenceRequestConflictError("Model result checkpoint output hash, byte count, or usage is invalid.");
+    }
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, nonce);
     cipher.setAAD(this.checkpointAad(checkpoint));
