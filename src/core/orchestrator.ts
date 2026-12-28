@@ -428,7 +428,7 @@ export class Orchestrator {
     supplied?: { plan: ExecutionPlan; contextSelection?: BusinessContextSelection; expectedContextFactsHash?: string },
   ): Promise<RunRecord> {
     validateObjective(objective);
-    if (this.dependencies.store?.getRunByObjectiveIdentity) {
+    if (this.dependencies.store) {
       const existing = await this.dependencies.store.getRunByObjectiveIdentity({
         tenantId: objective.tenantId, principalId: objective.requestedBy, objectiveId: objective.id,
       });
