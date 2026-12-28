@@ -1,6 +1,8 @@
 import type { BeginCapabilityResult, CapabilityReceipt, CapabilityReceiptReconciliation, ExecutionStore } from "../core/execution-store.js";
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "../core/types.js";
 import type { WorkerLease } from "../core/execution-store.js";
+import type { ObjectiveSubmissionIdentity, ObjectiveSubmissionLookup } from "../core/objective-submission-identity.js";
+import { matchObjectiveSubmissionIdentity, validateObjectiveSubmissionIdentity } from "../core/objective-submission-identity.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "../core/snapshot.js";
 import { PostgresExecutionEventWriter } from "./postgres-execution-event-writer.js";
 import { PostgresTenantTransactionRunner, type TenantSqlClient, type TenantSqlPool } from "./postgres-tenant-transaction.js";
@@ -604,6 +606,24 @@ export class PostgresExecutionStore implements ExecutionStore {
       : await client.query<{ logical_key:string;attempt:number;run_id:string;step_id:string;payload_hash:string;status:CapabilityReceipt["status"];result:CapabilityResult|null;error:string|null;created_at:Date;updated_at:Date }>(
           "SELECT * FROM ordinatio_capability_receipts WHERE logical_key=$1 AND attempt=$2",[key,attempt]);
     return result.rows[0] ? this.mapReceipt(result.rows[0]) : null;
+  }
+
+  async getRunByObjectiveIdentity(identity: ObjectiveSubmissionIdentity): Promise<ObjectiveSubmissionLookup> {
+    validateObjectiveSubmissionIdentity(identity);
+    if (identity.tenantId !== this.tenantId) throw new Error("Objective lookup tenant does not match the PostgreSQL store tenant.");
+    const client = await this.connect();
+    try {
+      const result = await client.query<{ snapshot: unknown; snapshot_version: number }>(
+        "SELECT snapshot, snapshot_version FROM ordinatio_runs WHERE tenant_id=$1 AND objective_id=$2",
+        [this.tenantId, identity.objectiveId],
+      );
+      if (result.rows.length === 0) return { outcome: "absent" };
+      if (result.rows.length !== 1) return { outcome: "conflict", reason: "snapshot_identity_mismatch" };
+      const row = result.rows[0];
+      if (!row) return { outcome: "absent" };
+      const run = upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version));
+      return matchObjectiveSubmissionIdentity(run, identity);
+    } finally { client.release(); }
   }
 
   async getRun(runId: string): Promise<RunRecord | null> {

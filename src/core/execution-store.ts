@@ -1,4 +1,5 @@
 import type { CapabilityResult, ExecutionEvent, RunRecord } from "./types.js";
+import type { ObjectiveSubmissionIdentity, ObjectiveSubmissionLookup } from "./objective-submission-identity.js";
 
 export type CapabilityReceiptStatus = "started" | "completed" | "uncertain" | "failed" | "reconciled";
 export interface CapabilityReceipt {
@@ -43,6 +44,8 @@ export interface ExecutionStore {
   markCapabilityUncertain(key: string, attempt: number, error: string): Promise<CapabilityReceipt>;
   getCapabilityReceipt(key: string, attempt?: number): Promise<CapabilityReceipt | null>;
   getRun(runId: string): Promise<RunRecord | null>;
+  /** Authoritative lookup for a tenant/principal/objective identity; absence is explicit. */
+  getRunByObjectiveIdentity(identity: ObjectiveSubmissionIdentity): Promise<ObjectiveSubmissionLookup>;
   listRecoverableRuns(): Promise<RunRecord[]>;
   listEvents(runId: string): Promise<ExecutionEvent[]>;
   listEventsPage(runId: string, afterSequence: number, limit: number): Promise<ExecutionEventPage>;

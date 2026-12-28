@@ -48,6 +48,39 @@ function makeOrchestrator(overrides: Partial<ConstructorParameters<typeof Orches
 }
 
 describe("Orchestrator", () => {
+
+  it("returns the authoritative existing run for an exact repeat objective submission", async () => {
+    const existing: RunRecord = {
+      schemaVersion: 1, id: "existing-run", objective, plan: basePlan, status: "succeeded", steps: [],
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:01.000Z",
+    };
+    const lookup = vi.fn(async () => ({ outcome: "found" as const, run: existing }));
+    const planner = vi.fn(async () => basePlan);
+    const execute = vi.fn(async () => ({ output: {}, summary: "must not execute" }));
+    const store = { getRunByObjectiveIdentity: lookup } as unknown as import("../src/core/execution-store.js").ExecutionStore;
+    const result = await makeOrchestrator({
+      store, planner: { createPlan: planner },
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+    }).run(objective);
+    expect(result).toEqual(existing);
+    expect(lookup).toHaveBeenCalledWith({ tenantId: objective.tenantId, principalId: objective.requestedBy, objectiveId: objective.id });
+    expect(planner).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("rejects an objective identity conflict without planning or executing", async () => {
+    const lookup = vi.fn(async () => ({ outcome: "conflict" as const, reason: "principal_mismatch" as const }));
+    const planner = vi.fn(async () => basePlan);
+    const execute = vi.fn(async () => ({ output: {}, summary: "must not execute" }));
+    const store = { getRunByObjectiveIdentity: lookup } as unknown as import("../src/core/execution-store.js").ExecutionStore;
+    await expect(makeOrchestrator({
+      store, planner: { createPlan: planner },
+      capabilities: [{ id: "task.run", description: "Runs task", execute }],
+    }).run(objective)).rejects.toThrow(/identity conflict: principal_mismatch/);
+    expect(planner).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("executes a valid plan and evaluates the outcome", async () => {
     const result = await makeOrchestrator().run(objective);
     expect(result.status).toBe("succeeded");
