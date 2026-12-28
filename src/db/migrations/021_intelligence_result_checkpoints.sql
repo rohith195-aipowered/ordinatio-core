@@ -49,3 +49,28 @@ BEGIN
     REVOKE UPDATE, DELETE ON ordinatio_intelligence_result_checkpoints FROM ordinatio_app;
   END IF;
 END $$;
+
+CREATE OR REPLACE FUNCTION ordinatio_intelligence_checkpoint_reservation_guard()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  reservation RECORD;
+BEGIN
+  SELECT principal_id,operation,request_hash,provider,model
+    INTO reservation
+  FROM ordinatio_intelligence_requests
+  WHERE tenant_id=NEW.tenant_id AND request_id=NEW.request_id;
+  IF NOT FOUND OR reservation.principal_id IS DISTINCT FROM NEW.principal_id
+     OR reservation.operation IS DISTINCT FROM NEW.operation
+     OR reservation.request_hash IS DISTINCT FROM NEW.request_hash
+     OR reservation.provider IS DISTINCT FROM NEW.provider
+     OR reservation.model IS DISTINCT FROM NEW.model THEN
+    RAISE EXCEPTION 'Intelligence checkpoint must match its durable request reservation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS ordinatio_intelligence_checkpoint_reservation_guard_trigger
+  ON ordinatio_intelligence_result_checkpoints;
+CREATE TRIGGER ordinatio_intelligence_checkpoint_reservation_guard_trigger
+BEFORE INSERT ON ordinatio_intelligence_result_checkpoints
+FOR EACH ROW EXECUTE FUNCTION ordinatio_intelligence_checkpoint_reservation_guard();
