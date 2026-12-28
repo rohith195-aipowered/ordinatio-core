@@ -234,7 +234,7 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       model: request.model,
       output: { status: "ready_for_objective", goal: "Launch a service" },
       resultHash: "d".repeat(64),
-      outputBytes: 72,
+      outputBytes: Buffer.byteLength(canonicalJson({ status: "ready_for_objective", goal: "Launch a service" }), "utf8"),
       actualCostMicros: 7,
       inputTokens: 10,
       outputTokens: 20,
