@@ -4,6 +4,7 @@ import type { ExecutionOutboxClaim, ExecutionOutboxStore } from "./execution-out
 import type { WorkerLease } from "./execution-store.js";
 import { assertCurrentRunSnapshot, upgradeRunSnapshot } from "./snapshot.js";
 import { normalizeExecutionEvent, sameExecutionEvent } from "./execution-event.js";
+import { matchObjectiveSubmissionIdentity, validateObjectiveSubmissionIdentity } from "./objective-submission-identity.js";
 
 /** Development/test adapter. Data is intentionally lost when the process exits. */
 export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStore {
@@ -257,6 +258,14 @@ export class MemoryExecutionStore implements ExecutionStore, ExecutionOutboxStor
     row.availableAt=Date.now()+delayMs;delete row.workerId;delete row.leaseExpiresAt;
     row.lastError=safeError.replace(/[\u0000-\u001f\u007f]/g," ").slice(0,1000);
     return true;
+  }
+
+  async getRunByObjectiveIdentity(identity: import("./objective-submission-identity.js").ObjectiveSubmissionIdentity): Promise<import("./objective-submission-identity.js").ObjectiveSubmissionLookup> {
+    validateObjectiveSubmissionIdentity(identity);
+    const matches = [...this.runs.values()].filter((run) => run.objective.tenantId === identity.tenantId && run.objective.id === identity.objectiveId);
+    if (matches.length === 0) return { outcome: "absent" };
+    if (matches.length !== 1) return { outcome: "conflict", reason: "snapshot_identity_mismatch" };
+    return matchObjectiveSubmissionIdentity(upgradeRunSnapshot(matches[0]!), identity);
   }
 
   async getRun(runId: string): Promise<RunRecord | null> {
