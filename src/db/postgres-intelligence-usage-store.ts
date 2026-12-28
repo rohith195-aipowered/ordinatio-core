@@ -75,7 +75,7 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
     return this.checkpointEncryptionKey;
   }
 
-  private checkpointAad(checkpoint: Pick<IntelligenceResultCheckpoint, "tenantId" | "principalId" | "requestId" | "operation" | "requestHash" | "provider" | "model" | "resultHash">): Buffer {
+  private checkpointAad(checkpoint: Pick<IntelligenceResultCheckpoint, "tenantId" | "principalId" | "requestId" | "operation" | "requestHash" | "provider" | "model" | "resultHash" | "outputBytes" | "actualCostMicros" | "inputTokens" | "outputTokens" | "completedAt">): Buffer {
     return Buffer.from(canonicalJson({
       tenantId: checkpoint.tenantId,
       principalId: checkpoint.principalId,
@@ -85,6 +85,11 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
       provider: checkpoint.provider,
       model: checkpoint.model,
       resultHash: checkpoint.resultHash,
+      outputBytes: checkpoint.outputBytes,
+      actualCostMicros: checkpoint.actualCostMicros,
+      inputTokens: checkpoint.inputTokens ?? null,
+      outputTokens: checkpoint.outputTokens ?? null,
+      completedAt: checkpoint.completedAt,
     }), "utf8");
   }
 
@@ -191,7 +196,8 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
           principal_id: string; operation: string; request_hash: string; provider: string;
           model: string; result_hash: string;
         }>(
-          `SELECT principal_id,operation,request_hash,provider,model,result_hash
+          `SELECT principal_id,operation,request_hash,provider,model,result_hash,
+                  output_bytes,actual_cost_micros,input_tokens,output_tokens,completed_at
            FROM ordinatio_intelligence_result_checkpoints
            WHERE tenant_id=$1 AND request_id=$2::uuid`,
           [this.tenantId, checkpoint.requestId],
@@ -199,7 +205,12 @@ export class PostgresIntelligenceUsageStore implements IntelligenceUsageStore {
         const row = existing.rows[0];
         if (!row || row.principal_id !== checkpoint.principalId || row.operation !== checkpoint.operation ||
             row.request_hash !== checkpoint.requestHash || row.provider !== checkpoint.provider ||
-            row.model !== checkpoint.model || row.result_hash !== checkpoint.resultHash) {
+            row.model !== checkpoint.model || row.result_hash !== checkpoint.resultHash ||
+            integer(row.output_bytes, "checkpoint output_bytes") !== checkpoint.outputBytes ||
+            integer(row.actual_cost_micros, "checkpoint actual_cost_micros") !== checkpoint.actualCostMicros ||
+            (row.input_tokens === null ? undefined : integer(row.input_tokens, "checkpoint input_tokens")) !== checkpoint.inputTokens ||
+            (row.output_tokens === null ? undefined : integer(row.output_tokens, "checkpoint output_tokens")) !== checkpoint.outputTokens ||
+            new Date(row.completed_at).toISOString() !== new Date(checkpoint.completedAt).toISOString()) {
           throw new IntelligenceRequestConflictError("Model request already has a different durable result checkpoint.");
         }
       });
