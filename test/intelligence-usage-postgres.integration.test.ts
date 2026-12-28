@@ -20,11 +20,12 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     else await adminPool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await adminPool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await adminPool.query(await readFile("src/db/migrations/017_intelligence_budget_audit.sql", "utf8"));
+    await adminPool.query(await readFile("src/db/migrations/021_intelligence_result_checkpoints.sql", "utf8"));
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
     appUrl.password = "ordinatio_app";
     appPool = new Pool({ connectionString: appUrl.toString() });
-    store = new PostgresIntelligenceUsageStore(appPool, tenantId);
+    store = new PostgresIntelligenceUsageStore(appPool, tenantId, Buffer.alloc(32, 7));
   });
 
   afterAll(async () => {
@@ -216,6 +217,54 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       policyVersion: "2",
     }))).rejects.toThrow(/policy changed/);
     await expect(store.reserve(first)).rejects.toThrow();
+  });
+
+
+  it("persists encrypted immutable checkpoints and recovers the exact model output", async () => {
+    const request = reservation({ requestId: randomUUID(), windowId: "checkpoint-window" });
+    await store.reserve(request);
+    const checkpoint = {
+      tenantId,
+      principalId: request.principalId,
+      requestId: request.requestId,
+      operation: request.operation,
+      requestHash: request.requestHash,
+      provider: request.provider,
+      model: request.model,
+      output: { status: "ready_for_objective", goal: "Launch a service" },
+      resultHash: "d".repeat(64),
+      outputBytes: 72,
+      actualCostMicros: 7,
+      inputTokens: 10,
+      outputTokens: 20,
+      completedAt: new Date().toISOString(),
+    };
+    // The integration test uses a fixed result hash only for persistence round-trip.
+    const { createHash } = await import("node:crypto");
+    checkpoint.resultHash = createHash("sha256").update(JSON.stringify(checkpoint.output)).digest("hex");
+    await store.saveResultCheckpoint(checkpoint);
+    await store.saveResultCheckpoint(checkpoint);
+    const recovered = await store.getResultCheckpoint({
+      tenantId, principalId: request.principalId, requestId: request.requestId,
+    });
+    expect(recovered).toMatchObject(checkpoint);
+    const raw = await appPool.query<{ ciphertext: Buffer }>(
+      "SELECT ciphertext FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId],
+    );
+    expect(raw.rows[0]?.ciphertext.toString("utf8")).not.toContain("Launch a service");
+    await expect(appPool.query(
+      "UPDATE ordinatio_intelligence_result_checkpoints SET result_hash=$3 WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId, "e".repeat(64)],
+    )).rejects.toThrow();
+    await expect(appPool.query(
+      "DELETE FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
+      [tenantId, request.requestId],
+    )).rejects.toThrow();
+    const otherTenant = new PostgresIntelligenceUsageStore(appPool, `${tenantId}-other`, Buffer.alloc(32, 7));
+    expect(await otherTenant.getResultCheckpoint({
+      tenantId: `${tenantId}-other`, principalId: request.principalId, requestId: request.requestId,
+    })).toBeNull();
   });
 
   it("isolates audit reads by tenant", async () => {
