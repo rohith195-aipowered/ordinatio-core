@@ -213,6 +213,11 @@ export class GovernedObjectiveIntelligence {
     this.createId = options.createId ?? randomUUID;
   }
 
+  /** Verified host identity used by durable intake runtime composition. */
+  get tenantContext(): TenantContext {
+    return this.options.host.context;
+  }
+
   /**
    * Run only the interpretation stage for a durable multi-turn intake.
    * This method cannot compose objectives, plan, or submit to Core.
