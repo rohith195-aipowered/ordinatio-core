@@ -73,7 +73,8 @@ describe("IntakeOrchestrator", () => {
     expect(h.interpretTurn.mock.calls[1]?.[0].history[1]?.role).toBe("assistant");
     if (second.status === "ready_for_review") {
       expect(second.review.goal).toContain("Hyderabad");
-      expect(second.review.userStatedFacts[0]?.sourceTurnIds).toHaveLength(2);
+      expect(second.review.userStatedFacts[0]?.sourceTurnIds).toHaveLength(1);
+      expect(h.turns()[1]?.content).toContain("\n");
     }
   });
 
