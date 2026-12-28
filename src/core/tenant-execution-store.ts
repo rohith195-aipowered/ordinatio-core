@@ -48,6 +48,10 @@ export class TenantExecutionStore implements ExecutionStore {
     if (existing && existing.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run ID is owned by another tenant.");
     return this.backing.saveRun(run, event);
   }
+  async getRunByObjectiveIdentity(identity: import("./objective-submission-identity.js").ObjectiveSubmissionIdentity): Promise<import("./objective-submission-identity.js").ObjectiveSubmissionLookup> {
+    if (identity.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: objective lookup belongs to another tenant.");
+    return this.backing.getRunByObjectiveIdentity(identity);
+  }
   async getRun(runId: string): Promise<RunRecord | null> {
     const run = await this.backing.getRun(runId);
     if (run && run.objective.tenantId !== this.tenantId) throw new Error("Tenant boundary violation: run belongs to another tenant.");
