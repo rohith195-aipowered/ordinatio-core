@@ -240,7 +240,6 @@ integration("PostgresIntelligenceUsageStore integration", () => {
       outputTokens: 20,
       completedAt: new Date().toISOString(),
     };
-    // The integration test uses a fixed result hash only for persistence round-trip.
     checkpoint.resultHash = createHash("sha256").update(canonicalJson(checkpoint.output)).digest("hex");
     await store.saveResultCheckpoint(checkpoint);
     await store.saveResultCheckpoint(checkpoint);
