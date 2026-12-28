@@ -99,3 +99,25 @@ The summary is an orientation to the returned findings, not an independent fact 
 - Automatic retries of uncertain provider requests.
 - Independent verification of source claims.
 - Research UI, founder workspace, multi-specialist coordination, or business-wide replanning.
+
+
+### GAP-013B — Tavily provider adapter
+
+- The first concrete adapter uses Tavily Search through the host-owned HTTPS API. Its API key is injected by the application host and is never accepted from objective or capability input.
+- The adapter issues one bounded search per requested question, applies the optional exact source-domain allowlist, deduplicates HTTPS source URLs, and returns provider excerpts as attributed evidence. It does not claim to have opened or independently verified the linked documents and does not synthesize claims beyond the returned excerpts.
+- Tavily usage credits are converted to Core USD microdollars using a trusted host-supplied `costPerCreditMicros`; if any response omits usage, actual usage is omitted so Core applies the configured reservation conservatively.
+- HTTP 401/403 map to configuration failure, 429 to rate-limited with parsed `Retry-After`, 408/5xx to transient, and other 4xx responses to permanent failure. Unknown transport/cancellation outcomes remain unknown and non-retryable.
+- Each request is bounded by a host-configured timeout and the Core execution cancellation signal. The adapter does not claim provider-side idempotency; GAP-013A's approval and uncertain-receipt boundaries remain unchanged.
+- Automated tests cover request shaping, host-owned credentials, source filtering, cost reporting, cancellation, and provider error mapping. A live provider smoke test requires a valid host-supplied Tavily key and is not part of CI.
+
+### GAP-013B acceptance criteria
+
+1. A host can construct a Tavily adapter without adding a provider SDK dependency.
+2. Credentials remain host-owned and are not exposed in results or error messages.
+3. Search requests are bounded by the validated question count and maximum source count.
+4. Returned sources are deduplicated, HTTPS-only, and constrained by the requested exact-domain allowlist.
+5. Every finding contains source-linked provider excerpts; questions without usable results are explicitly unanswered.
+6. Provider usage is converted only from authoritative returned credit counts using a trusted conversion rate; missing usage falls back to Core reservation settlement.
+7. Timeouts and Core cancellation abort in-flight HTTP requests.
+8. Provider error categories are mapped conservatively; no automatic replay or idempotency claim is introduced.
+9. Unit tests, typecheck, full test suite, and production build pass.
