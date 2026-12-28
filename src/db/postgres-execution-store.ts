@@ -619,7 +619,9 @@ export class PostgresExecutionStore implements ExecutionStore {
       );
       if (result.rows.length === 0) return { outcome: "absent" };
       if (result.rows.length !== 1) return { outcome: "conflict", reason: "snapshot_identity_mismatch" };
-      const run = upgradeRunSnapshot(result.rows[0].snapshot, Number(result.rows[0].snapshot_version));
+      const row = result.rows[0];
+      if (!row) return { outcome: "absent" };
+      const run = upgradeRunSnapshot(row.snapshot, Number(row.snapshot_version));
       return matchObjectiveSubmissionIdentity(run, identity);
     } finally { client.release(); }
   }
