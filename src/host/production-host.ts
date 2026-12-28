@@ -36,7 +36,7 @@ export interface ProductionHostStores {
 export interface ProductionHost {
   host: ReturnType<typeof createReferenceHost>;
   stores: ProductionHostStores;
-  config: ProductionHostConfig;
+  config: Omit<ProductionHostConfig, "databaseUrl">;
   /** Closes the pool; safe to call more than once. */
   close(): Promise<void>;
 }
@@ -103,9 +103,10 @@ export async function startProductionHost(options: StartProductionHostOptions): 
 
     // Startup recovery completes before the production host is returned to the caller.
     await host.start();
+    const { databaseUrl: _databaseUrl, ...publicConfig } = config;
     return {
       host,
-      config,
+      config: publicConfig,
       stores: {
         execution,
         resourceBudget,
