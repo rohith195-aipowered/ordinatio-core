@@ -328,7 +328,7 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(first.status).toBe("submitted");
     if (first.status !== "submitted") throw new Error("Expected first governed submission.");
     const second = await state.service.process(request);
-    expect(second).toMatchObject({ status: "blocked", stage: "interpretation" });
+    expect(second).toMatchObject({ status: "blocked", stage: "objective_composition" });
     expect(state.providerCalls).toHaveLength(3);
     expect((await state.store.listEvents(first.run.id)).filter((event) => event.type === "run.created")).toHaveLength(1);
   });
