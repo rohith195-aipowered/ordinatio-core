@@ -21,6 +21,7 @@ integration("PostgresIntakeSessionStore integration", () => {
     else await adminPool.query("ALTER ROLE ordinatio_app LOGIN PASSWORD 'ordinatio_app'");
     await adminPool.query("GRANT USAGE ON SCHEMA public TO ordinatio_app");
     await adminPool.query(await readFile("src/db/migrations/019_durable_intake_conversations.sql", "utf8"));
+    await adminPool.query(await readFile("src/db/migrations/020_intake_start_idempotency.sql", "utf8"));
     const appUrl = new URL(connectionString!);
     appUrl.username = "ordinatio_app";
     appUrl.password = "ordinatio_app";
@@ -42,6 +43,18 @@ integration("PostgresIntakeSessionStore integration", () => {
     payload: { message },
   });
   const turn = (message: string) => ({ actor: "founder" as const, kind: "message" as const, content: message });
+
+  it("recovers the same conversation for an identical start key and rejects changed start payloads", async () => {
+    const conversationId = randomUUID();
+    const startRequestHash = "a".repeat(64);
+    const first = await store.createConversation(principal, { conversationId, startRequestHash });
+    const replay = await store.createConversation(principal, { conversationId, startRequestHash });
+    expect(replay.id).toBe(first.id);
+    await expect(store.createConversation(principal, {
+      conversationId,
+      startRequestHash: "b".repeat(64),
+    })).rejects.toThrow(/different request payload/);
+  });
 
   it("creates durable sessions and resumes ordered turns after a new store instance", async () => {
     const conversation = await store.createConversation(principal);
