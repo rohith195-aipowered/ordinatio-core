@@ -4,6 +4,7 @@ import { canonicalJson } from "../src/core/plan-validator.js";
 import { IntakeObjectiveReviewCommands } from "../src/intelligence/intake-objective-review-commands.js";
 import type { IntakeConversation, IntakePrincipal, IntakeSessionStore, IntakeSnapshot, IntakeTurn } from "../src/intelligence/intake-contracts.js";
 import type { GovernedObjectiveIntelligence, GovernedObjectiveResult } from "../src/intelligence/governed-objective-intelligence.js";
+import { validateIntakeCommand } from "../src/intelligence/intake-validation.js";
 
 const principal: IntakePrincipal = { tenantId: "tenant-a", principalId: "founder-a" };
 const interpretation = {
@@ -31,11 +32,11 @@ const draftHash = createHash("sha256").update(canonicalJson(reviewDraft)).digest
 function setup(options: { replay?: boolean } = {}) {
   let conversation: IntakeConversation = {
     id: "conversation-1", schemaVersion: 1, tenantId: principal.tenantId, principalId: principal.principalId,
-    status: "awaiting_confirmation", revision: 4,
+    status: options.replay ? "submission_pending" : "awaiting_confirmation", revision: options.replay ? 5 : 4,
     createdAt: "2026-12-28T10:00:00.000Z", updatedAt: "2026-12-28T10:00:00.000Z",
   };
   const snapshot: IntakeSnapshot = {
-    schemaVersion: 1, revision: 4, interpretation,
+    schemaVersion: 1, revision: options.replay ? 5 : 4, interpretation,
     activeQuestionIds: [], answeredQuestionIds: [], unresolvedConflicts: [], answers: [],
     review: { ...reviewDraft, draftHash },
   };
@@ -45,7 +46,8 @@ function setup(options: { replay?: boolean } = {}) {
     idempotencyKey: "start-key", createdAt: "2026-12-28T10:00:00.000Z",
   }];
   const applyCommand = vi.fn(async (input: any) => {
-    if (options.replay) return { outcome: "replayed" as const, result: { conversation: { ...conversation, status: "submission_pending" as const, revision: 5, submittedObjectiveId: "stable-objective" } } };
+    validateIntakeCommand(input.command);
+    if (options.replay) return { outcome: "replayed" as const, result: { conversation: { ...conversation, submittedObjectiveId: "stable-objective" } } };
     conversation = {
       ...conversation, status: input.nextStatus, revision: conversation.revision + 1,
       ...(input.submittedObjectiveId ? { submittedObjectiveId: input.submittedObjectiveId } : {}),
@@ -93,6 +95,8 @@ describe("IntakeObjectiveReviewCommands", () => {
       objectiveId: expect.any(String),
       idempotencyKey: "confirm-1",
     }));
+    expect(h.applyCommand.mock.calls[1]?.[0].command.payload).toEqual({ draftHash });
+    expect(() => validateIntakeCommand(h.applyCommand.mock.calls[1]?.[0].command)).not.toThrow();
   });
 
   it("rejects a stale or modified review without invoking the governed pipeline", async () => {
@@ -105,12 +109,13 @@ describe("IntakeObjectiveReviewCommands", () => {
     expect(h.applyCommand).not.toHaveBeenCalled();
   });
 
-  it("does not replay an existing durable submission intent", async () => {
+  it("recognizes a retry against the persisted submission_pending revision without re-running Core", async () => {
     const h = setup({ replay: true });
     const result = await h.commands.confirm({
       conversationId: "conversation-1", expectedRevision: 4, draftHash, idempotencyKey: "confirm-replay",
     });
     expect(result.status).toBe("submission_pending");
+    expect(h.applyCommand).toHaveBeenCalledTimes(1);
     expect(h.process).not.toHaveBeenCalled();
   });
 });
