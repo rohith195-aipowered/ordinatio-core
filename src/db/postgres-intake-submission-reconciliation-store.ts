@@ -62,6 +62,34 @@ export class PostgresIntakeSubmissionReconciliationStore implements IntakeSubmis
       return result.rows[0] ? mapRow(result.rows[0]) : null;
     });
   }
+  async listDue(input: { principal: IntakeSubmissionReconciliationIdentity["principal"]; now: string; limit: number }): Promise<IntakeSubmissionReconciliationIdentity[]> {
+    if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 500) {
+      throw new Error("Due-work limit must be an integer between 1 and 500.");
+    }
+    const now = new Date(input.now);
+    if (Number.isNaN(now.getTime())) throw new Error("A valid due-work timestamp is required.");
+    return this.run(input.principal, async client => {
+      const result = await client.query<ReconciliationRow>(
+        `SELECT r.* FROM ordinatio_intake_submission_reconciliations r
+         JOIN ordinatio_intake_conversations c
+           ON c.tenant_id=r.tenant_id AND c.principal_id=r.principal_id AND c.conversation_id=r.conversation_id
+         WHERE r.tenant_id=$1 AND r.principal_id=$2 AND c.status='submission_pending'
+           AND r.status IN ('not_started','claimed','lookup_in_progress','confirmed_submitted','outcome_unknown','retry_scheduled')
+           AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= $3::timestamptz)
+           AND (r.lease_expires_at IS NULL OR r.lease_expires_at <= $3::timestamptz)
+         ORDER BY COALESCE(r.next_attempt_at,r.created_at),r.created_at
+         LIMIT $4`,
+        [this.tenantId,input.principal.principalId,now.toISOString(),input.limit]);
+      return result.rows.map(row => ({
+        principal: { tenantId: row.tenant_id, principalId: row.principal_id },
+        conversationId: row.conversation_id,
+        objectiveId: row.objective_id,
+        confirmationIdempotencyKey: row.confirmation_idempotency_key,
+        confirmedRevision: Number(row.confirmed_revision),
+        draftHash: row.draft_hash,
+      }));
+    });
+  }
   async claim(input: { identity: IntakeSubmissionReconciliationIdentity; workerId: string; now: string; leaseMs: number }): Promise<{record:IntakeSubmissionReconciliationRecord;lease:IntakeSubmissionReconciliationLease}|null> {
     if (!input.workerId.trim() || input.workerId.length>200 || !Number.isSafeInteger(input.leaseMs) || input.leaseMs<1000 || input.leaseMs>300000) {
       throw new Error("A valid workerId and lease duration (1s–5m) are required.");
