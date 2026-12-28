@@ -95,6 +95,8 @@ export interface CoreObjectiveSubmissionLookup {
 export interface IntakeSubmissionReconciliationStore {
   get(identity: Pick<IntakeSubmissionReconciliationIdentity, "principal" | "conversationId">):
     Promise<IntakeSubmissionReconciliationRecord | null>;
+  /** Enumerate due work only inside the caller's trusted tenant/principal scope. */
+  listDue(input: { principal: IntakePrincipal; now: string; limit: number }): Promise<IntakeSubmissionReconciliationIdentity[]>;
   claim(input: {
     identity: IntakeSubmissionReconciliationIdentity;
     workerId: string;

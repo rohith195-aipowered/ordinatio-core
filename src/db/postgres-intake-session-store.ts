@@ -274,6 +274,33 @@ export class PostgresIntakeSessionStore implements IntakeSessionStore {
       );
       const updatedRow = updated.rows[0];
       if (!updatedRow) throw new Error("Intake conversation disappeared during a locked command.");
+      if (input.nextStatus === "submission_pending" && input.command.type === "confirm_submission") {
+        const draftHash = input.command.payload.draftHash;
+        const objectiveId = input.submittedObjectiveId;
+        if (typeof draftHash !== "string" || !/^[0-9a-f]{64}$/.test(draftHash) ||
+            typeof objectiveId !== "string" || !objectiveId.trim()) {
+          throw new Error("A valid reviewed draft hash and objective identity are required to enqueue reconciliation.");
+        }
+        await client.query(
+          `INSERT INTO ordinatio_intake_submission_reconciliations
+           (tenant_id,principal_id,conversation_id,objective_id,confirmation_idempotency_key,confirmed_revision,draft_hash,status,attempt,created_at,updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'not_started',0,$8,$8)
+           ON CONFLICT (tenant_id,principal_id,conversation_id) DO NOTHING`,
+          [this.tenantId,input.principal.principalId,input.conversationId,objectiveId,
+            input.command.idempotencyKey,input.command.expectedRevision+1,draftHash,now],
+        );
+        const queued = await client.query<{objective_id:string;confirmation_idempotency_key:string;confirmed_revision:string|number;draft_hash:string}>(
+          `SELECT objective_id,confirmation_idempotency_key,confirmed_revision,draft_hash
+           FROM ordinatio_intake_submission_reconciliations
+           WHERE tenant_id=$1 AND principal_id=$2 AND conversation_id=$3 FOR UPDATE`,
+          [this.tenantId,input.principal.principalId,input.conversationId],
+        );
+        const row = queued.rows[0];
+        if (!row || row.objective_id !== objectiveId || row.confirmation_idempotency_key !== input.command.idempotencyKey ||
+            Number(row.confirmed_revision) !== input.command.expectedRevision+1 || row.draft_hash !== draftHash) {
+          throw new Error("Existing reconciliation work conflicts with the newly confirmed intake identity.");
+        }
+      }
       const result: IntakeStoreAppliedResult = {
         conversation: this.mapConversation(updatedRow),
         ...(turn ? { turn } : {}),
