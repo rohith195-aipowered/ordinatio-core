@@ -10,7 +10,7 @@ export interface ProductionExecutionWorkerOptions {
   /** Maximum runs claimed by one polling batch. */
   batchSize?: number;
   /** Receives execution/poll errors; an error never silently terminates the loop. */
-  onError(error: unknown): void | Promise<void>;
+  onError(error: unknown, workerId: string): void | Promise<void>;
 }
 
 /**
@@ -85,7 +85,7 @@ export class ProductionExecutionWorker {
         }
       } catch (error) {
         try {
-          await this.options.onError(error);
+          await this.options.onError(error, this.options.workerId);
         } catch {
           // An observability callback must not take down the durable worker loop.
         }
