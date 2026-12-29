@@ -17,7 +17,8 @@ describe("ProductionExecutionWorker", () => {
     });
     worker.start();
     await pause(10);
-    expect(executeNext).toHaveBeenCalledTimes(3);
+    // A batch of two must stop here and wait for the 100 ms poll interval.
+    expect(executeNext).toHaveBeenCalledTimes(2);
     await worker.stop();
     expect(worker.isRunning).toBe(false);
   });
