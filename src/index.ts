@@ -18,3 +18,5 @@ export * from "./db/postgres-intake-submission-reconciliation-store.js";
 export * from "./host/production-host-config.js";
 export * from "./host/production-host.js";
 export * from "./host/production-intake-workflow.js";
+
+export * from "./host/production-execution-worker.js";
