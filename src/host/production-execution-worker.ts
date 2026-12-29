@@ -1,8 +1,9 @@
 import type { RunRecord } from "../core/types.js";
+import type { ProductionHost } from "./production-host.js";
 
 export interface ProductionExecutionWorkerOptions {
   /** A started, tenant-scoped production host. Core remains the execution authority. */
-  host: Pick<{ executeNext(): Promise<RunRecord | null> }, "executeNext">;
+  production: Pick<ProductionHost, "host" | "config">;
   /** Unique, deployment-configured worker identity for operational attribution. */
   workerId: string;
   /** Delay between bounded polling batches. */
@@ -33,7 +34,7 @@ export class ProductionExecutionWorker {
     if (!options.workerId.trim() || options.workerId.length > 200) {
       throw new Error("A valid production execution worker identity is required.");
     }
-    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    if (options.production.config.workerId !== options.workerId) {\n      throw new Error("Worker identity must match the production host configuration.");\n    }\n    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.batchSize = options.batchSize ?? 5;
     if (!Number.isSafeInteger(this.pollIntervalMs) || this.pollIntervalMs < 100 || this.pollIntervalMs > 60000) {
       throw new Error("Production worker poll interval must be between 100 and 60000 milliseconds.");
@@ -79,7 +80,7 @@ export class ProductionExecutionWorker {
       let processed = 0;
       try {
         while (!this.stopping && processed < this.batchSize) {
-          const run = await this.options.host.executeNext();
+          const run = await this.options.production.host.executeNext();
           if (!run) break;
           processed += 1;
         }
