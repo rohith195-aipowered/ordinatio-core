@@ -35,7 +35,7 @@ describe("ProductionExecutionWorker", () => {
       return null;
     });
     const worker = new ProductionExecutionWorker({
-      host: { executeNext }, workerId: "worker-a", pollIntervalMs: 100, onError,
+      production: { host: { executeNext }, config: { workerId: "worker-a" } } as never, workerId: "worker-a", pollIntervalMs: 100, onError,
     });
     worker.start();
     await pause(120);
@@ -49,7 +49,7 @@ describe("ProductionExecutionWorker", () => {
     let finish!: () => void;
     const executeNext = vi.fn(() => new Promise<null>((resolve) => { finish = () => resolve(null); }));
     const worker = new ProductionExecutionWorker({
-      host: { executeNext }, workerId: "worker-a", pollIntervalMs: 100, onError: vi.fn(),
+      production: { host: { executeNext }, config: { workerId: "worker-a" } } as never, workerId: "worker-a", pollIntervalMs: 100, onError: vi.fn(),
     });
     worker.start();
     expect(() => worker.start()).toThrow(/already running/i);
@@ -62,7 +62,7 @@ describe("ProductionExecutionWorker", () => {
 
   it("validates worker identity, polling interval and batch bounds", () => {
     const production = { host: { executeNext: async () => null }, config: { workerId: "worker-a" } } as never;
-    expect(() => new ProductionExecutionWorker({ production, workerId: " ", onError: vi.fn() })).toThrow(/identity/i);
+    expect(() => new ProductionExecutionWorker({ production, workerId: " ", onError: vi.fn() })).toThrow(/identity/i);\n    expect(() => new ProductionExecutionWorker({ production, workerId: "worker-b", onError: vi.fn() })).toThrow(/match the production host/i);
     expect(() => new ProductionExecutionWorker({ production, workerId: "worker-a", pollIntervalMs: 99, onError: vi.fn() })).toThrow(/poll interval/i);
     expect(() => new ProductionExecutionWorker({ production, workerId: "worker-a", batchSize: 101, onError: vi.fn() })).toThrow(/batch size/i);
   });
