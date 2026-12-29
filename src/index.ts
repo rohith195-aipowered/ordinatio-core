@@ -20,3 +20,4 @@ export * from "./host/production-host.js";
 export * from "./host/production-intake-workflow.js";
 
 export * from "./host/production-execution-worker.js";
+export * from "./host/production-execution-monitor.js";
