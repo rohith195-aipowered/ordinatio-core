@@ -1,12 +1,15 @@
 import type { BudgetedIntelligenceModelGateway } from "../intelligence/model-gateway.js";
 import { GovernedObjectiveIntelligence } from "../intelligence/governed-objective-intelligence.js";
+import type { BusinessContextSelection } from "../core/business-context.js";
+import type { TenantContext } from "../core/tenant-identity.js";
+import type { ReadyForObjectiveInterpretation } from "../intelligence/intent-contracts.js";
 import { IntakeOrchestrator } from "../intelligence/intake-orchestrator.js";
 import { IntakeClarificationCommands } from "../intelligence/intake-clarification-commands.js";
 import { IntakeObjectiveReviewCommands } from "../intelligence/intake-objective-review-commands.js";
 import { IntakeSubmissionReconciliationRuntime } from "../intelligence/intake-submission-reconciliation-runtime.js";
 import { IntakeSubmissionReconciliationScheduler } from "../intelligence/intake-submission-reconciliation-scheduler.js";
 import type { IntakePrincipal } from "../intelligence/intake-contracts.js";
-import type { ProductionHost, ProductionHostStores } from "./production-host.js";
+import type { ProductionHost } from "./production-host.js";
 
 export interface ProductionIntakeWorkflow {
   intelligence: GovernedObjectiveIntelligence;
@@ -23,6 +26,15 @@ export interface CreateProductionIntakeWorkflowOptions {
   gateway: BudgetedIntelligenceModelGateway;
   /** Derived only from verified authentication middleware, never from a founder payload. */
   principal: IntakePrincipal;
+  /**
+   * Trusted application-owned fact selector. Required when Business Context is
+   * enabled; it receives verified host identity and the governed interpretation,
+   * never founder-supplied permissions or tenant authority.
+   */
+  selectContext?(input: {
+    identity: TenantContext;
+    interpretation: ReadyForObjectiveInterpretation;
+  }): Promise<BusinessContextSelection>;
   /** Must be unique among active worker processes. Defaults to the production host worker ID. */
   reconciliationWorkerId?: string;
   reconciliationBatchSize?: number;
@@ -30,7 +42,7 @@ export interface CreateProductionIntakeWorkflowOptions {
 
 /**
  * Connects durable founder intake to the host's governed objective planner,
- * exact specialist catalogue, and Core execution runtime.
+ * exact specialist catalogue, Business Context resolver, and Core execution runtime.
  *
  * This factory deliberately accepts a BudgetedIntelligenceModelGateway rather
  * than a raw model adapter: provider calls must pass through quota reservation,
@@ -53,6 +65,19 @@ export function createProductionIntakeWorkflow(
       stores.execution.tenantId !== principal.tenantId) {
     throw new Error("Production intake stores must all match the verified host tenant.");
   }
+  if (host.businessContextEnabled !== (stores.businessContext !== undefined)) {
+    throw new Error("Production Business Context host configuration and durable store must be enabled together.");
+  }
+  if (stores.businessContext && stores.businessContext.tenantId !== principal.tenantId) {
+    throw new Error("Production Business Context store must match the verified host tenant.");
+  }
+  if (host.businessContextEnabled && !options.selectContext) {
+    throw new Error("Production Business Context requires a trusted selectContext adapter.");
+  }
+  if (!host.businessContextEnabled && options.selectContext) {
+    throw new Error("A selectContext adapter cannot be configured while Business Context is disabled.");
+  }
+
   const workerId = options.reconciliationWorkerId ?? config.workerId;
   if (!workerId.trim() || workerId.length > 200) {
     throw new Error("A valid reconciliation worker identity is required.");
@@ -61,6 +86,7 @@ export function createProductionIntakeWorkflow(
   const intelligence = new GovernedObjectiveIntelligence({
     host,
     gateway: options.gateway,
+    ...(options.selectContext ? { selectContext: options.selectContext } : {}),
   });
   const intake = new IntakeOrchestrator({
     store: stores.intake,
