@@ -38,7 +38,7 @@ describe("ProductionExecutionWorker", () => {
       host: { executeNext }, workerId: "worker-a", pollIntervalMs: 100, onError,
     });
     worker.start();
-    await pause(10);
+    await pause(120);
     await worker.stop();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(executeNext.mock.calls.length).toBeGreaterThan(1);
