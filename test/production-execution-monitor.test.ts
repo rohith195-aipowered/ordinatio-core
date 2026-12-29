@@ -47,7 +47,7 @@ describe("ProductionExecutionMonitor", () => {
       tenantId: "tenant-a", runId: "run-a", objectiveId: "objective-a",
       status: "running", progressPercent: 33,
       steps: { total: 3, succeeded: 1, running: 1, pending: 1 },
-      stepProgress: [{ stepId: "step-1", status: "succeeded", attempt: 1 }, { stepId: "step-2", status: "running", attempt: 2 }],
+      stepProgress: [{ stepId: "step-1", status: "succeeded", attempt: 1 }, { stepId: "step-2", status: "running", attempt: 2 }, { stepId: "step-3", status: "pending", attempt: 1 }],
       recovery: { state: "not_required", automaticRetry: false },
       journal: { lastEventSequence: 7, lastEventId: "event-7" },
     });
