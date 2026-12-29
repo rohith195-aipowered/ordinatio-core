@@ -62,7 +62,8 @@ describe("ProductionExecutionWorker", () => {
 
   it("validates worker identity, polling interval and batch bounds", () => {
     const production = { host: { executeNext: async () => null }, config: { workerId: "worker-a" } } as never;
-    expect(() => new ProductionExecutionWorker({ production, workerId: " ", onError: vi.fn() })).toThrow(/identity/i);\n    expect(() => new ProductionExecutionWorker({ production, workerId: "worker-b", onError: vi.fn() })).toThrow(/match the production host/i);
+    expect(() => new ProductionExecutionWorker({ production, workerId: " ", onError: vi.fn() })).toThrow(/identity/i);
+    expect(() => new ProductionExecutionWorker({ production, workerId: "worker-b", onError: vi.fn() })).toThrow(/match the production host/i);
     expect(() => new ProductionExecutionWorker({ production, workerId: "worker-a", pollIntervalMs: 99, onError: vi.fn() })).toThrow(/poll interval/i);
     expect(() => new ProductionExecutionWorker({ production, workerId: "worker-a", batchSize: 101, onError: vi.fn() })).toThrow(/batch size/i);
   });
