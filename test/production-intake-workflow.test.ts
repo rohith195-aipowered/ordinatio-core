@@ -11,6 +11,7 @@ function fixture() {
     intake: { tenantId: "tenant-a" },
     intakeReconciliation: { tenantId: "tenant-a" },
     execution: { tenantId: "tenant-a" },
+    businessContext: undefined as { tenantId: string } | undefined,
   };
   const production = {
     host,
@@ -108,7 +109,7 @@ describe("GAP-015D production Business Context integration", () => {
       expect(identity).toEqual({ tenantId: "tenant-a", principalId: "founder-a" });
       return { factIds: ["fact-1"] };
     });
-    const invoke = vi.fn(async (_identity: unknown, operation: string) => ({
+    const invoke = vi.fn(async (_identity: unknown, operation: string, _payload: unknown) => ({
       output: operation === "compose_objective"
         ? { description: "Validate a cleaning service launch.", successCriteria: ["Validate service area"] }
         : { schemaVersion: 1, objectiveId: "objective-1", rationale: "test", tasks: [] },
