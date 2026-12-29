@@ -34,7 +34,10 @@ export class ProductionExecutionWorker {
     if (!options.workerId.trim() || options.workerId.length > 200) {
       throw new Error("A valid production execution worker identity is required.");
     }
-    if (options.production.config.workerId !== options.workerId) {\n      throw new Error("Worker identity must match the production host configuration.");\n    }\n    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    if (options.production.config.workerId !== options.workerId) {
+      throw new Error("Worker identity must match the production host configuration.");
+    }
+    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.batchSize = options.batchSize ?? 5;
     if (!Number.isSafeInteger(this.pollIntervalMs) || this.pollIntervalMs < 100 || this.pollIntervalMs > 60000) {
       throw new Error("Production worker poll interval must be between 100 and 60000 milliseconds.");
