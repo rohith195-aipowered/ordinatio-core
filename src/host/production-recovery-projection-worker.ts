@@ -25,8 +25,8 @@ export class ProductionRecoveryProjectionWorker {
   private wake: (() => void) | null = null;
 
   constructor(private readonly options: ProductionRecoveryProjectionWorkerOptions) {
-    if (!options.workerId.trim() || options.outbox.tenantId !== options.projections.tenantId) {
-      throw new Error("Projection worker requires a worker identity and matching tenant-bound stores.");
+    if (!options.workerId.trim() || !options.projections.tenantId.trim()) {
+      throw new Error("Projection worker requires a worker identity and tenant-bound projection store.");
     }
     this.batchSize = options.batchSize ?? 50;
     this.leaseMs = options.leaseMs ?? 30_000;
@@ -47,6 +47,10 @@ export class ProductionRecoveryProjectionWorker {
     const claims = await this.options.outbox.claimOutboxBatch(this.options.workerId, this.batchSize, this.leaseMs);
     let acknowledged = 0;
     for (const claim of claims) {
+      if (claim.tenantId !== this.options.projections.tenantId) {
+        await this.report(new Error("Outbox claim tenant does not match the recovery projection tenant."));
+        continue;
+      }
       try {
         // applyOutboxClaim commits its projection transaction before this returns.
         await this.options.projections.applyOutboxClaim(claim);
