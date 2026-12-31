@@ -21,3 +21,6 @@ export * from "./host/production-intake-workflow.js";
 
 export * from "./host/production-execution-worker.js";
 export * from "./host/production-execution-monitor.js";
+
+export * from "./host/production-recovery-projection-worker.js";
+export * from "./host/production-runtime-service.js";
