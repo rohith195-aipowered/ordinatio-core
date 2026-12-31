@@ -117,10 +117,11 @@ export class ProductionExecutionMonitor {
     if (run.objective.tenantId !== this.tenantId) {
       throw new Error("Persisted run tenant does not match the production monitor tenant.");
     }
-    const [page, checkpoint] = await Promise.all([
-      this.execution.listEventsPage(runId, afterSequence, limit),
-      this.execution.getJournalCheckpoint(runId),
-    ]);
+    const page = await this.execution.listEventsPage(runId, afterSequence, limit);
+    const checkpoint = await this.execution.getJournalCheckpoint(runId);
+    if (afterSequence > checkpoint.sequence) {
+      throw new Error("Event cursor cannot be ahead of the durable journal checkpoint.");
+    }
     return {
       runId,
       events: page.events.map(toSafeEvent),
