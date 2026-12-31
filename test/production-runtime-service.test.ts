@@ -20,7 +20,12 @@ function runtimeFixture(overrides: {
   const executeNext = vi.fn().mockResolvedValue(null);
   const production = {
     host: { context: { tenantId, principalId: hostPrincipalId }, executeNext },
-    stores: {\n      intake: { tenantId }, intakeReconciliation: { tenantId },\n      outbox: { tenantId, claimOutboxBatch: vi.fn().mockResolvedValue([]) },\n      recoveryProjections: { tenantId, evaluateEscalations: vi.fn().mockResolvedValue(0) },\n    },
+    stores: {
+      intake: { tenantId },
+      intakeReconciliation: { tenantId },
+      outbox: { tenantId, claimOutboxBatch: vi.fn().mockResolvedValue([]) },
+      recoveryProjections: { tenantId, evaluateEscalations: vi.fn().mockResolvedValue(0) },
+    },
     config: { workerId: "runtime-worker" },
     close,
   } as unknown as ProductionHost;
