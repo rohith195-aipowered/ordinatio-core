@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { MemoryExecutionStore } from "../src/core/memory-execution-store.js";
+import { MemoryBusinessContextStore } from "../src/core/memory-business-context-store.js";
 import { StaticPolicyEngine } from "../src/core/policy.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import {
   ResearchIntelligenceEmployee,
   RESEARCH_SPECIALIST_CONTRACT,
+  synthesizeResearchIntelligence,
 } from "../src/intelligence/research-employee.js";
 import {
   createResearchCapability,
@@ -24,8 +26,10 @@ const request = {
   maxSources: 3,
 };
 
-function createEmployee(enabled = true) {
-  const research = vi.fn(async () => ({
+function createEmployee(enabled = true, failResearch = false) {
+  const research = vi.fn(async (_request) => {
+    if (failResearch) throw new Error("Provider timeout.");
+    return ({
     summary: "Available sources describe premium residential service providers and recurring customer needs.",
     findings: [{
       question: request.questions[0]!,
@@ -48,15 +52,19 @@ function createEmployee(enabled = true) {
     limitations: ["The source is provider-authored and does not independently establish customer demand."],
     completedAt: "2026-12-31T06:00:01.000Z",
     usage: { costMicros: 0 },
-  }));
+  });
+  });
   const provider: ResearchProvider = { providerId: "test-research", research };
   const capability = createResearchCapability(provider, { maxCostMicros: 0 });
   const store = new MemoryExecutionStore();
+  const businessContextStore = new MemoryBusinessContextStore("tenant-1");
   const host = createReferenceHost({
     identity: { subject: "founder-1", tenantIds: ["tenant-1"] },
     tenantId: "tenant-1",
     workerId: "research-worker",
     createStore: () => store,
+    businessContextStore,
+    businessContextPermissions: async () => [],
     capabilities: [capability],
     specialistCatalogue: new SpecialistCatalogue("1.0.0", [RESEARCH_SPECIALIST_DEFINITION]),
     enabledSpecialists: enabled
@@ -96,7 +104,7 @@ function createEmployee(enabled = true) {
     },
     authorizeOperator: async () => true,
   });
-  return { employee: new ResearchIntelligenceEmployee(host), host, research };
+  return { employee: new ResearchIntelligenceEmployee(host), host, research, businessContextStore };
 }
 
 describe("GAP-017 Research and Intelligence Employee", () => {
@@ -123,6 +131,11 @@ describe("GAP-017 Research and Intelligence Employee", () => {
     }]);
     expect(result.catalogueVersion).toBe("1.0.0");
     expect(result.run.steps[0]?.result?.output.providerId).toBe("test-research");
+    expect(result.intelligence?.findings).toHaveLength(2);
+    expect(result.intelligence?.evidenceQuality.evidenceCoverage).toBe("thin");
+    expect(result.intelligence?.findings[0]?.sourceIds).toEqual(["source-1"]);
+    expect(result.businessContext).toBeNull();
+    expect(result.failure).toBeNull();
     expect(research).toHaveBeenCalledOnce();
   });
 
@@ -140,6 +153,67 @@ describe("GAP-017 Research and Intelligence Employee", () => {
     })).rejects.toThrow(/not enabled for this tenant/);
 
     expect(research).not.toHaveBeenCalled();
+  });
+
+
+  it("binds verified tenant Business Context to the run and research query", async () => {
+    const { employee, host, businessContextStore, research } = createEmployee();
+    await host.start();
+    const fact = await businessContextStore.createFact({
+      entityType: "company",
+      entityId: "ordinatio",
+      key: "target_market",
+      value: "B2B service businesses in India",
+      source: { type: "user", reference: "founder-provided" },
+      status: "verified",
+      recordedBy: "founder-1",
+    });
+
+    const result = await employee.run({
+      objective: {
+        id: "context-aware-research",
+        description: "Research the market relevant to the company context.",
+        successCriteria: ["Source-backed research returned."],
+      },
+      research: request,
+      businessContextSelection: { factIds: [fact.id] },
+    });
+
+    expect(result.businessContext?.factCount).toBe(1);
+    expect(result.run.objective.businessContext?.facts[0]?.id).toBe(fact.id);
+    expect(research.mock.calls[0]?.[0].query).toContain("B2B service businesses in India");
+  });
+
+  it("reports provider failure without inventing retries or completion", async () => {
+    const { employee, host, research } = createEmployee(true, true);
+    await host.start();
+
+    const result = await employee.run({
+      objective: {
+        id: "provider-failure",
+        description: "Research a market despite provider failure.",
+        successCriteria: ["Source-backed research returned."],
+      },
+      research: request,
+    });
+
+    expect(result.run.status).toBe("failed");
+    expect(result.intelligence).toBeNull();
+    expect(result.failure?.state).toBe("failed");
+    expect(result.failure?.requiresOperatorEscalation).toBe(true);
+    expect(research).toHaveBeenCalledOnce();
+  });
+
+  it("synthesis rejects findings whose source register is incomplete", () => {
+    expect(() => synthesizeResearchIntelligence({
+      schemaVersion: 2,
+      summary: "Summary",
+      findings: [{ question: "Q?", claim: "Claim", supportingSourceIds: ["missing"] }],
+      sources: [],
+      unansweredQuestions: [],
+      limitations: [],
+      quality: { findingAssessments: [] },
+    })).toThrow(/missing source/);
   });
 
   it("rejects objectives without explicit success criteria before planning", async () => {
