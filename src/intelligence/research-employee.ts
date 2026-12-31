@@ -48,7 +48,7 @@ export const RESEARCH_SPECIALIST_CONTRACT = Object.freeze<SpecialistContract>({
   },
   failureHandling: {
     supportedStates: ["needs_clarification", "blocked", "failed", "partially_completed"],
-    escalationRequiredFor: ["blocked", "failed"],
+    escalationRequiredFor: ["blocked", "failed", "partially_completed"],
   },
 });
 
