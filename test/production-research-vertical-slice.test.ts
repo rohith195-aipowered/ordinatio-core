@@ -11,7 +11,7 @@ import { RESEARCH_SPECIALIST_CONTRACT, ResearchIntelligenceEmployee, synthesizeR
 import { RESEARCH_SPECIALIST_DEFINITION } from "../src/intelligence/research-specialist.js";
 import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
 
-class TestIntakeStore implements IntakeSessionStore {
+class TestIntakeStore implements IntakeSessionStore {\n  constructor(readonly tenantId: string) {}
   private readonly conversations = new Map<string, IntakeConversation>();
   private readonly snapshots = new Map<string, IntakeSnapshot>();
   private readonly turns = new Map<string, IntakeTurn[]>();
@@ -96,7 +96,7 @@ describe("GAP-018 production-composed founder-to-research vertical slice", () =>
     const principalId = "gap018-founder";
     const principal = { tenantId, principalId };
     const execution = new MemoryExecutionStore(tenantId);
-    const intake = new TestIntakeStore();
+    const intake = new TestIntakeStore(tenantId);
     const researchRequest = {
       query: "Premium home services market in Hyderabad",
       questions: ["What customer needs are emphasized by available sources?"],
