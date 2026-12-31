@@ -33,7 +33,7 @@ export class ProductionRuntimeService {
         principal.principalId !== production.host.context.principalId) {
       throw new Error("Runtime service principal must match the verified production host identity.");
     }
-    if (options.workflow.intake.tenantId !== principal.tenantId) {
+    if (production.stores.intake.tenantId !== principal.tenantId) {
       throw new Error("Runtime service intake workflow must match the verified tenant.");
     }
     const interval = options.reconciliationIntervalMs ?? 5_000;
