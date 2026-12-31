@@ -1,0 +1,74 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ProductionRuntimeService } from "../src/host/production-runtime-service.js";
+import type { ProductionHost } from "../src/host/production-host.js";
+import type { ProductionIntakeWorkflow } from "../src/host/production-intake-workflow.js";
+
+function runtimeFixture(overrides: {
+  tenantId?: string;
+  principalId?: string;
+  runOnce?: ReturnType<typeof vi.fn>;
+  onError?: ReturnType<typeof vi.fn>;
+} = {}) {
+  const tenantId = overrides.tenantId ?? "tenant-a";
+  const principalId = overrides.principalId ?? "founder-a";
+  const runOnce = overrides.runOnce ?? vi.fn().mockResolvedValue({
+    discovered: 0, processed: 0, submitted: 0, retryScheduled: 0, unknown: 0, conflicts: 0, idle: 0,
+  });
+  const onError = overrides.onError ?? vi.fn();
+  const close = vi.fn().mockResolvedValue(undefined);
+  const production = {
+    host: { context: { tenantId, principalId }, executeNext: vi.fn().mockResolvedValue(null) },
+    stores: { intake: { tenantId }, intakeReconciliation: { tenantId } },
+    config: { workerId: "runtime-worker" },
+    close,
+  } as unknown as ProductionHost;
+  const workflow = { scheduler: { runOnce } } as unknown as ProductionIntakeWorkflow;
+  const principal = { tenantId, principalId };
+  return {
+    service: new ProductionRuntimeService({
+      production, workflow, principal,
+      reconciliationIntervalMs: 250,
+      pollIntervalMs: 1000,
+      onError,
+    }),
+    runOnce, onError, close,
+  };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe("ProductionRuntimeService", () => {
+  it("rejects a principal that does not match the verified production host identity", () => {
+    expect(() => runtimeFixture({ principalId: "other-founder" })).toThrow(/verified production host identity/i);
+  });
+
+  it("runs reconciliation on a bounded cadence and closes resources after graceful stop", async () => {
+    vi.useFakeTimers();
+    const fixture = runtimeFixture();
+    fixture.service.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.runOnce).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fixture.runOnce).toHaveBeenCalledTimes(2);
+    await fixture.service.stop();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(fixture.service["isRunning" as never]).toBeUndefined();
+  });
+
+  it("reports reconciliation failures and continues scheduling later ticks", async () => {
+    vi.useFakeTimers();
+    const runOnce = vi.fn()
+      .mockRejectedValueOnce(new Error("temporary database failure"))
+      .mockResolvedValue({
+        discovered: 0, processed: 0, submitted: 0, retryScheduled: 0, unknown: 0, conflicts: 0, idle: 0,
+      });
+    const fixture = runtimeFixture({ runOnce });
+    fixture.service.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.onError).toHaveBeenCalledWith(expect.any(Error), "intake_reconciliation");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(runOnce).toHaveBeenCalledTimes(2);
+    await fixture.service.stop();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  });
+});
