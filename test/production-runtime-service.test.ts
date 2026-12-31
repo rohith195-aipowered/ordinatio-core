@@ -17,8 +17,9 @@ function runtimeFixture(overrides: {
   });
   const onError = overrides.onError ?? vi.fn();
   const close = vi.fn().mockResolvedValue(undefined);
+  const executeNext = vi.fn().mockResolvedValue(null);
   const production = {
-    host: { context: { tenantId, principalId: hostPrincipalId }, executeNext: vi.fn().mockResolvedValue(null) },
+    host: { context: { tenantId, principalId: hostPrincipalId }, executeNext },
     stores: { intake: { tenantId }, intakeReconciliation: { tenantId } },
     config: { workerId: "runtime-worker" },
     close,
@@ -32,7 +33,7 @@ function runtimeFixture(overrides: {
       pollIntervalMs: 1000,
       onError,
     }),
-    runOnce, onError, close,
+    runOnce, onError, close, executeNext,
   };
 }
 
@@ -90,7 +91,6 @@ describe("ProductionRuntimeService", () => {
       return { discovered: 0, processed: 0, submitted: 0, retryScheduled: 0, unknown: 0, conflicts: 0, idle: 0 };
     });
     const fixture = runtimeFixture({ runOnce });
-    const executeNext = (fixture as any).service;
     fixture.service.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(runOnce).toHaveBeenCalledTimes(1);
@@ -100,6 +100,6 @@ describe("ProductionRuntimeService", () => {
     await vi.advanceTimersByTimeAsync(0);
     await fixture.service.stop();
     expect(fixture.close).toHaveBeenCalledTimes(1);
-    expect(executeNext).toBeTruthy();
+    expect(fixture.executeNext).toHaveBeenCalled();
   });
 });
