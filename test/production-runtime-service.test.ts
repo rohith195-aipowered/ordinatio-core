@@ -85,10 +85,6 @@ describe("ProductionRuntimeService", () => {
   });
 
   it("rejects recovery stores that are not bound to the verified tenant", () => {
-    const tenantMismatch = runtimeFixture();
-    const mismatchedProduction = {
-      ...((tenantMismatch as unknown as { service: ProductionRuntimeService }).service as unknown as { options?: unknown }),
-    };
     expect(() => new ProductionRuntimeService({
       production: {
         host: { context: { tenantId: "tenant-a", principalId: "founder-a" } },
@@ -105,7 +101,6 @@ describe("ProductionRuntimeService", () => {
       principal: { tenantId: "tenant-a", principalId: "founder-a" },
       onError: vi.fn(),
     })).toThrow(/stores must match the verified tenant/i);
-    expect(mismatchedProduction).toBeDefined();
   });
 
   it("reports escalation failures and continues evaluating on later ticks", async () => {
