@@ -17,3 +17,5 @@ export * from "./intake-submission-reconciliation-contracts.js";
 export * from "./intake-submission-reconciliation-worker.js";
 export * from "./intake-submission-reconciliation-runtime.js";
 export * from "./intake-submission-reconciliation-scheduler.js";
+export * from "./specialist-contract.js";
+export * from "./specialist-registry.js";

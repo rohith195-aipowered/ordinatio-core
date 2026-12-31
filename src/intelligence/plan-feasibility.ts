@@ -12,6 +12,7 @@ import {
   validateSpecialistEnablement,
   type SpecialistIdentity,
 } from "./specialist-catalogue.js";
+import type { SpecialistRegistry } from "./specialist-registry.js";
 
 const MAX_PROPOSAL_BYTES = 256 * 1024;
 const MAX_TEXT_ITEMS = 50;
