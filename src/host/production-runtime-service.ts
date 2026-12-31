@@ -9,7 +9,6 @@ export interface ProductionRuntimeServiceOptions {
   /** Must be derived from the same verified authentication context as the production host. */
   principal: IntakePrincipal;
   reconciliationIntervalMs?: number;
-  reconciliationBatchSize?: number;
   pollIntervalMs?: number;
   executionBatchSize?: number;
   onError(error: unknown, component: "execution_worker" | "intake_reconciliation"): void | Promise<void>;
@@ -33,8 +32,9 @@ export class ProductionRuntimeService {
         principal.principalId !== production.host.context.principalId) {
       throw new Error("Runtime service principal must match the verified production host identity.");
     }
-    if (production.stores.intake.tenantId !== principal.tenantId) {
-      throw new Error("Runtime service intake workflow must match the verified tenant.");
+    if (production.stores.intake.tenantId !== principal.tenantId ||
+        production.stores.intakeReconciliation.tenantId !== principal.tenantId) {
+      throw new Error("Runtime service intake and reconciliation stores must match the verified tenant.");
     }
     const interval = options.reconciliationIntervalMs ?? 5_000;
     if (!Number.isSafeInteger(interval) || interval < 250 || interval > 300_000) {
@@ -51,9 +51,9 @@ export class ProductionRuntimeService {
 
   start(): void {
     if (this.started) throw new Error("Production runtime service is already started.");
-    this.started = true;
     this.stopping = false;
     this.worker.start();
+    this.started = true;
     this.scheduleReconciliation(0);
   }
 
@@ -62,10 +62,20 @@ export class ProductionRuntimeService {
     this.stopping = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    await this.worker.stop();
-    if (this.reconciliationLoop) await this.reconciliationLoop;
-    await this.options.production.close();
-    this.started = false;
+    let stopError: unknown;
+    try {
+      await this.worker.stop();
+      if (this.reconciliationLoop) await this.reconciliationLoop;
+    } catch (error) {
+      stopError = error;
+    } finally {
+      try {
+        await this.options.production.close();
+      } finally {
+        this.started = false;
+      }
+    }
+    if (stopError) throw stopError;
   }
 
   private scheduleReconciliation(delay: number): void {
