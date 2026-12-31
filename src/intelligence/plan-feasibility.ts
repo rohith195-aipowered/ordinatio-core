@@ -178,6 +178,8 @@ export function assessIntelligencePlanFeasibility(input: {
   catalogue: SpecialistCatalogue;
   capabilityRegistry: CapabilityRegistry;
   enabledSpecialists: readonly SpecialistIdentity[];
+  /** Optional GAP-016 registry enforces the specialist contract as well as catalogue binding. */
+  specialistRegistry?: SpecialistRegistry;
   /** Exact objective success criteria that the task graph must cover. */
   expectedCriteria?: readonly string[];
 }): FeasibleIntelligencePlan {
@@ -218,6 +220,13 @@ export function assessIntelligencePlanFeasibility(input: {
     if (!specialist.capabilityBindings.some((binding) =>
       binding.capabilityId === task.capabilityId && binding.capabilityVersion === task.capabilityVersion)) {
       throw new Error(`Specialist ${identity} is not bound to capability ${task.capabilityId}@${task.capabilityVersion}.`);
+    }
+    if (input.specialistRegistry) {
+      input.specialistRegistry.resolveCapability(
+        { specialistId: specialist.id, specialistVersion: specialist.version },
+        task.capabilityId,
+        task.capabilityVersion,
+      );
     }
     const capability = input.capabilityRegistry.resolve(task.capabilityId, task.capabilityVersion);
     input.capabilityRegistry.validateInput(capability, task.input);
