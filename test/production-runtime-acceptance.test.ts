@@ -94,7 +94,7 @@ describe("GAP-015F production runtime acceptance", () => {
 
   it("does not allow a host to be composed for an unverified tenant", async () => {
     const store = new MemoryExecutionStore("acceptance-tenant");
-    const host = createReferenceHost({
+    expect(() => createReferenceHost({
       identity: { subject: "acceptance-founder", tenantIds: ["acceptance-tenant"] },
       tenantId: "other-tenant", workerId: "acceptance-worker", createStore: () => store,
       capabilities: [], planner: { async createPlan() { throw new Error("planner should not run"); } },
@@ -102,7 +102,6 @@ describe("GAP-015F production runtime acceptance", () => {
       policyEngine: new StaticPolicyEngine([]),
       approvalGate: { async requestApproval() { return false; } },
       authorizeOperator: async () => true,
-    });
-    await expect(host.start()).rejects.toThrow(/not a member/i);
+    })).toThrow(/not a member/i);
   });
 });
