@@ -8,15 +8,18 @@ const claim: ExecutionOutboxClaim = {
   event: {
     id: "event-1", runId: "run-1", sequence: 1, type: "run.created",
     occurredAt: "2027-01-01T00:00:00.000Z", recordedAt: "2027-01-01T00:00:00.000Z",
-    schemaVersion: 1, actor: { type: "system" }, subject: { type: "run", id: "run-1" },
+    schemaVersion: 1, actor: { type: "runtime" }, subject: { type: "run", id: "run-1" },
   },
   workerId: "worker-a", leaseExpiresAt: "2027-01-01T00:01:00.000Z", claimGeneration: "1",
 };
 
-function setup(apply: () => Promise<"applied" | "duplicate">) {
+function setup(
+  apply: () => Promise<"applied" | "duplicate">,
+  claims: ExecutionOutboxClaim[] = [claim],
+  projectionTenant = "tenant-a",
+) {
   const outbox = {
-    tenantId: "tenant-a",
-    claimOutboxBatch: vi.fn(async () => [claim]),
+    claimOutboxBatch: vi.fn(async () => claims),
     acknowledgeOutbox: vi.fn(async () => true),
     retryOutbox: vi.fn(async () => true),
   } as unknown as ExecutionOutboxStore & {
@@ -25,7 +28,7 @@ function setup(apply: () => Promise<"applied" | "duplicate">) {
     retryOutbox: ReturnType<typeof vi.fn>;
   };
   const projections = {
-    tenantId: "tenant-a",
+    tenantId: projectionTenant,
     applyOutboxClaim: vi.fn(apply),
   } as unknown as RecoveryProjectionStore & { applyOutboxClaim: ReturnType<typeof vi.fn> };
   const onError = vi.fn();
@@ -58,17 +61,19 @@ describe("ProductionRecoveryProjectionWorker", () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
-  it("rejects mismatched tenant stores during construction", () => {
-    expect(() => new ProductionRecoveryProjectionWorker({
-      outbox: { tenantId: "tenant-a" } as ExecutionOutboxStore,
-      projections: { tenantId: "tenant-b" } as RecoveryProjectionStore,
-      workerId: "worker-a", onError: vi.fn(),
-    })).toThrow(/matching tenant-bound stores/);
+  it("rejects a claim from another tenant without applying or acknowledging it", async () => {
+    const foreignClaim = { ...claim, tenantId: "tenant-b" };
+    const { worker, outbox, projections, onError } = setup(async () => "applied", [foreignClaim]);
+    await expect(worker.processBatch()).resolves.toBe(0);
+    expect(projections.applyOutboxClaim).not.toHaveBeenCalled();
+    expect(outbox.acknowledgeOutbox).not.toHaveBeenCalled();
+    expect(outbox.retryOutbox).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
   });
 
   it("enforces bounded worker configuration", () => {
     expect(() => new ProductionRecoveryProjectionWorker({
-      outbox: { tenantId: "tenant-a" } as ExecutionOutboxStore,
+      outbox: {} as ExecutionOutboxStore,
       projections: { tenantId: "tenant-a" } as RecoveryProjectionStore,
       workerId: "worker-a", batchSize: 501, onError: vi.fn(),
     })).toThrow(/Invalid recovery projection worker limits/);
