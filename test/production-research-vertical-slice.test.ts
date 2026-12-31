@@ -7,11 +7,12 @@ import { createProductionIntakeWorkflow } from "../src/host/production-intake-wo
 import type { IntakeConversation, IntakePrincipal, IntakeSessionStore, IntakeSnapshot, IntakeTurn } from "../src/intelligence/intake-contracts.js";
 import { createResearchCapability, RESEARCH_CAPABILITY_ID, RESEARCH_CAPABILITY_VERSION } from "../src/intelligence/research-specialist.js";
 import type { ResearchProvider } from "../src/intelligence/research-specialist.js";
-import { RESEARCH_SPECIALIST_CONTRACT, ResearchIntelligenceEmployee, synthesizeResearchIntelligence } from "../src/intelligence/research-employee.js";
+import { RESEARCH_SPECIALIST_CONTRACT, synthesizeResearchIntelligence } from "../src/intelligence/research-employee.js";
 import { RESEARCH_SPECIALIST_DEFINITION } from "../src/intelligence/research-specialist.js";
 import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
 
-class TestIntakeStore implements IntakeSessionStore {\n  constructor(readonly tenantId: string) {}
+class TestIntakeStore implements IntakeSessionStore {
+  constructor(readonly tenantId: string) {}
   private readonly conversations = new Map<string, IntakeConversation>();
   private readonly snapshots = new Map<string, IntakeSnapshot>();
   private readonly turns = new Map<string, IntakeTurn[]>();
