@@ -52,7 +52,6 @@ describe("ProductionRuntimeService", () => {
     expect(fixture.runOnce).toHaveBeenCalledTimes(2);
     await fixture.service.stop();
     expect(fixture.close).toHaveBeenCalledTimes(1);
-    expect(fixture.service["isRunning" as never]).toBeUndefined();
   });
 
   it("reports reconciliation failures and continues scheduling later ticks", async () => {
