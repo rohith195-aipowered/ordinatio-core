@@ -7,7 +7,7 @@ import {
 } from "./research-specialist.js";
 import type { SpecialistContract } from "./specialist-contract.js";
 
-export const RESEARCH_SPECIALIST_CONTRACT: SpecialistContract = Object.freeze({
+export const RESEARCH_SPECIALIST_CONTRACT = Object.freeze<SpecialistContract>({
   schemaVersion: 1,
   specialistId: "research",
   specialistVersion: "1.1.0",
