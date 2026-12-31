@@ -7,7 +7,7 @@ import { validateSpecialistContract, type SpecialistContract } from "./specialis
 export interface RegisteredSpecialist {
   definition: SpecialistDefinition;
   contract: SpecialistContract;
-  capabilities: Array<{
+  capabilities: ReadonlyArray<{
     id: string;
     version: string;
     description: string;
