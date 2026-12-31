@@ -98,9 +98,20 @@ export async function startProductionHost(options: StartProductionHostOptions): 
     const {
       env: _env,
       poolFactory: _poolFactory,
-      enableBusinessContext: _enableBusinessContext,\n      intelligenceModel: _intelligenceModel,
+      enableBusinessContext: _enableBusinessContext,
+      intelligenceModel: _intelligenceModel,
       ...referenceOptions
     } = options;
+
+    const intelligence = options.intelligenceModel
+      ? createProductionIntelligence({
+          pool,
+          tenantId,
+          adapter: options.intelligenceModel.adapter,
+          resolvePolicy: options.intelligenceModel.resolvePolicy,
+          env: options.env ?? process.env,
+        })
+      : undefined;
 
     const host = createReferenceHost({
       ...referenceOptions,
@@ -126,8 +137,10 @@ export async function startProductionHost(options: StartProductionHostOptions): 
         evidence,
         intake,
         intakeReconciliation,
-        ...(businessContext ? { businessContext } : {}),\n        ...(intelligence ? { intelligenceUsage: intelligence.usageStore } : {}),
+        ...(businessContext ? { businessContext } : {}),
+        ...(intelligence ? { intelligenceUsage: intelligence.usageStore } : {}),
       },
+      ...(intelligence ? { gateway: intelligence.gateway } : {}),
       close,
     };
   } catch (error) {
