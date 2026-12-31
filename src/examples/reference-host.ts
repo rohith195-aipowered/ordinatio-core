@@ -29,6 +29,8 @@ import type {
 import { CapabilityRegistry } from "../core/capability-registry.js";
 import { assessIntelligencePlanFeasibility } from "../intelligence/plan-feasibility.js";
 import { validateSpecialistEnablement, type SpecialistCatalogue, type SpecialistIdentity } from "../intelligence/specialist-catalogue.js";
+import { SpecialistRegistry } from "../intelligence/specialist-registry.js";
+import type { SpecialistContract } from "../intelligence/specialist-contract.js";
 import type { FeasibleIntelligencePlan } from "../intelligence/plan-feasibility.js";
 import { WorkerRuntime } from "../core/worker-runtime.js";
 import type { SagaRecoveryOutcome } from "../core/recovery.js";
@@ -66,6 +68,8 @@ export interface ReferenceHostOptions {
   specialistCatalogue?: SpecialistCatalogue;
   /** Trusted tenant enablement overlay; never model supplied. */
   enabledSpecialists?: readonly SpecialistIdentity[];
+  /** Optional GAP-016 contracts; when supplied, every catalogue identity must have one. */
+  specialistContracts?: readonly SpecialistContract[];
   planner: Planner;
   evaluator: Evaluator;
   policyEngine: PolicyEngine;
@@ -123,6 +127,9 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   if ((options.specialistCatalogue === undefined) !== (options.enabledSpecialists === undefined)) {
     throw new Error("Specialist catalogue and trusted enabled-specialist overlay must be configured together.");
   }
+  if (options.specialistContracts && (!options.specialistCatalogue || !options.enabledSpecialists)) {
+    throw new Error("Specialist contracts require a specialist catalogue and trusted tenant enablement overlay.");
+  }
   // Capture and freeze trusted enablement at host construction; callers cannot mutate
   // the tenant's specialist authorization overlay after validation.
   const specialistCatalogue = options.specialistCatalogue;
@@ -137,6 +144,14 @@ export function createReferenceHost(options: ReferenceHostOptions) {
   }
   const businessContextEnabled = options.businessContextStore !== undefined;
   const registry = new CapabilityRegistry(options.capabilities);
+  const specialistRegistry = options.specialistContracts && specialistCatalogue && enabledSpecialists
+    ? new SpecialistRegistry({
+        catalogue: specialistCatalogue,
+        capabilityRegistry: registry,
+        contracts: options.specialistContracts,
+        enabledSpecialists,
+      })
+    : undefined;
   const businessContextResolver = options.businessContextStore
     ? new BusinessContextResolver(options.businessContextStore)
     : undefined;
@@ -244,6 +259,7 @@ export function createReferenceHost(options: ReferenceHostOptions) {
         catalogue: specialistCatalogue,
         capabilityRegistry: registry,
         enabledSpecialists,
+        ...(specialistRegistry ? { specialistRegistry } : {}),
         ...(expectedCriteria ? { expectedCriteria } : {}),
       });
     },
