@@ -80,4 +80,26 @@ describe("ProductionRuntimeService", () => {
     expect(() => fixture.service.start()).toThrow(/cannot be restarted/i);
     expect(fixture.close).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps reconciliation single-flight while the execution worker continues polling", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const runOnce = vi.fn(async () => {
+      await gate;
+      return { discovered: 0, processed: 0, submitted: 0, retryScheduled: 0, unknown: 0, conflicts: 0, idle: 0 };
+    });
+    const fixture = runtimeFixture({ runOnce });
+    const executeNext = (fixture as any).service;
+    fixture.service.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runOnce).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(runOnce).toHaveBeenCalledTimes(1);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    await fixture.service.stop();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(executeNext).toBeTruthy();
+  });
 });
