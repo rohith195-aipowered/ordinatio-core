@@ -11,6 +11,9 @@ import { PostgresCapabilityConcurrencyStore } from "../db/postgres-capability-co
 import { PostgresEvidenceStore } from "../db/postgres-evidence-store.js";
 import { PostgresIntakeSessionStore } from "../db/postgres-intake-session-store.js";
 import { PostgresIntakeSubmissionReconciliationStore } from "../db/postgres-intake-submission-reconciliation-store.js";
+import type { IntelligenceBudgetPolicy, IntelligenceModelAdapter, BudgetedIntelligenceModelGateway } from "../intelligence/model-gateway.js";
+import { PostgresIntelligenceUsageStore } from "../db/postgres-intelligence-usage-store.js";
+import { createProductionIntelligence } from "./production-intelligence.js";
 import { loadProductionHostConfig, toPostgresPoolConfig, type Environment, type ProductionHostConfig } from "./production-host-config.js";
 
 export type ProductionHostOptions = Omit<
@@ -31,6 +34,7 @@ export interface ProductionHostStores {
   intake: PostgresIntakeSessionStore;
   intakeReconciliation: PostgresIntakeSubmissionReconciliationStore;
   businessContext?: PostgresBusinessContextStore;
+  intelligenceUsage?: PostgresIntelligenceUsageStore;
 }
 
 export interface ProductionHost {
@@ -38,10 +42,17 @@ export interface ProductionHost {
   stores: ProductionHostStores;
   config: Omit<ProductionHostConfig, "databaseUrl">;
   /** Closes the pool; safe to call more than once. */
+  gateway?: BudgetedIntelligenceModelGateway;
+  /** Closes the pool; safe to call more than once. */
   close(): Promise<void>;
 }
 
 export interface StartProductionHostOptions extends ProductionHostOptions {
+  /** Trusted application-owned provider adapter and tenant/principal budget resolver. */
+  intelligenceModel?: {
+    adapter: IntelligenceModelAdapter;
+    resolvePolicy(identity: { tenantId: string; principalId: string }): Promise<IntelligenceBudgetPolicy>;
+  };
   env?: Environment;
   /** Test seam; production callers should omit this and use the validated pg.Pool config. */
   poolFactory?: (config: PoolConfig) => Pool;
@@ -87,7 +98,7 @@ export async function startProductionHost(options: StartProductionHostOptions): 
     const {
       env: _env,
       poolFactory: _poolFactory,
-      enableBusinessContext: _enableBusinessContext,
+      enableBusinessContext: _enableBusinessContext,\n      intelligenceModel: _intelligenceModel,
       ...referenceOptions
     } = options;
 
@@ -115,7 +126,7 @@ export async function startProductionHost(options: StartProductionHostOptions): 
         evidence,
         intake,
         intakeReconciliation,
-        ...(businessContext ? { businessContext } : {}),
+        ...(businessContext ? { businessContext } : {}),\n        ...(intelligence ? { intelligenceUsage: intelligence.usageStore } : {}),
       },
       close,
     };
