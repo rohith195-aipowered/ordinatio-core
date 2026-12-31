@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import { canonicalJson } from "../src/core/plan-validator.js";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresIntelligenceUsageStore } from "../src/db/postgres-intelligence-usage-store.js";
@@ -55,7 +57,7 @@ integration("PostgresIntelligenceUsageStore encrypted checkpoint recovery", () =
 
   function checkpoint(requestId: string): IntelligenceResultCheckpoint {
     const output = { intent: "research", summary: "Compare market demand", nested: { safe: true } };
-    const encoded = JSON.stringify(output);
+    const encoded = canonicalJson(output);
     return {
       tenantId, principalId, requestId, operation: "interpret_intent",
       requestHash: "a".repeat(64), provider: "test-provider", model: "test-model",
@@ -69,9 +71,6 @@ integration("PostgresIntelligenceUsageStore encrypted checkpoint recovery", () =
     const store = new PostgresIntelligenceUsageStore(appPool, tenantId, key);
     await store.reserve(reservation(requestId));
     const value = checkpoint(requestId);
-    const { createHash } = await import("node:crypto");
-    value.resultHash = createHash("sha256").update(JSON.stringify(value.output)).digest("hex");
-    value.outputBytes = Buffer.byteLength(JSON.stringify(value.output));
     await store.saveResultCheckpoint(value);
     return value;
   }
@@ -85,7 +84,7 @@ integration("PostgresIntelligenceUsageStore encrypted checkpoint recovery", () =
       "SELECT ciphertext FROM ordinatio_intelligence_result_checkpoints WHERE tenant_id=$1 AND request_id=$2",
       [tenantId, requestId],
     );
-    expect(raw.rows[0].ciphertext).not.toContain(Buffer.from(JSON.stringify(expected.output)));
+    expect(Buffer.from(raw.rows[0].ciphertext).includes(Buffer.from(canonicalJson(expected.output)))).toBe(false);
   });
 
   it("rejects a checkpoint when reconstructed with the wrong key", async () => {
