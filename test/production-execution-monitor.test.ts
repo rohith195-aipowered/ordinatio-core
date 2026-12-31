@@ -87,6 +87,7 @@ describe("ProductionExecutionMonitor", () => {
     const { monitor } = setup();
     await expect(monitor.getRunEvents("run-a", -1, 10)).rejects.toThrow(/cursor/i);
     await expect(monitor.getRunEvents("run-a", 0, 101)).rejects.toThrow(/page limit/i);
+    await expect(monitor.getRunEvents("run-a", 8, 10)).rejects.toThrow(/ahead of the durable journal checkpoint/i);
   });
 
   it("reports completed empty plans as 100 percent", async () => {
