@@ -113,7 +113,7 @@ describe("GAP-018 production-composed founder-to-research vertical slice", () =>
     const providerResearch = vi.fn(async () => ({
       summary: "Available provider material emphasizes reliability and convenience.",
       findings: [{
-        question: researchRequest.questions[0],
+        question: researchRequest.questions[0]!,
         claim: "Reliability and convenience are recurring themes in provider descriptions.",
         supportingSourceIds: [source.id],
       }],
