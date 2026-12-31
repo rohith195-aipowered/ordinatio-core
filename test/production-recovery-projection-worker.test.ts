@@ -61,6 +61,28 @@ describe("ProductionRecoveryProjectionWorker", () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it("does not schedule a projection retry when acknowledgement fails after a successful commit", async () => {
+    const { worker, outbox, projections, onError } = setup(async () => "applied");
+    const acknowledgementError = new Error("acknowledgement database unavailable");
+    outbox.acknowledgeOutbox.mockRejectedValueOnce(acknowledgementError);
+    await expect(worker.processBatch()).resolves.toBe(0);
+    expect(projections.applyOutboxClaim).toHaveBeenCalledOnce();
+    expect(outbox.acknowledgeOutbox).toHaveBeenCalledOnce();
+    expect(outbox.retryOutbox).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(acknowledgementError, "worker-a");
+  });
+
+  it("reports a fenced acknowledgement without scheduling a projection retry", async () => {
+    const { worker, outbox, onError } = setup(async () => "applied");
+    outbox.acknowledgeOutbox.mockResolvedValueOnce(false);
+    await expect(worker.processBatch()).resolves.toBe(0);
+    expect(outbox.retryOutbox).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/acknowledgement was rejected or fenced/i) }),
+      "worker-a",
+    );
+  });
+
   it("rejects a claim from another tenant without applying or acknowledging it", async () => {
     const foreignClaim = { ...claim, tenantId: "tenant-b" };
     const { worker, outbox, projections, onError } = setup(async () => "applied", [foreignClaim]);
