@@ -84,6 +84,44 @@ describe("ProductionRuntimeService", () => {
     expect(fixture.close).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects recovery stores that are not bound to the verified tenant", () => {
+    const tenantMismatch = runtimeFixture();
+    const mismatchedProduction = {
+      ...((tenantMismatch as unknown as { service: ProductionRuntimeService }).service as unknown as { options?: unknown }),
+    };
+    expect(() => new ProductionRuntimeService({
+      production: {
+        host: { context: { tenantId: "tenant-a", principalId: "founder-a" } },
+        stores: {
+          intake: { tenantId: "tenant-a" },
+          intakeReconciliation: { tenantId: "tenant-a" },
+          outbox: { tenantId: "tenant-b" },
+          recoveryProjections: { tenantId: "tenant-a" },
+        },
+        config: { workerId: "runtime-worker" },
+        close: vi.fn(),
+      } as unknown as ProductionHost,
+      workflow: { scheduler: { runOnce: vi.fn() } } as unknown as ProductionIntakeWorkflow,
+      principal: { tenantId: "tenant-a", principalId: "founder-a" },
+      onError: vi.fn(),
+    })).toThrow(/stores must match the verified tenant/i);
+    expect(mismatchedProduction).toBeDefined();
+  });
+
+  it("reports escalation failures and continues evaluating on later ticks", async () => {
+    vi.useFakeTimers();
+    const fixture = runtimeFixture();
+    fixture.evaluateEscalations
+      .mockRejectedValueOnce(new Error("temporary escalation database failure"))
+      .mockResolvedValue(0);
+    fixture.service.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.onError).toHaveBeenCalledWith(expect.any(Error), "recovery_escalation");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(2);
+    await fixture.service.stop();
+  });
+
   it("does not restart after shutdown closes the production host", async () => {
     const fixture = runtimeFixture();
     fixture.service.start();
