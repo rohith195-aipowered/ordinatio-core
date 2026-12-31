@@ -117,10 +117,12 @@ export function validateSpecialistContract(value: unknown): SpecialistContract {
   ];
   stringList(failureHandling.supportedStates, "Specialist failureHandling.supportedStates", states.length);
   stringList(failureHandling.escalationRequiredFor, "Specialist failureHandling.escalationRequiredFor", states.length, true);
-  for (const state of [...failureHandling.supportedStates, ...failureHandling.escalationRequiredFor]) {
+  const supportedStates = failureHandling.supportedStates;
+  const escalationRequiredFor = failureHandling.escalationRequiredFor;
+  for (const state of [...supportedStates, ...escalationRequiredFor]) {
     if (!states.includes(state as SpecialistFailureState)) throw new Error(`Unsupported specialist failure state: ${String(state)}.`);
   }
-  if (failureHandling.escalationRequiredFor.some((state) => !failureHandling.supportedStates.includes(state))) {
+  if (escalationRequiredFor.some((state) => !supportedStates.includes(state))) {
     throw new Error("Specialist escalation states must also be supported failure states.");
   }
 
