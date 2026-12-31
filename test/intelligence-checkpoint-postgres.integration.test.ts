@@ -61,7 +61,7 @@ integration("PostgresIntelligenceUsageStore encrypted checkpoint recovery", () =
     return {
       tenantId, principalId, requestId, operation: "interpret_intent",
       requestHash: "a".repeat(64), provider: "test-provider", model: "test-model",
-      output, resultHash: "d5f4f8e1b2c8d9e6a4f0b3c7d1e5a9f2c6b8d0e4f1a3c5b7d9e2f4a6c8b0d1e3",
+      output, resultHash: createHash("sha256").update(encoded).digest("hex"),
       outputBytes: Buffer.byteLength(encoded), actualCostMicros: 120,
       completedAt: new Date().toISOString(),
     };
