@@ -10,14 +10,15 @@ function runtimeFixture(overrides: {
   onError?: ReturnType<typeof vi.fn>;
 } = {}) {
   const tenantId = overrides.tenantId ?? "tenant-a";
-  const principalId = overrides.principalId ?? "founder-a";
+  const hostPrincipalId = "founder-a";
+  const principalId = overrides.principalId ?? hostPrincipalId;
   const runOnce = overrides.runOnce ?? vi.fn().mockResolvedValue({
     discovered: 0, processed: 0, submitted: 0, retryScheduled: 0, unknown: 0, conflicts: 0, idle: 0,
   });
   const onError = overrides.onError ?? vi.fn();
   const close = vi.fn().mockResolvedValue(undefined);
   const production = {
-    host: { context: { tenantId, principalId }, executeNext: vi.fn().mockResolvedValue(null) },
+    host: { context: { tenantId, principalId: hostPrincipalId }, executeNext: vi.fn().mockResolvedValue(null) },
     stores: { intake: { tenantId }, intakeReconciliation: { tenantId } },
     config: { workerId: "runtime-worker" },
     close,
