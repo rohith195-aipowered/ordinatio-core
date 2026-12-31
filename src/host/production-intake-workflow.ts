@@ -52,7 +52,8 @@ export function createProductionIntakeWorkflow(
   options: CreateProductionIntakeWorkflowOptions,
 ): ProductionIntakeWorkflow {
   const { host, stores, config } = options.production;
-  const gateway = options.gateway ?? options.production.gateway;\n  if (!gateway) throw new Error("Production intake requires the production host budgeted intelligence gateway.");
+  const gateway = options.gateway ?? options.production.gateway;
+  if (!gateway) throw new Error("Production intake requires the production host budgeted intelligence gateway.");
   const { principal } = options;
   if (!principal || principal.tenantId !== host.context.tenantId ||
       principal.principalId !== host.context.principalId) {
