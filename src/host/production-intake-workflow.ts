@@ -21,9 +21,9 @@ export interface ProductionIntakeWorkflow {
 }
 
 export interface CreateProductionIntakeWorkflowOptions {
-  production: Pick<ProductionHost, "host" | "stores" | "config">;
+  production: Pick<ProductionHost, "host" | "stores" | "config" | "gateway">;
   /** Constructed with the durable PostgreSQL usage store and trusted budget policy. */
-  gateway: BudgetedIntelligenceModelGateway;
+  gateway?: BudgetedIntelligenceModelGateway;
   /** Derived only from verified authentication middleware, never from a founder payload. */
   principal: IntakePrincipal;
   /**
@@ -52,6 +52,8 @@ export function createProductionIntakeWorkflow(
   options: CreateProductionIntakeWorkflowOptions,
 ): ProductionIntakeWorkflow {
   const { host, stores, config } = options.production;
+  const gateway = options.gateway ?? options.production.gateway;
+  if (!gateway) throw new Error("Production intake requires the production host budgeted intelligence gateway.");
   const { principal } = options;
   if (!principal || principal.tenantId !== host.context.tenantId ||
       principal.principalId !== host.context.principalId) {
@@ -85,7 +87,7 @@ export function createProductionIntakeWorkflow(
 
   const intelligence = new GovernedObjectiveIntelligence({
     host,
-    gateway: options.gateway,
+    gateway,
     ...(options.selectContext ? { selectContext: options.selectContext } : {}),
   });
   const intake = new IntakeOrchestrator({

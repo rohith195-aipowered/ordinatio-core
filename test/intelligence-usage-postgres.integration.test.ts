@@ -7,6 +7,12 @@ import { PostgresIntelligenceUsageStore } from "../src/db/postgres-intelligence-
 import type { IntelligenceRequestReservation } from "../src/intelligence/model-gateway.js";
 
 const connectionString = process.env.TEST_DATABASE_URL;
+// GitHub Actions provisions PostgreSQL for this suite. Fail the CI job if that
+// contract is accidentally removed; otherwise describe.skipIf would silently
+// turn the required checkpoint integration proof into a skipped suite.
+if (process.env.CI === "true" && !connectionString) {
+  throw new Error("TEST_DATABASE_URL is required in CI; PostgreSQL checkpoint integration tests must not be skipped.");
+}
 const integration = describe.skipIf(!connectionString);
 
 integration("PostgresIntelligenceUsageStore integration", () => {
@@ -279,6 +285,70 @@ integration("PostgresIntelligenceUsageStore integration", () => {
     expect(await otherTenant.getResultCheckpoint({
       tenantId: `${tenantId}-other`, principalId: request.principalId, requestId: request.requestId,
     })).toBeNull();
+  });
+
+  it("recovers an encrypted checkpoint after reconstructing the store and rejects a wrong key", async () => {
+    const request = reservation({ requestId: randomUUID(), windowId: "checkpoint-reconstruction" });
+    await store.reserve(request);
+    const output = { status: "ready_for_objective", goal: "Research demand", nested: { safe: true } };
+    const encoded = canonicalJson(output);
+    const checkpoint = {
+      tenantId,
+      principalId: request.principalId,
+      requestId: request.requestId,
+      operation: request.operation,
+      requestHash: request.requestHash,
+      provider: request.provider,
+      model: request.model,
+      output,
+      resultHash: createHash("sha256").update(encoded).digest("hex"),
+      outputBytes: Buffer.byteLength(encoded, "utf8"),
+      actualCostMicros: 7,
+      completedAt: new Date().toISOString(),
+    };
+    await store.saveResultCheckpoint(checkpoint);
+    const restartedStore = new PostgresIntelligenceUsageStore(appPool, tenantId, Buffer.alloc(32, 7));
+    await expect(restartedStore.getResultCheckpoint({
+      tenantId, principalId: request.principalId, requestId: request.requestId,
+    })).resolves.toMatchObject(checkpoint);
+    const wrongKeyStore = new PostgresIntelligenceUsageStore(appPool, tenantId, Buffer.alloc(32, 8));
+    await expect(wrongKeyStore.getResultCheckpoint({
+      tenantId, principalId: request.principalId, requestId: request.requestId,
+    })).rejects.toThrow(/authentication or integrity/i);
+  });
+
+  it("rejects a checkpoint whose ciphertext has been tampered with", async () => {
+    const request = reservation({ requestId: randomUUID(), windowId: "checkpoint-tamper" });
+    await store.reserve(request);
+    const output = { status: "ready_for_objective", goal: "Tamper test" };
+    const encoded = canonicalJson(output);
+    await store.saveResultCheckpoint({
+      tenantId,
+      principalId: request.principalId,
+      requestId: request.requestId,
+      operation: request.operation,
+      requestHash: request.requestHash,
+      provider: request.provider,
+      model: request.model,
+      output,
+      resultHash: createHash("sha256").update(encoded).digest("hex"),
+      outputBytes: Buffer.byteLength(encoded, "utf8"),
+      actualCostMicros: 7,
+      completedAt: new Date().toISOString(),
+    });
+    await adminPool.query("ALTER TABLE ordinatio_intelligence_result_checkpoints DISABLE TRIGGER ordinatio_intelligence_checkpoint_immutable_trigger");
+    try {
+      await adminPool.query(
+        "UPDATE ordinatio_intelligence_result_checkpoints SET ciphertext=decode('00','hex') WHERE tenant_id=$1 AND request_id=$2",
+        [tenantId, request.requestId],
+      );
+    } finally {
+      await adminPool.query("ALTER TABLE ordinatio_intelligence_result_checkpoints ENABLE TRIGGER ordinatio_intelligence_checkpoint_immutable_trigger");
+    }
+    const restartedStore = new PostgresIntelligenceUsageStore(appPool, tenantId, Buffer.alloc(32, 7));
+    await expect(restartedStore.getResultCheckpoint({
+      tenantId, principalId: request.principalId, requestId: request.requestId,
+    })).rejects.toThrow(/authentication or integrity/i);
   });
 
   it("isolates audit reads by tenant", async () => {
