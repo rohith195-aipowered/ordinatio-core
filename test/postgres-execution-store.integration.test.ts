@@ -9,6 +9,7 @@ import { PostgresRecoveryProjectionStore } from "../src/db/postgres-recovery-pro
 import { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
 import { createOperatorContext, OperatorRecoveryService } from "../src/core/operator-recovery.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
+import { ProductionExecutionMonitor } from "../src/host/production-execution-monitor.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
 import { Orchestrator } from "../src/core/orchestrator.js";
 import { WorkerRuntime } from "../src/core/worker-runtime.js";
@@ -1802,6 +1803,90 @@ integration("PostgresExecutionStore integration", () => {
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1",[isolatedRunId]);
     }
   });
+
+  it("runs a governed host objective against PostgreSQL and reads it after host reconstruction with tenant isolation", async () => {
+    const isolatedRunId = `gap015f-postgres-${crypto.randomUUID()}`;
+    const isolatedObjectiveId = `gap015f-objective-${crypto.randomUUID()}`;
+    const capability: CapabilityRegistration = {
+      id: "gap015f.acceptance.publish", version: "1.0.0", description: "Publish a test artifact",
+      risk: "low", requiredPermissions: ["artifact:publish"], sideEffect: "reversible",
+      idempotencySupport: "native", timeoutMs: 2_000,
+      inputSchema: { type: "object", properties: { artifact: { type: "string" } }, required: ["artifact"], additionalProperties: false },
+      outputSchema: { type: "object", properties: { published: { type: "boolean" } }, required: ["published"], additionalProperties: false },
+      async execute() { return { summary: "Artifact published", output: { published: true } }; },
+    };
+    const createHost = (executionStore: PostgresExecutionStore, workerId: string) => createReferenceHost({
+      identity: { subject: "gap015f-founder", tenantIds: ["tenant-a"] },
+      tenantId: "tenant-a", workerId, createStore: () => executionStore,
+      capabilities: [capability],
+      planner: {
+        async createPlan(objective) {
+          return { objectiveId: objective.id, rationale: "PostgreSQL acceptance plan.",
+            steps: [{ id: "publish", description: "Publish artifact", capability: capability.id,
+              capabilityVersion: capability.version, input: { artifact: "secret-artifact-payload" },
+              dependsOn: [], risk: "low", requiresApproval: false }] };
+        },
+      },
+      evaluator: {
+        async evaluate(_objective, _plan, results) {
+          const passed = results.get("publish")?.output.published === true;
+          return { passed, satisfiedCriteria: passed ? ["Artifact published"] : [],
+            unmetCriteria: passed ? [] : ["Artifact published"], explanation: passed ? "Verified." : "Not published." };
+        },
+      },
+      policyEngine: new StaticPolicyEngine([{
+        id: "gap015f-grant", principal: "gap015f-founder", capability: capability.id,
+        permissions: ["artifact:publish"], maxRisk: "low", allowedSideEffects: ["reversible"],
+      }]),
+      approvalGate: { async requestApproval() { return { approved: true, approverId: "gap015f-operator" }; } },
+      authorizeOperator: async () => true,
+    });
+    try {
+      const firstStore = new PostgresExecutionStore(appPool, "tenant-a");
+      const firstHost = createHost(firstStore, "gap015f-worker-one");
+      await firstHost.start();
+      const completed = await firstHost.submit({
+        id: isolatedObjectiveId, description: "Publish a test artifact",
+        successCriteria: ["Artifact published"],
+      });
+      expect(completed.id).toBeTruthy();
+      expect(completed.status).toBe("succeeded");
+      expect(completed.objective.tenantId).toBe("tenant-a");
+      expect(completed.objective.requestedBy).toBe("gap015f-founder");
+
+      const persisted = await firstStore.getRun(completed.id);
+      expect(persisted).toMatchObject({ id: completed.id, status: "succeeded" });
+      const checkpoint = await firstStore.getJournalCheckpoint(completed.id);
+      expect(checkpoint.sequence).toBeGreaterThan(0);
+
+      // Reconstruct the host and adapter over PostgreSQL state, not a shared in-memory store.
+      const restartedStore = new PostgresExecutionStore(appPool, "tenant-a");
+      const restartedHost = createHost(restartedStore, "gap015f-worker-two");
+      const startup = await restartedHost.start();
+      expect(startup.recoveredRuns).toEqual([]);
+      const monitor = new ProductionExecutionMonitor(restartedStore, "tenant-a");
+      await expect(monitor.getRunProgress(completed.id)).resolves.toMatchObject({
+        status: "succeeded", progressPercent: 100,
+        steps: { total: 1, succeeded: 1 },
+        journal: { lastEventSequence: checkpoint.sequence },
+        recovery: { state: "not_required", automaticRetry: false },
+      });
+      const page = await monitor.getRunEvents(completed.id, 0, 100);
+      expect(page?.events.map((item) => item.type)).toContain("run.succeeded");
+      expect(JSON.stringify(page)).not.toContain("secret-artifact-payload");
+
+      // A separate tenant-scoped adapter must not observe the persisted run or journal.
+      const otherTenantMonitor = new ProductionExecutionMonitor(
+        new PostgresExecutionStore(appPool, "tenant-b"), "tenant-b",
+      );
+      await expect(otherTenantMonitor.getRunProgress(completed.id)).resolves.toBeNull();
+      await expect(otherTenantMonitor.getRunEvents(completed.id)).resolves.toBeNull();
+    } finally {
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
+      await pool.query("DELETE FROM ordinatio_runs WHERE objective_id=$1", [isolatedObjectiveId]);
+    }
+  });
+
 
 
 });
