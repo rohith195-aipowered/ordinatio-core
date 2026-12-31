@@ -12,6 +12,7 @@ import {
   createResearchCapability,
   RESEARCH_SPECIALIST_DEFINITION,
   type ResearchProvider,
+  type ResearchRequest,
 } from "../src/intelligence/research-specialist.js";
 import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
 
@@ -27,7 +28,7 @@ const request = {
 };
 
 function createEmployee(enabled = true, failResearch = false) {
-  const research = vi.fn(async (_request) => {
+  const research = vi.fn(async (_request: ResearchRequest) => {
     if (failResearch) throw new Error("Provider timeout.");
     return ({
     summary: "Available sources describe premium residential service providers and recurring customer needs.",
