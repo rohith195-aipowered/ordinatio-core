@@ -66,19 +66,16 @@ export class ProductionRuntimeService {
       this.worker.stop(),
       this.reconciliationLoop ?? Promise.resolve(),
     ]);
-    let stopError: unknown = stopResults.find((result) => result.status === "rejected");
+    const failedStop = stopResults.find((result) => result.status === "rejected");
+    let stopFailure: unknown = failedStop?.status === "rejected" ? failedStop.reason : undefined;
     try {
       await this.options.production.close();
     } catch (error) {
-      stopError ??= error;
+      stopFailure ??= error;
     } finally {
       this.started = false;
     }
-    if (stopError) {
-      throw stopError instanceof PromiseRejectionEvent
-        ? stopError.reason
-        : stopError;
-    }
+    if (stopFailure !== undefined) throw stopFailure;
   }
 
   private scheduleReconciliation(delay: number): void {
