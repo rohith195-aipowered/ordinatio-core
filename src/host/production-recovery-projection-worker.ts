@@ -51,16 +51,29 @@ export class ProductionRecoveryProjectionWorker {
         await this.report(new Error("Outbox claim tenant does not match the recovery projection tenant."));
         continue;
       }
+      // Projection failure and acknowledgement failure have different recovery semantics.
+      // Only a failed projection is eligible for an explicit retry. If projection commits
+      // but acknowledgement fails, leave the claim to expire: redelivery is idempotent
+      // and retryOutbox must not be called with a misleading projection-failure reason.
       try {
-        // applyOutboxClaim commits its projection transaction before this returns.
         await this.options.projections.applyOutboxClaim(claim);
-        if (await this.options.outbox.acknowledgeOutbox(claim)) acknowledged++;
       } catch (error) {
         try {
           await this.options.outbox.retryOutbox(claim, this.retryDelayMs, "recovery_projection_apply_failed");
         } catch (retryError) {
           await this.report(retryError);
         }
+        await this.report(error);
+        continue;
+      }
+
+      try {
+        if (await this.options.outbox.acknowledgeOutbox(claim)) {
+          acknowledged++;
+        } else {
+          await this.report(new Error("Recovery projection claim acknowledgement was rejected or fenced."));
+        }
+      } catch (error) {
         await this.report(error);
       }
     }
