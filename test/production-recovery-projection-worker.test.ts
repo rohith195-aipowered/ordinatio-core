@@ -93,6 +93,41 @@ describe("ProductionRecoveryProjectionWorker", () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it("allows only one competing worker to receive a currently leased event", async () => {
+    let leased = false;
+    const applied: string[] = [];
+    const acknowledged: string[] = [];
+    const sharedOutbox = {
+      async claimOutboxBatch(workerId: string) {
+        if (leased) return [];
+        leased = true;
+        return [{ ...claim, workerId }];
+      },
+      async acknowledgeOutbox(delivery: ExecutionOutboxClaim) {
+        acknowledged.push(delivery.workerId);
+        return true;
+      },
+      async retryOutbox() { return true; },
+    } as unknown as ExecutionOutboxStore;
+    const projections = {
+      tenantId: "tenant-a",
+      async applyOutboxClaim(delivery: ExecutionOutboxClaim) {
+        applied.push(delivery.workerId);
+        return "applied" as const;
+      },
+    } as unknown as RecoveryProjectionStore;
+    const first = new ProductionRecoveryProjectionWorker({
+      outbox: sharedOutbox, projections, workerId: "worker-a", onError: vi.fn(),
+    });
+    const second = new ProductionRecoveryProjectionWorker({
+      outbox: sharedOutbox, projections, workerId: "worker-b", onError: vi.fn(),
+    });
+
+    await Promise.all([first.processBatch(), second.processBatch()]);
+    expect(applied).toHaveLength(1);
+    expect(acknowledged).toEqual([applied[0]]);
+  });
+
   it("enforces bounded worker configuration", () => {
     expect(() => new ProductionRecoveryProjectionWorker({
       outbox: {} as ExecutionOutboxStore,
