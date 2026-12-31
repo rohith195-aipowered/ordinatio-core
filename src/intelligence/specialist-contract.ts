@@ -1,6 +1,6 @@
 import { canonicalJson, cloneAndFreezeJson } from "../core/plan-validator.js";
 
-const SEMVER = /^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$/;
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
 
 export type SpecialistFailureState =
   | "needs_clarification"
