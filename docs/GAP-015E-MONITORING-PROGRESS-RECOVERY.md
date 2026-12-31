@@ -32,7 +32,7 @@ Expose a safe, tenant-scoped operational read model for durable execution progre
 ## Acceptance
 
 - Progress is derived only from persisted run snapshots.
-- Journal cursors and event pages are bounded and tenant-scoped.
+- Journal cursors and event pages are bounded and tenant-scoped; cursors ahead of the durable checkpoint fail closed.
 - Safe event pages do not expose payloads.
 - Recovery indicators never authorize automatic retry.
 - Focused tests, full typecheck, complete test suite, and production build pass.
