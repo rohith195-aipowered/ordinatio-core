@@ -1,4 +1,5 @@
 import { CapabilityRegistry } from "../core/capability-registry.js";
+import { cloneAndFreezeJson } from "../core/plan-validator.js";
 import type { SpecialistDefinition, SpecialistIdentity, SpecialistCatalogue } from "./specialist-catalogue.js";
 import { validateSpecialistEnablement } from "./specialist-catalogue.js";
 import { validateSpecialistContract, type SpecialistContract } from "./specialist-contract.js";
@@ -87,7 +88,7 @@ export class SpecialistRegistry {
     if (!this.#enabled.has(key)) throw new Error(`Specialist ${key} is not enabled for this tenant.`);
     const specialist = this.#specialists.get(key);
     if (!specialist) throw new Error(`Specialist ${key} is not registered.`);
-    return specialist;
+    return cloneAndFreezeJson(specialist);
   }
 
   resolveCapability(identity: SpecialistIdentity, capabilityId: string, capabilityVersion: string): {
