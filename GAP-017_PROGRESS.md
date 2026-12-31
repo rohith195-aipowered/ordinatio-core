@@ -34,7 +34,7 @@ Deliver ORDINATIO's first governed specialist employee as a narrow end-to-end ve
 - Reports failed, blocked and interrupted outcomes with affected step identifiers and errors.
 - Does not invent retries or perform recovery outside Core.
 - Core remains the retry authority; interrupted/uncertain execution is handled by existing durable recovery and authorized operator reconciliation paths.
-- Escalation is required for blocked and failed states; interrupted work is explicitly marked partial pending Core recovery/reconciliation.
+- Escalation is required for blocked, failed and partially completed states; an uncertain provider interruption is not misreported as a proven no-effect failure and remains pending Core recovery/operator reconciliation.
 
 ## 017-F — End-to-end acceptance testing
 
