@@ -71,4 +71,13 @@ describe("ProductionRuntimeService", () => {
     await fixture.service.stop();
     expect(fixture.close).toHaveBeenCalledTimes(1);
   });
+
+  it("does not restart after shutdown closes the production host", async () => {
+    const fixture = runtimeFixture();
+    fixture.service.start();
+    await fixture.service.stop();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(() => fixture.service.start()).toThrow(/cannot be restarted/i);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  });
 });
