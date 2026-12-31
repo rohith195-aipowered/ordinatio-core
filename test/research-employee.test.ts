@@ -198,9 +198,10 @@ describe("GAP-017 Research and Intelligence Employee", () => {
       research: request,
     });
 
-    expect(result.run.status).toBe("failed");
+    // An interrupted provider call is uncertain external execution, not a proven no-effect failure.
+    expect(result.run.status).toBe("interrupted");
     expect(result.intelligence).toBeNull();
-    expect(result.failure?.state).toBe("failed");
+    expect(result.failure?.state).toBe("partially_completed");
     expect(result.failure?.requiresOperatorEscalation).toBe(true);
     expect(research).toHaveBeenCalledOnce();
   });
