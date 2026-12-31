@@ -18,13 +18,15 @@ function runtimeFixture(overrides: {
   const onError = overrides.onError ?? vi.fn();
   const close = vi.fn().mockResolvedValue(undefined);
   const executeNext = vi.fn().mockResolvedValue(null);
+  const claimOutboxBatch = vi.fn().mockResolvedValue([]);
+  const evaluateEscalations = vi.fn().mockResolvedValue(0);
   const production = {
     host: { context: { tenantId, principalId: hostPrincipalId }, executeNext },
     stores: {
       intake: { tenantId },
       intakeReconciliation: { tenantId },
-      outbox: { tenantId, claimOutboxBatch: vi.fn().mockResolvedValue([]) },
-      recoveryProjections: { tenantId, evaluateEscalations: vi.fn().mockResolvedValue(0) },
+      outbox: { tenantId, claimOutboxBatch },
+      recoveryProjections: { tenantId, evaluateEscalations },
     },
     config: { workerId: "runtime-worker" },
     close,
@@ -38,7 +40,7 @@ function runtimeFixture(overrides: {
       pollIntervalMs: 1000,
       onError,
     }),
-    runOnce, onError, close, executeNext,
+    runOnce, onError, close, executeNext, claimOutboxBatch, evaluateEscalations,
   };
 }
 
@@ -49,15 +51,19 @@ describe("ProductionRuntimeService", () => {
     expect(() => runtimeFixture({ principalId: "other-founder" })).toThrow(/verified production host identity/i);
   });
 
-  it("runs reconciliation on a bounded cadence and closes resources after graceful stop", async () => {
+  it("starts recovery projection and escalation supervision and shuts every loop down cleanly", async () => {
     vi.useFakeTimers();
     const fixture = runtimeFixture();
     fixture.service.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(fixture.runOnce).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(250);
-    expect(fixture.runOnce).toHaveBeenCalledTimes(2);
+    expect(fixture.claimOutboxBatch).toHaveBeenCalledTimes(1);
+    expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(1);
     await fixture.service.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fixture.runOnce).toHaveBeenCalledTimes(1);
+    expect(fixture.claimOutboxBatch).toHaveBeenCalledTimes(1);
+    expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(1);
     expect(fixture.close).toHaveBeenCalledTimes(1);
   });
 
