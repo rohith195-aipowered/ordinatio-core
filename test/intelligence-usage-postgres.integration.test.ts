@@ -7,6 +7,12 @@ import { PostgresIntelligenceUsageStore } from "../src/db/postgres-intelligence-
 import type { IntelligenceRequestReservation } from "../src/intelligence/model-gateway.js";
 
 const connectionString = process.env.TEST_DATABASE_URL;
+// GitHub Actions provisions PostgreSQL for this suite. Fail the CI job if that
+// contract is accidentally removed; otherwise describe.skipIf would silently
+// turn the required checkpoint integration proof into a skipped suite.
+if (process.env.CI === "true" && !connectionString) {
+  throw new Error("TEST_DATABASE_URL is required in CI; PostgreSQL checkpoint integration tests must not be skipped.");
+}
 const integration = describe.skipIf(!connectionString);
 
 integration("PostgresIntelligenceUsageStore integration", () => {
