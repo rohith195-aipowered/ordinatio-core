@@ -18,9 +18,13 @@ export interface ProductionRuntimeServiceOptions {
  * Supervises the existing Core execution worker and bounded intake reconciliation
  * scheduler in one process lifecycle. It owns timers only; durable state, leases,
  * execution, and reconciliation authority remain in Core/PostgreSQL.
+ *
+ * A stopped service is terminal because stop() closes the production host's pool.
+ * Process restart must construct a fresh production host and runtime service.
  */
 export class ProductionRuntimeService {
   private started = false;
+  private stopped = false;
   private stopping = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private reconciliationLoop: Promise<void> | null = null;
@@ -50,6 +54,7 @@ export class ProductionRuntimeService {
   }
 
   start(): void {
+    if (this.stopped) throw new Error("A stopped production runtime service cannot be restarted; create a fresh production host and service.");
     if (this.started) throw new Error("Production runtime service is already started.");
     this.stopping = false;
     this.worker.start();
@@ -60,6 +65,7 @@ export class ProductionRuntimeService {
   async stop(): Promise<void> {
     if (!this.started) return;
     this.stopping = true;
+    this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const stopResults = await Promise.allSettled([
