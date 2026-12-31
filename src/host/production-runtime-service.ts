@@ -1,0 +1,93 @@
+import type { IntakePrincipal } from "../intelligence/intake-contracts.js";
+import type { ProductionIntakeWorkflow } from "./production-intake-workflow.js";
+import type { ProductionHost } from "./production-host.js";
+import { ProductionExecutionWorker } from "./production-execution-worker.js";
+
+export interface ProductionRuntimeServiceOptions {
+  production: ProductionHost;
+  workflow: ProductionIntakeWorkflow;
+  /** Must be derived from the same verified authentication context as the production host. */
+  principal: IntakePrincipal;
+  reconciliationIntervalMs?: number;
+  reconciliationBatchSize?: number;
+  pollIntervalMs?: number;
+  executionBatchSize?: number;
+  onError(error: unknown, component: "execution_worker" | "intake_reconciliation"): void | Promise<void>;
+}
+
+/**
+ * Supervises the existing Core execution worker and bounded intake reconciliation
+ * scheduler in one process lifecycle. It owns timers only; durable state, leases,
+ * execution, and reconciliation authority remain in Core/PostgreSQL.
+ */
+export class ProductionRuntimeService {
+  private started = false;
+  private stopping = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private reconciliationLoop: Promise<void> | null = null;
+  private readonly worker: ProductionExecutionWorker;
+
+  constructor(private readonly options: ProductionRuntimeServiceOptions) {
+    const { production, principal } = options;
+    if (principal.tenantId !== production.host.context.tenantId ||
+        principal.principalId !== production.host.context.principalId) {
+      throw new Error("Runtime service principal must match the verified production host identity.");
+    }
+    if (options.workflow.intake.tenantId !== principal.tenantId) {
+      throw new Error("Runtime service intake workflow must match the verified tenant.");
+    }
+    const interval = options.reconciliationIntervalMs ?? 5_000;
+    if (!Number.isSafeInteger(interval) || interval < 250 || interval > 300_000) {
+      throw new Error("Reconciliation interval must be between 250 and 300000 milliseconds.");
+    }
+    this.worker = new ProductionExecutionWorker({
+      production,
+      workerId: production.config.workerId,
+      ...(options.pollIntervalMs === undefined ? {} : { pollIntervalMs: options.pollIntervalMs }),
+      ...(options.executionBatchSize === undefined ? {} : { batchSize: options.executionBatchSize }),
+      onError: (error) => options.onError(error, "execution_worker"),
+    });
+  }
+
+  start(): void {
+    if (this.started) throw new Error("Production runtime service is already started.");
+    this.started = true;
+    this.stopping = false;
+    this.worker.start();
+    this.scheduleReconciliation(0);
+  }
+
+  async stop(): Promise<void> {
+    if (!this.started) return;
+    this.stopping = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    await this.worker.stop();
+    if (this.reconciliationLoop) await this.reconciliationLoop;
+    await this.options.production.close();
+    this.started = false;
+  }
+
+  private scheduleReconciliation(delay: number): void {
+    if (this.stopping) return;
+    this.timer = setTimeout(() => {
+      this.reconciliationLoop = this.runReconciliation().finally(() => {
+        this.reconciliationLoop = null;
+        this.scheduleReconciliation(this.options.reconciliationIntervalMs ?? 5_000);
+      });
+    }, delay);
+  }
+
+  private async runReconciliation(): Promise<void> {
+    if (this.stopping) return;
+    try {
+      await this.options.workflow.scheduler.runOnce(this.options.principal);
+    } catch (error) {
+      try {
+        await this.options.onError(error, "intake_reconciliation");
+      } catch {
+        // An observability callback must not terminate the supervised scheduler.
+      }
+    }
+  }
+}
