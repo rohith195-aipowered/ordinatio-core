@@ -20,6 +20,7 @@ function runtimeFixture(overrides: {
   const executeNext = vi.fn().mockResolvedValue(null);
   const claimOutboxBatch = vi.fn().mockResolvedValue([]);
   const evaluateEscalations = vi.fn().mockResolvedValue(0);
+  const processOperatorResumes = vi.fn().mockResolvedValue([]);
   const production = {
     host: { context: { tenantId, principalId: hostPrincipalId }, executeNext },
     stores: {
@@ -27,9 +28,11 @@ function runtimeFixture(overrides: {
       intakeReconciliation: { tenantId },
       outbox: { tenantId, claimOutboxBatch },
       recoveryProjections: { tenantId, evaluateEscalations },
+      operatorActions: { tenantId },
     },
     config: { workerId: "runtime-worker" },
     close,
+    createOperatorSagaResumeWorker: vi.fn(() => ({ processNext: processOperatorResumes })),
   } as unknown as ProductionHost;
   const workflow = { scheduler: { runOnce } } as unknown as ProductionIntakeWorkflow;
   const principal = { tenantId, principalId };
@@ -40,7 +43,7 @@ function runtimeFixture(overrides: {
       pollIntervalMs: 1000,
       onError,
     }),
-    runOnce, onError, close, executeNext, claimOutboxBatch, evaluateEscalations,
+    runOnce, onError, close, executeNext, claimOutboxBatch, evaluateEscalations, processOperatorResumes,
   };
 }
 
@@ -59,11 +62,13 @@ describe("ProductionRuntimeService", () => {
     expect(fixture.runOnce).toHaveBeenCalledTimes(1);
     expect(fixture.claimOutboxBatch).toHaveBeenCalledTimes(1);
     expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(1);
+    expect(fixture.processOperatorResumes).toHaveBeenCalledWith("runtime-worker:operator-saga-resume", 10);
     await fixture.service.stop();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fixture.runOnce).toHaveBeenCalledTimes(1);
     expect(fixture.claimOutboxBatch).toHaveBeenCalledTimes(1);
     expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(1);
+    expect(fixture.processOperatorResumes).toHaveBeenCalledTimes(1);
     expect(fixture.close).toHaveBeenCalledTimes(1);
   });
 
@@ -93,8 +98,10 @@ describe("ProductionRuntimeService", () => {
           intakeReconciliation: { tenantId: "tenant-a" },
           outbox: { tenantId: "tenant-b" },
           recoveryProjections: { tenantId: "tenant-a" },
+          operatorActions: { tenantId: "tenant-a" },
         },
         config: { workerId: "runtime-worker" },
+        createOperatorSagaResumeWorker: () => ({ processNext: vi.fn() }),
         close: vi.fn(),
       } as unknown as ProductionHost,
       workflow: { scheduler: { runOnce: vi.fn() } } as unknown as ProductionIntakeWorkflow,
@@ -114,6 +121,21 @@ describe("ProductionRuntimeService", () => {
     expect(fixture.onError).toHaveBeenCalledWith(expect.any(Error), "recovery_escalation");
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(2);
+    await fixture.service.stop();
+  });
+
+
+  it("reports operator saga-resume failures and continues polling", async () => {
+    vi.useFakeTimers();
+    const fixture = runtimeFixture();
+    fixture.processOperatorResumes
+      .mockRejectedValueOnce(new Error("temporary operator ledger failure"))
+      .mockResolvedValue([]);
+    fixture.service.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.onError).toHaveBeenCalledWith(expect.any(Error), "operator_saga_resume");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fixture.processOperatorResumes).toHaveBeenCalledTimes(2);
     await fixture.service.stop();
   });
 
