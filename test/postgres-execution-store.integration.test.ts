@@ -2092,7 +2092,7 @@ integration("PostgresExecutionStore integration", () => {
       // The old process's lease token cannot write or complete the receipt after recovery.
       await expect(restartedStore.appendRunEvent(persisted!, {
         id: `gap021-stale-write-${isolatedRunId}`, runId: isolatedRunId,
-        type: "step.completed", occurredAt: new Date().toISOString(), stepId: "send",
+        type: "step.succeeded", occurredAt: new Date().toISOString(), stepId: "send",
       }, ready.lease)).rejects.toThrow(/stale worker write rejected/i);
       await expect(restartedStore.completeCapability(`${isolatedRunId}:send`, 1, {
         output: { providerMessageId: "must-not-complete" }, summary: "Stale completion",
