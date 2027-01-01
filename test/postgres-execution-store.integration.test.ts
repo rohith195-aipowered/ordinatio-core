@@ -2083,6 +2083,11 @@ integration("PostgresExecutionStore integration", () => {
       expect(persisted).toMatchObject({ status: "interrupted", steps: [{ status: "interrupted", attempt: 1 }] });
       expect(await restartedStore.getCapabilityReceipt(`${isolatedRunId}:send`, 1)).toMatchObject({ status: "started" });
 
+      // A new owner takes the run after recovery; the old process token is now fenced.
+      const newLease = await restartedStore.acquireLease(isolatedRunId, "gap021-new-owner", 5_000);
+      expect(newLease).not.toBeNull();
+      expect(newLease?.token).not.toBe(ready.lease.token);
+
       // The old process's lease token cannot write or complete the receipt after recovery.
       await expect(restartedStore.appendRunEvent(persisted!, {
         id: `gap021-stale-write-${isolatedRunId}`, runId: isolatedRunId,
@@ -2099,6 +2104,7 @@ integration("PostgresExecutionStore integration", () => {
         [isolatedRunId],
       );
       expect(effects.rows[0]?.count).toBe("1");
+      if (newLease) expect(await restartedStore.releaseLease(newLease)).toBe(true);
       const journal = await restartedStore.listEvents(isolatedRunId);
       expect(journal.some((item) => item.type === "recovery.blocked")).toBe(true);
       expect(journal.some((item) => item.type === "run.recovered" && item.payload?.automaticRetry === false)).toBe(true);
