@@ -1843,8 +1843,22 @@ integration("PostgresExecutionStore integration", () => {
       };
       await expect(rebuilt.applyOutboxClaim(sequenceGap)).rejects.toThrow(/journal bootstrap did not reach/i);
 
-      const staleGeneration = { ...claim, claimGeneration: String(Number(claim.claimGeneration) + 1) };
-      expect(await owningOutbox.acknowledgeOutbox(staleGeneration)).toBe(false);
+      await store.appendRunEvent(isolatedRun, {
+        id: `${isolatedRunId}-started`, runId: isolatedRunId,
+        type: "run.started", occurredAt: new Date().toISOString(),
+      });
+      const staleClaim = (await outboxA.claimOutboxBatch("gap020-reclaim-a", 1, 10_000))[0];
+      expect(staleClaim).toBeDefined();
+      await pool.query(
+        "UPDATE ordinatio_execution_outbox SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE tenant_id=$1 AND event_id=$2",
+        ["tenant-a", staleClaim!.event.id],
+      );
+      const reclaimed = (await outboxB.claimOutboxBatch("gap020-reclaim-b", 1, 10_000))[0];
+      expect(reclaimed).toMatchObject({ event: { id: staleClaim!.event.id }, workerId: "gap020-reclaim-b" });
+      expect(BigInt(reclaimed!.claimGeneration)).toBeGreaterThan(BigInt(staleClaim!.claimGeneration));
+      expect(await outboxA.acknowledgeOutbox(staleClaim!)).toBe(false);
+      expect(await projections.applyOutboxClaim(reclaimed!)).toBe("applied");
+      expect(await outboxB.acknowledgeOutbox(reclaimed!)).toBe(true);
     } finally {
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
     }
