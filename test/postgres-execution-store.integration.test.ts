@@ -2047,7 +2047,7 @@ integration("PostgresExecutionStore integration", () => {
       let stdout = "";
       child.stdout.setEncoding("utf8");
       const ready = await new Promise<{ lease: import("../src/core/execution-store.js").WorkerLease }>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error(`Crash worker did not become ready. ${stderr}`)), 10_000);
+        const timeout = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`Crash worker did not become ready. ${stderr}`)); }, 10_000);
         child.stdout.on("data", (chunk: string) => {
           stdout += chunk;
           const newline = stdout.indexOf("\\n");
