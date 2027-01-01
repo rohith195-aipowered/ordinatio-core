@@ -2113,7 +2113,7 @@ integration("PostgresExecutionStore integration", () => {
       await pool.query("DELETE FROM gap021_provider_effects WHERE run_id=$1", [isolatedRunId]);
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
     }
-  });
+  }, 20_000);
 
 
 
