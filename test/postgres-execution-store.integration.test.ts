@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
@@ -2005,6 +2007,104 @@ integration("PostgresExecutionStore integration", () => {
     } finally {
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
       await pool.query("DELETE FROM ordinatio_runs WHERE objective_id=$1", [isolatedObjectiveId]);
+    }
+  });
+
+
+  it("survives a real worker-process kill after provider acceptance without replaying the external effect", async () => {
+    const isolatedRunId = `gap021-process-crash-${crypto.randomUUID()}`;
+    const timestamp = new Date().toISOString();
+    const step = {
+      id: "send", description: "Send one customer message", capability: "message.send",
+      input: { recipient: "customer-21", message: "one durable provider effect" },
+      dependsOn: [], risk: "low" as const, requiresApproval: false,
+    };
+    const crashedRun: RunRecord = {
+      schemaVersion: 1, id: isolatedRunId,
+      objective: {
+        id: `obj-${isolatedRunId}`, description: "Prove process crash safety",
+        successCriteria: ["No duplicate provider effect"], tenantId: "tenant-a", requestedBy: "gap021-test",
+      },
+      plan: { objectiveId: `obj-${isolatedRunId}`, rationale: "Independent process crash acceptance", steps: [step] },
+      status: "running", steps: [{ step, status: "running", attempt: 1 }],
+      createdAt: timestamp, updatedAt: timestamp,
+    };
+    await pool.query("CREATE TABLE IF NOT EXISTS gap021_provider_effects (run_id text NOT NULL, effect_key text NOT NULL, created_at timestamptz NOT NULL DEFAULT NOW(), PRIMARY KEY(run_id,effect_key))");
+    try {
+      await store.appendRunEvent(crashedRun, {
+        id: `gap021-created-${isolatedRunId}`, runId: isolatedRunId,
+        type: "run.created", occurredAt: timestamp,
+      });
+
+      const child = spawn(process.execPath, [
+        "--import", "tsx",
+        fileURLToPath(new URL("./fixtures/gap021-crash-worker.ts", import.meta.url)),
+        isolatedRunId,
+      ], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+      let stderr = "";
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+      let stdout = "";
+      child.stdout.setEncoding("utf8");
+      const ready = await new Promise<{ lease: import("../src/core/execution-store.js").WorkerLease }>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error(`Crash worker did not become ready. ${stderr}`)), 10_000);
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+          const newline = stdout.indexOf("\\n");
+          if (newline < 0) return;
+          clearTimeout(timeout);
+          try {
+            resolve(JSON.parse(stdout.slice(0, newline)) as { lease: import("../src/core/execution-store.js").WorkerLease });
+          } catch (error) { reject(error); }
+        });
+        child.once("error", (error) => { clearTimeout(timeout); reject(error); });
+        child.once("exit", (code, signal) => {
+          if (code !== null || signal !== "SIGKILL") reject(new Error(`Crash worker exited before kill (code=${code}, signal=${signal}): ${stderr}`));
+        });
+      });
+
+      child.kill("SIGKILL");
+      await new Promise<void>((resolve, reject) => {
+        child.once("exit", (code, signal) => {
+          if (signal === "SIGKILL") resolve();
+          else reject(new Error(`Expected SIGKILL, received code=${code}, signal=${signal}. ${stderr}`));
+        });
+      });
+
+      // Let the killed process's lease expire, then recover from a distinct runtime instance.
+      await new Promise((resolve) => setTimeout(resolve, 1_150));
+      const restartedStore = new PostgresExecutionStore(appPool, "tenant-a");
+      const restartedWorker = new WorkerRuntime({
+        store: restartedStore, workerId: "gap021-restarted-worker", leaseDurationMs: 1_000,
+      });
+      const recovered = await restartedWorker.recoverRunsOnStartup();
+      expect(recovered.map((item) => item.id)).toContain(isolatedRunId);
+      const persisted = await restartedStore.getRun(isolatedRunId);
+      expect(persisted).toMatchObject({ status: "interrupted", steps: [{ status: "interrupted", attempt: 1 }] });
+      expect(await restartedStore.getCapabilityReceipt(`${isolatedRunId}:send`, 1)).toMatchObject({ status: "started" });
+
+      // The old process's lease token cannot write or complete the receipt after recovery.
+      await expect(restartedStore.appendRunEvent(persisted!, {
+        id: `gap021-stale-write-${isolatedRunId}`, runId: isolatedRunId,
+        type: "step.completed", occurredAt: new Date().toISOString(), stepId: "send",
+      }, ready.lease)).rejects.toThrow(/stale worker write rejected/i);
+      await expect(restartedStore.completeCapability(`${isolatedRunId}:send`, 1, {
+        output: { providerMessageId: "must-not-complete" }, summary: "Stale completion",
+      }, ready.lease)).rejects.toThrow(/stale capability completion rejected/i);
+
+      // Recovery is deliberately blocked at the uncertain external-effect boundary.
+      expect(await restartedWorker.claimNext()).toBeNull();
+      const effects = await pool.query<{ count: string }>(
+        "SELECT COUNT(*)::text AS count FROM gap021_provider_effects WHERE run_id=$1",
+        [isolatedRunId],
+      );
+      expect(effects.rows[0]?.count).toBe("1");
+      const journal = await restartedStore.listEvents(isolatedRunId);
+      expect(journal.some((item) => item.type === "recovery.blocked")).toBe(true);
+      expect(journal.some((item) => item.type === "run.recovered" && item.payload?.automaticRetry === false)).toBe(true);
+    } finally {
+      await pool.query("DELETE FROM gap021_provider_effects WHERE run_id=$1", [isolatedRunId]);
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
     }
   });
 
