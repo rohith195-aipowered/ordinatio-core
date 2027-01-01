@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PostgresExecutionStore } from "../src/db/postgres-execution-store.js";
 import { PostgresEvidenceStore } from "../src/db/postgres-evidence-store.js";
 import { PostgresCapabilityConcurrencyStore } from "../src/db/postgres-capability-concurrency-store.js";
@@ -8,6 +8,7 @@ import { PostgresExecutionOutboxStore } from "../src/db/postgres-execution-outbo
 import { PostgresRecoveryProjectionStore } from "../src/db/postgres-recovery-projection-store.js";
 import { PostgresOperatorActionLedger } from "../src/db/postgres-operator-action-ledger.js";
 import { createOperatorContext, OperatorRecoveryService } from "../src/core/operator-recovery.js";
+import { OperatorSagaResumeWorker } from "../src/core/operator-saga-resume-worker.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import { ProductionExecutionMonitor } from "../src/host/production-execution-monitor.js";
 import type { CapabilityRegistration } from "../src/core/capability-registry.js";
@@ -1844,6 +1845,66 @@ integration("PostgresExecutionStore integration", () => {
 
       const staleGeneration = { ...claim, claimGeneration: String(Number(claim.claimGeneration) + 1) };
       expect(await owningOutbox.acknowledgeOutbox(staleGeneration)).toBe(false);
+    } finally {
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
+    }
+  });
+
+
+  it("processes an accepted PostgreSQL operator saga-resume operation and persists a correlated completion", async () => {
+    const isolatedRunId = `gap020-saga-worker-${crypto.randomUUID()}`;
+    const operationId = crypto.randomUUID();
+    const idempotencyKey = crypto.randomUUID();
+    const isolatedRun: RunRecord = {
+      ...run, id: isolatedRunId, status: "interrupted",
+      objective: { ...run.objective, id: `obj-${isolatedRunId}` },
+    };
+    const ledger = new PostgresOperatorActionLedger("tenant-a");
+    try {
+      await store.saveRun(isolatedRun, {
+        id: `${isolatedRunId}-created`, runId: isolatedRunId, sequence: 1,
+        type: "run.created", occurredAt: isolatedRun.createdAt,
+      });
+      await store.appendRunEvent(isolatedRun, {
+        id: `${isolatedRunId}-saga-started`, runId: isolatedRunId,
+        type: "saga.started", occurredAt: new Date().toISOString(),
+        subject: { type: "saga", id: isolatedRunId },
+        payload: { operationId, trigger: "operator_reconciliation" },
+      });
+      const identity = {
+        idempotencyKey, actionType: "resume_saga" as const, principalId: "operator-a",
+        targetRunId: isolatedRunId, requestSchemaVersion: 1, requestHash: "d".repeat(64),
+      };
+      await store.withTransaction(async (client) => {
+        expect(await ledger.claim(client, identity)).toEqual({ kind: "claimed" });
+        await ledger.acceptOperation(client, idempotencyKey, operationId, {
+          status: 202, payload: { action: "resume_saga", operationId, runId: isolatedRunId, state: "accepted" },
+        });
+        await ledger.wakeOperationsForRun(client, isolatedRunId);
+      });
+      const resume = vi.fn(async () => {
+        await store.appendRunEvent(isolatedRun, {
+          id: `${isolatedRunId}-saga-completed`, runId: isolatedRunId,
+          type: "saga.completed", occurredAt: new Date().toISOString(),
+          subject: { type: "saga", id: isolatedRunId },
+          payload: { operationId, status: "compensated", compensatedStepIds: [], skippedReadOnlyStepIds: [] },
+        });
+        return { status: "compensated" as const, compensatedStepIds: [], skippedReadOnlyStepIds: [] };
+      });
+      const worker = new OperatorSagaResumeWorker(
+        store, ledger,
+        {} as ConstructorParameters<typeof OperatorSagaResumeWorker>[2],
+        "tenant-a", 5_000, resume as unknown as ConstructorParameters<typeof OperatorSagaResumeWorker>[5],
+      );
+      await expect(worker.processNext("gap020-operator-worker", 5)).resolves.toMatchObject([
+        { state: "completed", operationId, result: { status: "compensated" } },
+      ]);
+      const persisted = await store.withTransaction((client) => ledger.getOperation(client, operationId));
+      expect(persisted).toMatchObject({
+        state: "completed", operationResultStatus: 200,
+        operationResultPayload: { action: "resume_saga", operationId, sagaStatus: "compensated" },
+      });
+      expect(resume).toHaveBeenCalledOnce();
     } finally {
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
     }
