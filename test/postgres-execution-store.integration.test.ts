@@ -2050,7 +2050,7 @@ integration("PostgresExecutionStore integration", () => {
         const timeout = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`Crash worker did not become ready. ${stderr}`)); }, 10_000);
         child.stdout.on("data", (chunk: string) => {
           stdout += chunk;
-          const newline = stdout.indexOf("\\n");
+          const newline = stdout.indexOf("\n");
           if (newline < 0) return;
           clearTimeout(timeout);
           try {
