@@ -1804,6 +1804,51 @@ integration("PostgresExecutionStore integration", () => {
     }
   });
 
+
+  it("proves PostgreSQL outbox claim fencing, competing workers, projection reconstruction, sequence-gap rejection and duplicate delivery", async () => {
+    const isolatedRunId = `gap020-projection-${crypto.randomUUID()}`;
+    const isolatedRun: RunRecord = {
+      ...run, id: isolatedRunId,
+      objective: { ...run.objective, id: `obj-${isolatedRunId}` },
+    };
+    const outboxA = new PostgresExecutionOutboxStore(appPool, "tenant-a");
+    const outboxB = new PostgresExecutionOutboxStore(appPool, "tenant-a");
+    const projections = new PostgresRecoveryProjectionStore(appPool, "tenant-a");
+    try {
+      await store.saveRun(isolatedRun, {
+        id: `${isolatedRunId}-created`, runId: isolatedRunId, sequence: 1,
+        type: "run.created", occurredAt: isolatedRun.createdAt,
+      });
+      const [workerA, workerB] = await Promise.all([
+        outboxA.claimOutboxBatch("gap020-worker-a", 10, 10_000),
+        outboxB.claimOutboxBatch("gap020-worker-b", 10, 10_000),
+      ]);
+      expect(workerA.length + workerB.length).toBe(1);
+      const claim = workerA[0] ?? workerB[0]!;
+      expect(await projections.applyOutboxClaim(claim)).toBe("applied");
+      expect(await projections.applyOutboxClaim(claim)).toBe("duplicate");
+      const owningOutbox = claim.workerId === "gap020-worker-a" ? outboxA : outboxB;
+      expect(await owningOutbox.acknowledgeOutbox(claim)).toBe(true);
+      expect(await owningOutbox.acknowledgeOutbox(claim)).toBe(false);
+
+      const rebuilt = new PostgresRecoveryProjectionStore(appPool, "tenant-a");
+      const projection = await rebuilt.rebuildRunProjection(isolatedRunId);
+      expect(projection.summary.lastEventSequence).toBe(1);
+      expect(projection.summary.lastEventId).toBe(`${isolatedRunId}-created`);
+
+      const sequenceGap = {
+        ...claim,
+        event: { ...claim.event, id: `${isolatedRunId}-gap-event`, sequence: 3 },
+      };
+      await expect(rebuilt.applyOutboxClaim(sequenceGap)).rejects.toThrow(/journal bootstrap did not reach/i);
+
+      const staleGeneration = { ...claim, claimGeneration: String(Number(claim.claimGeneration) + 1) };
+      expect(await owningOutbox.acknowledgeOutbox(staleGeneration)).toBe(false);
+    } finally {
+      await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
+    }
+  });
+
   it("runs a governed host objective against PostgreSQL and reads it after host reconstruction with tenant isolation", async () => {
     const isolatedRunId = `gap015f-postgres-${crypto.randomUUID()}`;
     const isolatedObjectiveId = `gap015f-objective-${crypto.randomUUID()}`;
