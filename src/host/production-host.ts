@@ -51,7 +51,7 @@ export interface ProductionHost {
   gateway?: BudgetedIntelligenceModelGateway;
   /** Build an operator service only with an application-owned authorizer and verified operator contexts. */
   createOperatorRecoveryService(authorizer: OperatorAuthorizer): OperatorRecoveryService;
-  createOperatorSagaResumeWorker(options?: { workerId?: string; operationLeaseMs?: number }): OperatorSagaResumeWorker;
+  createOperatorSagaResumeWorker(options?: { operationLeaseMs?: number }): OperatorSagaResumeWorker;
   close(): Promise<void>;
 }
 
@@ -146,8 +146,6 @@ export async function startProductionHost(options: StartProductionHostOptions): 
           host.operatorSagaResumeDependencies,
           tenantId,
           workerOptions.operationLeaseMs ?? 60_000,
-          undefined,
-          workerOptions.workerId ?? config.workerId + ":operator-saga-resume",
         ),
       close,
     };
