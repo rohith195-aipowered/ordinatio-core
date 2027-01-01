@@ -1920,6 +1920,7 @@ integration("PostgresExecutionStore integration", () => {
       });
       expect(resume).toHaveBeenCalledOnce();
     } finally {
+      await pool.query("DELETE FROM ordinatio_operator_action_idempotency WHERE tenant_id=$1 AND target_run_id=$2", ["tenant-a", isolatedRunId]);
       await pool.query("DELETE FROM ordinatio_runs WHERE id=$1", [isolatedRunId]);
     }
   });
