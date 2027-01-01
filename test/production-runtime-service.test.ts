@@ -18,9 +18,16 @@ function runtimeFixture(overrides: {
   const onError = overrides.onError ?? vi.fn();
   const close = vi.fn().mockResolvedValue(undefined);
   const executeNext = vi.fn().mockResolvedValue(null);
+  const claimOutboxBatch = vi.fn().mockResolvedValue([]);
+  const evaluateEscalations = vi.fn().mockResolvedValue(0);
   const production = {
     host: { context: { tenantId, principalId: hostPrincipalId }, executeNext },
-    stores: { intake: { tenantId }, intakeReconciliation: { tenantId } },
+    stores: {
+      intake: { tenantId },
+      intakeReconciliation: { tenantId },
+      outbox: { tenantId, claimOutboxBatch },
+      recoveryProjections: { tenantId, evaluateEscalations },
+    },
     config: { workerId: "runtime-worker" },
     close,
   } as unknown as ProductionHost;
@@ -33,7 +40,7 @@ function runtimeFixture(overrides: {
       pollIntervalMs: 1000,
       onError,
     }),
-    runOnce, onError, close, executeNext,
+    runOnce, onError, close, executeNext, claimOutboxBatch, evaluateEscalations,
   };
 }
 
@@ -44,15 +51,19 @@ describe("ProductionRuntimeService", () => {
     expect(() => runtimeFixture({ principalId: "other-founder" })).toThrow(/verified production host identity/i);
   });
 
-  it("runs reconciliation on a bounded cadence and closes resources after graceful stop", async () => {
+  it("starts recovery projection and escalation supervision and shuts every loop down cleanly", async () => {
     vi.useFakeTimers();
     const fixture = runtimeFixture();
     fixture.service.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(fixture.runOnce).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(250);
-    expect(fixture.runOnce).toHaveBeenCalledTimes(2);
+    expect(fixture.claimOutboxBatch).toHaveBeenCalledTimes(1);
+    expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(1);
     await fixture.service.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fixture.runOnce).toHaveBeenCalledTimes(1);
+    expect(fixture.claimOutboxBatch).toHaveBeenCalledTimes(1);
+    expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(1);
     expect(fixture.close).toHaveBeenCalledTimes(1);
   });
 
@@ -71,6 +82,39 @@ describe("ProductionRuntimeService", () => {
     expect(runOnce).toHaveBeenCalledTimes(2);
     await fixture.service.stop();
     expect(fixture.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects recovery stores that are not bound to the verified tenant", () => {
+    expect(() => new ProductionRuntimeService({
+      production: {
+        host: { context: { tenantId: "tenant-a", principalId: "founder-a" } },
+        stores: {
+          intake: { tenantId: "tenant-a" },
+          intakeReconciliation: { tenantId: "tenant-a" },
+          outbox: { tenantId: "tenant-b" },
+          recoveryProjections: { tenantId: "tenant-a" },
+        },
+        config: { workerId: "runtime-worker" },
+        close: vi.fn(),
+      } as unknown as ProductionHost,
+      workflow: { scheduler: { runOnce: vi.fn() } } as unknown as ProductionIntakeWorkflow,
+      principal: { tenantId: "tenant-a", principalId: "founder-a" },
+      onError: vi.fn(),
+    })).toThrow(/stores must match the verified tenant/i);
+  });
+
+  it("reports escalation failures and continues evaluating on later ticks", async () => {
+    vi.useFakeTimers();
+    const fixture = runtimeFixture();
+    fixture.evaluateEscalations
+      .mockRejectedValueOnce(new Error("temporary escalation database failure"))
+      .mockResolvedValue(0);
+    fixture.service.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.onError).toHaveBeenCalledWith(expect.any(Error), "recovery_escalation");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.evaluateEscalations).toHaveBeenCalledTimes(2);
+    await fixture.service.stop();
   });
 
   it("does not restart after shutdown closes the production host", async () => {
