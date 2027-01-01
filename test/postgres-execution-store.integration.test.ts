@@ -2063,13 +2063,14 @@ integration("PostgresExecutionStore integration", () => {
         });
       });
 
-      child.kill("SIGKILL");
-      await new Promise<void>((resolve, reject) => {
+      const childExit = new Promise<void>((resolve, reject) => {
         child.once("exit", (code, signal) => {
           if (signal === "SIGKILL") resolve();
           else reject(new Error(`Expected SIGKILL, received code=${code}, signal=${signal}. ${stderr}`));
         });
       });
+      child.kill("SIGKILL");
+      await childExit;
 
       // Let the killed process's lease expire, then recover from a distinct runtime instance.
       await new Promise((resolve) => setTimeout(resolve, 1_150));
