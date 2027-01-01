@@ -3,8 +3,9 @@ import type { ProductionIntakeWorkflow } from "./production-intake-workflow.js";
 import type { ProductionHost } from "./production-host.js";
 import { ProductionExecutionWorker } from "./production-execution-worker.js";
 import { ProductionRecoveryProjectionWorker } from "./production-recovery-projection-worker.js";
+import { OperatorSagaResumeWorker } from "../core/operator-saga-resume-worker.js";
 
-export type ProductionRuntimeComponent = "execution_worker" | "intake_reconciliation" | "recovery_projection" | "recovery_escalation";
+export type ProductionRuntimeComponent = "execution_worker" | "intake_reconciliation" | "recovery_projection" | "recovery_escalation" | "operator_saga_resume";
 
 export interface ProductionRuntimeServiceOptions {
   production: ProductionHost;
@@ -18,6 +19,8 @@ export interface ProductionRuntimeServiceOptions {
   executionBatchSize?: number;
   projectionPollIntervalMs?: number;
   projectionBatchSize?: number;
+  operatorResumeIntervalMs?: number;
+  operatorResumeBatchSize?: number;
   onError(error: unknown, component: ProductionRuntimeComponent): void | Promise<void>;
 }
 
@@ -28,10 +31,15 @@ export class ProductionRuntimeService {
   private stopping = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private escalationTimer: ReturnType<typeof setTimeout> | null = null;
+  private operatorResumeTimer: ReturnType<typeof setTimeout> | null = null;
   private reconciliationLoop: Promise<void> | null = null;
   private escalationLoop: Promise<void> | null = null;
+  private operatorResumeLoop: Promise<void> | null = null;
   private readonly worker: ProductionExecutionWorker;
   private readonly projectionWorker: ProductionRecoveryProjectionWorker;
+  private readonly operatorResumeWorker: OperatorSagaResumeWorker;
+  private readonly operatorResumeIntervalMs: number;
+  private readonly operatorResumeBatchSize: number;
 
   constructor(private readonly options: ProductionRuntimeServiceOptions) {
     const { production, principal } = options;
@@ -53,6 +61,16 @@ export class ProductionRuntimeService {
         !Number.isSafeInteger(escalationBatchSize) || escalationBatchSize < 1 || escalationBatchSize > 1000) {
       throw new Error("Invalid reconciliation or escalation scheduling limits.");
     }
+    this.operatorResumeIntervalMs = options.operatorResumeIntervalMs ?? 1_000;
+    this.operatorResumeBatchSize = options.operatorResumeBatchSize ?? 10;
+    if (!Number.isSafeInteger(this.operatorResumeIntervalMs) || this.operatorResumeIntervalMs < 250 || this.operatorResumeIntervalMs > 300_000 ||
+        !Number.isSafeInteger(this.operatorResumeBatchSize) || this.operatorResumeBatchSize < 1 || this.operatorResumeBatchSize > 100) {
+      throw new Error("Invalid operator saga-resume scheduling limits.");
+    }
+    if (production.stores.operatorActions.tenantId !== principal.tenantId) {
+      throw new Error("Operator action ledger must match the verified tenant.");
+    }
+    this.operatorResumeWorker = production.createOperatorSagaResumeWorker();
     this.worker = new ProductionExecutionWorker({
       production, workerId: production.config.workerId,
       ...(options.pollIntervalMs === undefined ? {} : { pollIntervalMs: options.pollIntervalMs }),
@@ -78,6 +96,7 @@ export class ProductionRuntimeService {
     this.started = true;
     this.scheduleReconciliation(0);
     this.scheduleEscalation(0);
+    this.scheduleOperatorResume(0);
   }
 
   async stop(): Promise<void> {
@@ -86,13 +105,16 @@ export class ProductionRuntimeService {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.escalationTimer) clearTimeout(this.escalationTimer);
+    if (this.operatorResumeTimer) clearTimeout(this.operatorResumeTimer);
     this.timer = null;
     this.escalationTimer = null;
+    this.operatorResumeTimer = null;
     const stopResults = await Promise.allSettled([
       this.worker.stop(),
       this.projectionWorker.stop(),
       this.reconciliationLoop ?? Promise.resolve(),
       this.escalationLoop ?? Promise.resolve(),
+      this.operatorResumeLoop ?? Promise.resolve(),
     ]);
     const failedStop = stopResults.find((result) => result.status === "rejected");
     let stopFailure: unknown = failedStop?.status === "rejected" ? failedStop.reason : undefined;
@@ -116,6 +138,28 @@ export class ProductionRuntimeService {
     if (this.stopping) return;
     try { await this.options.workflow.scheduler.runOnce(this.options.principal); }
     catch (error) { try { await this.options.onError(error, "intake_reconciliation"); } catch { /* keep supervising */ } }
+  }
+
+  private scheduleOperatorResume(delay: number): void {
+    if (this.stopping) return;
+    this.operatorResumeTimer = setTimeout(() => {
+      this.operatorResumeLoop = this.runOperatorResumes().finally(() => {
+        this.operatorResumeLoop = null;
+        this.scheduleOperatorResume(this.operatorResumeIntervalMs);
+      });
+    }, delay);
+  }
+
+  private async runOperatorResumes(): Promise<void> {
+    if (this.stopping) return;
+    try {
+      await this.operatorResumeWorker.processNext(
+        this.options.production.config.workerId + ":operator-saga-resume",
+        this.operatorResumeBatchSize,
+      );
+    } catch (error) {
+      try { await this.options.onError(error, "operator_saga_resume"); } catch { /* keep supervising */ }
+    }
   }
 
   private scheduleEscalation(delay: number): void {

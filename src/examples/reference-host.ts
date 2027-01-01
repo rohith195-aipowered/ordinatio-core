@@ -209,6 +209,18 @@ export function createReferenceHost(options: ReferenceHostOptions) {
 
   return {
     context,
+    operatorSagaResumeDependencies: {
+      registry,
+      policyEngine: options.policyEngine,
+      approvalGate: options.approvalGate,
+      ...(options.leaseDurationMs !== undefined ? { leaseMs: options.leaseDurationMs } : {}),
+      ...(options.capabilityAdmissionStore ? { capabilityAdmissionStore: options.capabilityAdmissionStore } : {}),
+      ...(options.capabilityConcurrencyStore ? { capabilityConcurrencyStore: options.capabilityConcurrencyStore } : {}),
+      ...(options.capabilityAvailability ? { capabilityAvailability: async (tenantId: string, capability: import("../core/capability-registry.js").CapabilityRegistration) => {
+        if (tenantId !== context.tenantId) throw new Error("Capability availability tenant mismatch.");
+        return options.capabilityAvailability!(context, capability);
+      } } : {}),
+    },
     businessContextEnabled,
     ...(specialistCatalogue ? { catalogueVersion: specialistCatalogue.version } : {}),
 

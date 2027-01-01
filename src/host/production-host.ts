@@ -15,6 +15,7 @@ import { PostgresIntakeSubmissionReconciliationStore } from "../db/postgres-inta
 import { PostgresExecutionOutboxStore } from "../db/postgres-execution-outbox-store.js";
 import { PostgresRecoveryProjectionStore } from "../db/postgres-recovery-projection-store.js";
 import { PostgresOperatorActionLedger } from "../db/postgres-operator-action-ledger.js";
+import { OperatorSagaResumeWorker } from "../core/operator-saga-resume-worker.js";
 import type { IntelligenceBudgetPolicy, IntelligenceModelAdapter, BudgetedIntelligenceModelGateway } from "../intelligence/model-gateway.js";
 import { PostgresIntelligenceUsageStore } from "../db/postgres-intelligence-usage-store.js";
 import { createProductionIntelligence } from "./production-intelligence.js";
@@ -50,6 +51,7 @@ export interface ProductionHost {
   gateway?: BudgetedIntelligenceModelGateway;
   /** Build an operator service only with an application-owned authorizer and verified operator contexts. */
   createOperatorRecoveryService(authorizer: OperatorAuthorizer): OperatorRecoveryService;
+  createOperatorSagaResumeWorker(options?: { operationLeaseMs?: number }): OperatorSagaResumeWorker;
   close(): Promise<void>;
 }
 
@@ -137,6 +139,14 @@ export async function startProductionHost(options: StartProductionHostOptions): 
       ...(intelligence ? { gateway: intelligence.gateway } : {}),
       createOperatorRecoveryService: (authorizer) =>
         new OperatorRecoveryService(execution, operatorActions, authorizer, tenantId, recoveryProjections),
+      createOperatorSagaResumeWorker: (workerOptions = {}) =>
+        new OperatorSagaResumeWorker(
+          execution,
+          operatorActions,
+          host.operatorSagaResumeDependencies,
+          tenantId,
+          workerOptions.operationLeaseMs ?? 60_000,
+        ),
       close,
     };
   } catch (error) {
