@@ -1834,8 +1834,8 @@ integration("PostgresExecutionStore integration", () => {
 
       const rebuilt = new PostgresRecoveryProjectionStore(appPool, "tenant-a");
       const projection = await rebuilt.rebuildRunProjection(isolatedRunId);
-      expect(projection.summary.lastEventSequence).toBe(1);
-      expect(projection.summary.lastEventId).toBe(`${isolatedRunId}-created`);
+      expect(projection.lastEventSequence).toBe(1);
+      expect(projection.lastEventId).toBe(`${isolatedRunId}-created`);
 
       const sequenceGap = {
         ...claim,
