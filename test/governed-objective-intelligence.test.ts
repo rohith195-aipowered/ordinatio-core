@@ -116,7 +116,7 @@ function setup(options: {
   const evaluator: Evaluator = {
     async evaluate() {
       return options.multiSpecialist
-        ? { passed: true, satisfiedCriteria: ["Market evidence assembled", "Launch-readiness plan prepared"], unmetCriteria: [], explanation: "Both specialist tasks completed." }
+        ? { passed: true, satisfiedCriteria: ["Market evidence assembled", "Customer needs assessed", "Launch-readiness plan prepared"], unmetCriteria: [], explanation: "Both specialist workstreams completed." }
         : { passed: true, satisfiedCriteria: ["Market brief delivered"], unmetCriteria: [], explanation: "The research capability returned a brief." };
     },
   };
@@ -135,14 +135,24 @@ function setup(options: {
     ],
     planner,
     evaluator,
-    policyEngine: new StaticPolicyEngine([{
-      id: "research-grant",
-      principal: "founder-a",
-      capability: "research.brief",
-      permissions: ["research:read"],
-      maxRisk: "low",
-      allowedSideEffects: ["read_only"],
-    }]),
+    policyEngine: new StaticPolicyEngine([
+      {
+        id: "research-grant",
+        principal: "founder-a",
+        capability: "research.brief",
+        permissions: ["research:read"],
+        maxRisk: "low",
+        allowedSideEffects: ["read_only"],
+      },
+      ...(options.multiSpecialist ? [{
+        id: "operations-grant",
+        principal: "founder-a",
+        capability: "operations.launch_plan",
+        permissions: ["research:read"],
+        maxRisk: "low" as const,
+        allowedSideEffects: ["read_only" as const],
+      }] : []),
+    ]),
     approvalGate: { async requestApproval() { return { approved: true, approverId: "operator-a" }; } },
     authorizeOperator: async () => true,
   });
