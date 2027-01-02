@@ -373,4 +373,84 @@ describe("intelligence plan feasibility", () => {
     })).toThrow(/do not cover objective success criteria/);
   });
 
+
+  it("accepts a cross-specialist task graph with explicit dependency and complete objective coverage", () => {
+    const research = capability();
+    const operationsExecute = vi.fn(async () => ({ summary: "Operations plan prepared", output: { accepted: true } }));
+    const operationsCapability: CapabilityRegistration = {
+      ...research.registration,
+      id: "operations.launch_plan",
+      version: "1.0.0",
+      description: "Prepare a bounded launch-readiness plan from completed research.",
+      execute: operationsExecute,
+    };
+    const catalogue = new SpecialistCatalogue("1.1.0", [
+      specialist(),
+      specialist({
+        id: "business.operations",
+        version: "1.0.0",
+        domain: "Business Operations",
+        description: "Turns validated research into a bounded launch-readiness plan.",
+        capabilityBindings: [{ capabilityId: "operations.launch_plan", capabilityVersion: "1.0.0" }],
+      }),
+    ]);
+    const registry = new CapabilityRegistry([research.registration, operationsCapability]);
+    const enabledSpecialists = [
+      { specialistId: "research.strategy", specialistVersion: "1.0.0" },
+      { specialistId: "business.operations", specialistVersion: "1.0.0" },
+    ];
+    const result = assessIntelligencePlanFeasibility({
+      expectedObjectiveId: "objective-1",
+      catalogue,
+      capabilityRegistry: registry,
+      enabledSpecialists,
+      expectedCriteria: ["Market evidence assembled", "Launch-readiness plan prepared"],
+      proposal: {
+        schemaVersion: 1,
+        objectiveId: "objective-1",
+        rationale: "Use evidence gathering as an input to a separate launch-readiness workstream.",
+        tasks: [
+          {
+            id: "research",
+            specialistId: "research.strategy",
+            specialistVersion: "1.0.0",
+            description: "Assemble the market evidence needed for launch planning.",
+            capabilityId: "research.brief",
+            capabilityVersion: "1.2.0",
+            input: { topic: "Hyderabad home services market" },
+            dependsOn: [],
+            expectedEvidence: ["Source-linked market evidence"],
+            coversCriteria: ["Market evidence assembled"],
+          },
+          {
+            id: "launch-plan",
+            specialistId: "business.operations",
+            specialistVersion: "1.0.0",
+            description: "Prepare a launch-readiness plan using the completed market evidence.",
+            capabilityId: "operations.launch_plan",
+            capabilityVersion: "1.0.0",
+            input: { topic: "Launch readiness based on market evidence" },
+            dependsOn: ["research"],
+            expectedEvidence: ["Bounded launch-readiness plan"],
+            coversCriteria: ["Launch-readiness plan prepared"],
+          },
+        ],
+        assumptions: [],
+        unresolvedRisks: [],
+      },
+    });
+
+    expect(result.catalogueVersion).toBe("1.1.0");
+    expect(result.assignments).toMatchObject([
+      { taskId: "research", specialistId: "research.strategy", capabilityId: "research.brief" },
+      { taskId: "launch-plan", specialistId: "business.operations", capabilityId: "operations.launch_plan" },
+    ]);
+    expect(result.plan.steps).toMatchObject([
+      { id: "research", dependsOn: [] },
+      { id: "launch-plan", dependsOn: ["research"] },
+    ]);
+    expect(research.execute).not.toHaveBeenCalled();
+    expect(operationsExecute).not.toHaveBeenCalled();
+  });
+
 });
