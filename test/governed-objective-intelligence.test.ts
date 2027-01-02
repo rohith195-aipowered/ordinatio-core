@@ -40,17 +40,28 @@ function setup(options: {
   invalidProposal?: boolean;
   authorityInjection?: boolean;
   mutateContextDuringPlanning?: boolean;
+  multiSpecialist?: boolean;
 } = {}) {
   const store = new MemoryExecutionStore();
   const contextStore = new MemoryBusinessContextStore("tenant-a");
-  const catalogue = new SpecialistCatalogue("1.0.0", [{
-    id: "research.strategy",
-    version: "1.0.0",
-    domain: "Research & Strategy",
-    description: "Coordinates bounded research work.",
-    executionMode: "runtime_capability",
-    capabilityBindings: [{ capabilityId: "research.brief", capabilityVersion: "1.2.0" }],
-  }]);
+  const catalogue = new SpecialistCatalogue("1.1.0", [
+    {
+      id: "research.strategy",
+      version: "1.0.0",
+      domain: "Research & Strategy",
+      description: "Coordinates bounded research work.",
+      executionMode: "runtime_capability",
+      capabilityBindings: [{ capabilityId: "research.brief", capabilityVersion: "1.2.0" }],
+    },
+    ...(options.multiSpecialist ? [{
+      id: "business.operations",
+      version: "1.0.0",
+      domain: "Business Operations",
+      description: "Prepares a bounded launch-readiness plan.",
+      executionMode: "runtime_capability" as const,
+      capabilityBindings: [{ capabilityId: "operations.launch_plan", capabilityVersion: "1.0.0" }],
+    }] : []),
+  ]);
   const factPromise = contextStore.createFact({
     entityType: "business", entityId: "acme", key: "service_area", value: "Kokapet",
     source: { type: "user", reference: "onboarding:service-area" }, status: "verified",
@@ -82,10 +93,31 @@ function setup(options: {
       return { summary: "Research brief produced", output: { brief: `Research for ${input.topic as string}` }, usage: { costMicros: 1 } };
     },
   };
+  const operationsExecute = vi.fn(async () => ({
+    summary: "Launch-readiness plan prepared",
+    output: { accepted: true },
+    usage: { costMicros: 1 },
+  }));
+  const operationsCapability: CapabilityRegistration = {
+    ...capability,
+    id: "operations.launch_plan",
+    version: "1.0.0",
+    description: "Prepare a bounded launch-readiness plan.",
+    inputSchema: {
+      type: "object",
+      properties: { researchTaskId: { type: "string", minLength: 1 } },
+      required: ["researchTaskId"],
+      additionalProperties: false,
+    },
+    execute: operationsExecute,
+  };
+  const capabilities = options.multiSpecialist ? [capability, operationsCapability] : [capability];
   const planner: Planner = { createPlan: vi.fn(async () => { throw new Error("Default planner must not be invoked by governed submission."); }) };
   const evaluator: Evaluator = {
     async evaluate() {
-      return { passed: true, satisfiedCriteria: ["Market brief delivered"], unmetCriteria: [], explanation: "The research capability returned a brief." };
+      return options.multiSpecialist
+        ? { passed: true, satisfiedCriteria: ["Market evidence assembled", "Launch-readiness plan prepared"], unmetCriteria: [], explanation: "Both specialist tasks completed." }
+        : { passed: true, satisfiedCriteria: ["Market brief delivered"], unmetCriteria: [], explanation: "The research capability returned a brief." };
     },
   };
   const host = createReferenceHost({
@@ -95,9 +127,12 @@ function setup(options: {
     createStore: () => store,
     businessContextStore: contextStore,
     businessContextPermissions: async () => ["business.profile.read"],
-    capabilities: [capability],
+    capabilities,
     specialistCatalogue: catalogue,
-    enabledSpecialists: [{ specialistId: "research.strategy", specialistVersion: "1.0.0" }],
+    enabledSpecialists: [
+      { specialistId: "research.strategy", specialistVersion: "1.0.0" },
+      ...(options.multiSpecialist ? [{ specialistId: "business.operations", specialistVersion: "1.0.0" }] : []),
+    ],
     planner,
     evaluator,
     policyEngine: new StaticPolicyEngine([{
@@ -143,8 +178,12 @@ function setup(options: {
       }
       if (operation === "compose_objective") {
         return { output: {
-          description: "Prepare a verified market brief for a cleaning-service launch.",
-          successCriteria: ["Market brief delivered"],
+          description: options.multiSpecialist
+            ? "Assemble market evidence and prepare a launch-readiness plan for a cleaning-service launch."
+            : "Prepare a verified market brief for a cleaning-service launch.",
+          successCriteria: options.multiSpecialist
+            ? ["Market evidence assembled", "Launch-readiness plan prepared"]
+            : ["Market brief delivered"],
           constraints: ["Use synthetic business data"],
           context: { launchArea: "Hyderabad" },
           ...(options.authorityInjection ? { tenantId: "attacker-tenant", requestedBy: "attacker-principal" } : {}),
@@ -182,6 +221,38 @@ function setup(options: {
         }],
         assumptions: [],
         unresolvedRisks: [],
+      } : options.multiSpecialist ? {
+        schemaVersion: 1,
+        objectiveId: request.objectiveId,
+        rationale: "Gather market evidence before preparing a launch-readiness plan.",
+        tasks: [
+          {
+            id: "research",
+            specialistId: "research.strategy",
+            specialistVersion: "1.0.0",
+            description: "Assemble source-backed market evidence.",
+            capabilityId: "research.brief",
+            capabilityVersion: "1.2.0",
+            input: { topic: "Hyderabad cleaning services" },
+            dependsOn: [],
+            expectedEvidence: ["Source-linked market evidence"],
+            coversCriteria: ["Market evidence assembled"],
+          },
+          {
+            id: "launch-plan",
+            specialistId: "business.operations",
+            specialistVersion: "1.0.0",
+            description: "Prepare launch readiness from the completed research task.",
+            capabilityId: "operations.launch_plan",
+            capabilityVersion: "1.0.0",
+            input: { researchTaskId: "research" },
+            dependsOn: ["research"],
+            expectedEvidence: ["Bounded launch-readiness plan"],
+            coversCriteria: ["Launch-readiness plan prepared"],
+          },
+        ],
+        assumptions: [],
+        unresolvedRisks: ["Worker availability may constrain launch capacity."],
       } : {
         schemaVersion: 1,
         objectiveId: request.objectiveId,
@@ -219,7 +290,7 @@ function setup(options: {
     },
     createId: () => "objective-governed-1",
   });
-  return { host, service, usageStore, providerCalls, observedContextFacts, planner, store, contextStore, factPromise };
+  return { host, service, usageStore, providerCalls, observedContextFacts, planner, store, contextStore, factPromise, capabilityExecute: capability.execute, operationsExecute };
 }
 
 describe("GovernedObjectiveIntelligence", () => {
@@ -344,4 +415,56 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective"]);
     expect(await state.store.listEvents("objective-governed-1")).toEqual([]);
   });
+  it("submits a decomposed cross-specialist objective through Core without executing capabilities during planning", async () => {
+    const state = setup({ multiSpecialist: true });
+    await state.host.start();
+    const result = await state.service.process({
+      request: { message: "Validate a cleaning-service launch and prepare its launch plan.", conversationId: "conversation-multi-specialist" },
+      idempotencyKey: "turn-multi-specialist",
+    });
+    expect(result.status).toBe("submitted");
+    if (result.status !== "submitted") throw new Error("Expected cross-specialist governed submission.");
+    expect(result.assignments).toMatchObject([
+      { taskId: "research", specialistId: "research.strategy", capabilityId: "research.brief", coversCriteria: ["Market evidence assembled"] },
+      { taskId: "launch-plan", specialistId: "business.operations", capabilityId: "operations.launch_plan", coversCriteria: ["Launch-readiness plan prepared"] },
+    ]);
+    expect(result.run.objective.provenance).toMatchObject({
+      catalogueVersion: "1.1.0",
+      assignments: [
+        { specialistId: "research.strategy", specialistVersion: "1.0.0" },
+        { specialistId: "business.operations", specialistVersion: "1.0.0" },
+      ],
+    });
+    expect(result.run.steps.map((step) => ({ id: step.step.id, dependsOn: step.step.dependsOn }))).toEqual([
+      { id: "research", dependsOn: [] },
+      { id: "launch-plan", dependsOn: ["research"] },
+    ]);
+    expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective", "propose_plan"]);
+    expect(state.planner.createPlan).not.toHaveBeenCalled();
+    expect(state.capabilityExecute).not.toHaveBeenCalled();
+    expect(state.operationsExecute).not.toHaveBeenCalled();
+    expect(result.audit).toHaveLength(3);
+    expect((await state.store.listEvents(result.run.id)).map((event) => event.type)).toContain("policy.allowed");
+  });
+
+  it("returns a bounded safe diagnostic for an unsupported model assignment and creates no run", async () => {
+    const state = setup({ invalidProposal: true });
+    await state.host.start();
+    const result = await state.service.process({
+      request: { message: "Prepare a market brief.", conversationId: "conversation-safe-diagnostic" },
+      idempotencyKey: "turn-safe-diagnostic",
+    });
+    expect(result.status).toBe("blocked");
+    if (result.status !== "blocked") throw new Error("Expected rejected plan.");
+    expect(result.stage).toBe("feasibility");
+    expect(result.diagnostic).toEqual({
+      code: "unsupported_assignment",
+      message: "A proposed specialist or capability is unavailable or not enabled for this objective.",
+    });
+    expect(result.reason).not.toContain("research.missing");
+    expect(await state.store.listEvents("objective-governed-1")).toEqual([]);
+    expect(state.capabilityExecute).not.toHaveBeenCalled();
+    expect(state.operationsExecute).not.toHaveBeenCalled();
+  });
+
 });
