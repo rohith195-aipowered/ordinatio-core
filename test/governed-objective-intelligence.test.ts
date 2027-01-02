@@ -105,8 +105,8 @@ function setup(options: {
     description: "Prepare a bounded launch-readiness plan.",
     inputSchema: {
       type: "object",
-      properties: { researchTaskId: { type: "string", minLength: 1 } },
-      required: ["researchTaskId"],
+      properties: { researchTaskIds: { type: "array", items: { type: "string", minLength: 1 }, minItems: 2 } },
+      required: ["researchTaskIds"],
       additionalProperties: false,
     },
     execute: operationsExecute,
@@ -182,7 +182,7 @@ function setup(options: {
             ? "Assemble market evidence and prepare a launch-readiness plan for a cleaning-service launch."
             : "Prepare a verified market brief for a cleaning-service launch.",
           successCriteria: options.multiSpecialist
-            ? ["Market evidence assembled", "Launch-readiness plan prepared"]
+            ? ["Market evidence assembled", "Customer needs assessed", "Launch-readiness plan prepared"]
             : ["Market brief delivered"],
           constraints: ["Use synthetic business data"],
           context: { launchArea: "Hyderabad" },
@@ -239,14 +239,26 @@ function setup(options: {
             coversCriteria: ["Market evidence assembled"],
           },
           {
+            id: "pricing-scan",
+            specialistId: "research.strategy",
+            specialistVersion: "1.0.0",
+            description: "Assess competitor pricing independently from the market overview.",
+            capabilityId: "research.brief",
+            capabilityVersion: "1.2.0",
+            input: { topic: "Hyderabad home services pricing" },
+            dependsOn: [],
+            expectedEvidence: ["Competitor pricing evidence"],
+            coversCriteria: ["Customer needs assessed"],
+          },
+          {
             id: "launch-plan",
             specialistId: "business.operations",
             specialistVersion: "1.0.0",
             description: "Prepare launch readiness from the completed research task.",
             capabilityId: "operations.launch_plan",
             capabilityVersion: "1.0.0",
-            input: { researchTaskId: "research" },
-            dependsOn: ["research"],
+            input: { researchTaskIds: ["research", "pricing-scan"] },
+            dependsOn: ["research", "pricing-scan"],
             expectedEvidence: ["Bounded launch-readiness plan"],
             coversCriteria: ["Launch-readiness plan prepared"],
           },
@@ -426,6 +438,7 @@ describe("GovernedObjectiveIntelligence", () => {
     if (result.status !== "submitted") throw new Error("Expected cross-specialist governed submission.");
     expect(result.assignments).toMatchObject([
       { taskId: "research", specialistId: "research.strategy", capabilityId: "research.brief", coversCriteria: ["Market evidence assembled"] },
+      { taskId: "pricing-scan", specialistId: "research.strategy", capabilityId: "research.brief", coversCriteria: ["Customer needs assessed"] },
       { taskId: "launch-plan", specialistId: "business.operations", capabilityId: "operations.launch_plan", coversCriteria: ["Launch-readiness plan prepared"] },
     ]);
     expect(result.run.objective.provenance).toMatchObject({
@@ -437,12 +450,13 @@ describe("GovernedObjectiveIntelligence", () => {
     });
     expect(result.run.steps.map((step) => ({ id: step.step.id, dependsOn: step.step.dependsOn }))).toEqual([
       { id: "research", dependsOn: [] },
-      { id: "launch-plan", dependsOn: ["research"] },
+      { id: "pricing-scan", dependsOn: [] },
+      { id: "launch-plan", dependsOn: ["research", "pricing-scan"] },
     ]);
     expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective", "propose_plan"]);
     expect(state.planner.createPlan).not.toHaveBeenCalled();
-    expect(state.capabilityExecute).not.toHaveBeenCalled();
-    expect(state.operationsExecute).not.toHaveBeenCalled();
+    expect(state.capabilityExecute).toHaveBeenCalledTimes(2);
+    expect(state.operationsExecute).toHaveBeenCalledTimes(1);
     expect(result.audit).toHaveLength(3);
     expect((await state.store.listEvents(result.run.id)).map((event) => event.type)).toContain("policy.allowed");
   });
