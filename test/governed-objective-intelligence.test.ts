@@ -89,9 +89,11 @@ function setup(options: {
       required: ["brief"],
       additionalProperties: false,
     },
-    async execute(input) {
-      return { summary: "Research brief produced", output: { brief: `Research for ${input.topic as string}` }, usage: { costMicros: 1 } };
-    },
+    execute: vi.fn(async (input: Record<string, unknown>) => ({
+      summary: "Research brief produced",
+      output: { brief: `Research for ${input.topic as string}` },
+      usage: { costMicros: 1 },
+    })),
   };
   const operationsExecute = vi.fn(async () => ({
     summary: "Launch-readiness plan prepared",
@@ -107,6 +109,12 @@ function setup(options: {
       type: "object",
       properties: { researchTaskIds: { type: "array", items: { type: "string", minLength: 1 }, minItems: 2 } },
       required: ["researchTaskIds"],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: "object",
+      properties: { accepted: { type: "boolean" } },
+      required: ["accepted"],
       additionalProperties: false,
     },
     execute: operationsExecute,
