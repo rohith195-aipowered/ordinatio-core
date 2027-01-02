@@ -364,7 +364,7 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(result.contextFactsHash).toMatch(/^[a-f0-9]{64}$/);
     expect(result.run.objective.provenance).toMatchObject({
       source: "governed_intelligence",
-      catalogueVersion: "1.0.0",
+      catalogueVersion: "1.1.0",
       assignments: [{ specialistId: "research.strategy", coversCriteria: ["Market brief delivered"] }],
       unresolvedRisks: ["Worker availability may constrain launch capacity."],
       businessContextFactsHash: result.contextFactsHash,
@@ -445,7 +445,7 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(state.providerCalls).toEqual(["interpret_intent", "compose_objective"]);
     expect(await state.store.listEvents("objective-governed-1")).toEqual([]);
   });
-  it("submits a decomposed cross-specialist objective through Core without executing capabilities during planning", async () => {
+  it("submits decomposed cross-specialist work for execution only through Core", async () => {
     const state = setup({ multiSpecialist: true });
     await state.host.start();
     const result = await state.service.process({
@@ -462,6 +462,7 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(result.run.objective.provenance).toMatchObject({
       catalogueVersion: "1.1.0",
       assignments: [
+        { specialistId: "research.strategy", specialistVersion: "1.0.0" },
         { specialistId: "research.strategy", specialistVersion: "1.0.0" },
         { specialistId: "business.operations", specialistVersion: "1.0.0" },
       ],
