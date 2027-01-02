@@ -7,7 +7,7 @@ import type { Evaluator, Planner } from "../src/core/types.js";
 import { createReferenceHost } from "../src/examples/reference-host.js";
 import { SpecialistCatalogue } from "../src/intelligence/specialist-catalogue.js";
 import { BudgetedIntelligenceModelGateway, MemoryIntelligenceUsageStore, type IntelligenceBudgetPolicy, type IntelligenceModelAdapter } from "../src/intelligence/model-gateway.js";
-import { GovernedObjectiveIntelligence } from "../src/intelligence/governed-objective-intelligence.js";
+import { GovernedObjectiveIntelligence, classifyGovernedPlanningDiagnostic } from "../src/intelligence/governed-objective-intelligence.js";
 
 const budgetPolicy: IntelligenceBudgetPolicy = {
   policyId: "intelligence-test-v1",
@@ -479,6 +479,25 @@ describe("GovernedObjectiveIntelligence", () => {
     expect(await state.store.listEvents("objective-governed-1")).toEqual([]);
     expect(state.capabilityExecute).not.toHaveBeenCalled();
     expect(state.operationsExecute).not.toHaveBeenCalled();
+  });
+
+  it("classifies planning rejection causes into safe bounded diagnostics", () => {
+    const cases = [
+      ["Intelligence plan proposal must be a plain object.", "malformed_proposal"],
+      ["Specialist research.strategy@1.0.0 is not enabled for this tenant.", "unsupported_assignment"],
+      ["Task input does not match capability schema.", "capability_input_mismatch"],
+      ["Task launch depends on unknown task research-2.", "missing_dependency"],
+      ["Intelligence plan dependency cycle detected at task research.", "dependency_cycle"],
+      ["expectedEvidence must contain at least one item.", "missing_evidence"],
+      ["Plan tasks do not cover objective success criteria: launch.", "uncovered_success_criteria"],
+      ["assumptions[0] requires confirmation and cannot enter a feasible ready plan.", "unconfirmed_assumption"],
+    ] as const;
+    for (const [detail, code] of cases) {
+      const diagnostic = classifyGovernedPlanningDiagnostic(new Error(detail));
+      expect(diagnostic.code).toBe(code);
+      expect(diagnostic.message.length).toBeLessThan(180);
+      expect(diagnostic.message).not.toContain(detail);
+    }
   });
 
 });
