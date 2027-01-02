@@ -81,6 +81,22 @@ export type GovernedInterpretationResult =
   | { status: "interpreted"; correlationId: string; interpretation: IntentInterpretation; audit: GovernedModelAuditReference[] }
   | { status: "blocked"; correlationId: string; reason: string; audit: GovernedModelAuditReference[] };
 
+export type GovernedPlanningDiagnosticCode =
+  | "malformed_proposal"
+  | "unsupported_assignment"
+  | "capability_input_mismatch"
+  | "missing_dependency"
+  | "dependency_cycle"
+  | "missing_evidence"
+  | "uncovered_success_criteria"
+  | "unconfirmed_assumption"
+  | "infeasible_plan";
+
+export interface GovernedPlanningDiagnostic {
+  code: GovernedPlanningDiagnosticCode;
+  message: string;
+}
+
 export type GovernedObjectiveResult =
   | {
       status: "needs_clarification";
@@ -93,6 +109,7 @@ export type GovernedObjectiveResult =
       correlationId: string;
       stage: "interpretation" | "objective_composition" | "context_selection" | "planning" | "feasibility" | "core_submission";
       reason: string;
+      diagnostic?: GovernedPlanningDiagnostic;
       audit: GovernedModelAuditReference[];
     }
   | {
@@ -182,6 +199,36 @@ function validateObjectiveDraft(value: unknown): GovernedObjectiveDraft {
   return cloneAndFreezeJson(value) as unknown as GovernedObjectiveDraft;
 }
 
+function planningDiagnostic(error: unknown): GovernedPlanningDiagnostic {
+  const detail = error instanceof Error ? error.message : "";
+  const normalized = detail.toLowerCase();
+  if (/requires confirmation|requiresconfirmation/.test(normalized)) {
+    return { code: "unconfirmed_assumption", message: "The proposed plan relies on an assumption that requires founder confirmation." };
+  }
+  if (/dependency cycle/.test(normalized)) {
+    return { code: "dependency_cycle", message: "The proposed task dependencies contain a cycle. Revise the task order." };
+  }
+  if (/depends on unknown task|unknown task/.test(normalized)) {
+    return { code: "missing_dependency", message: "A task depends on a task that is not present in the proposed plan." };
+  }
+  if (/expectedevidence|evidence expectation/.test(normalized)) {
+    return { code: "missing_evidence", message: "One or more tasks do not define the evidence needed to assess their result." };
+  }
+  if (/do not cover objective success criteria|unknown objective criterion/.test(normalized)) {
+    return { code: "uncovered_success_criteria", message: "The proposed tasks do not cover every objective success criterion." };
+  }
+  if (/input.*schema|schema.*input|does not match.*schema|invalid.*input/.test(normalized)) {
+    return { code: "capability_input_mismatch", message: "A task's input does not match the registered capability contract." };
+  }
+  if (/not enabled|not present in catalogue|not bound to capability|not registered|planning_only/.test(normalized)) {
+    return { code: "unsupported_assignment", message: "A proposed specialist or capability is unavailable or not enabled for this objective." };
+  }
+  if (/must be|unsupported fields|invalid|plain object|schemaVersion/.test(normalized)) {
+    return { code: "malformed_proposal", message: "The proposed execution plan does not match the required planning contract." };
+  }
+  return { code: "infeasible_plan", message: "The proposed plan could not pass trusted feasibility checks." };
+}
+
 function blocked(
   correlationId: string,
   stage: Extract<GovernedObjectiveResult, { status: "blocked" }>["stage"],
@@ -197,7 +244,8 @@ function blocked(
     status: "blocked",
     correlationId,
     stage,
-    reason,
+    reason: stage === "feasibility" ? planningDiagnostic(error).message : reason,
+    ...(stage === "feasibility" ? { diagnostic: planningDiagnostic(error) } : {}),
     audit: [...audit],
   };
 }
