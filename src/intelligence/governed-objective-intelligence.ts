@@ -199,7 +199,7 @@ function validateObjectiveDraft(value: unknown): GovernedObjectiveDraft {
   return cloneAndFreezeJson(value) as unknown as GovernedObjectiveDraft;
 }
 
-function planningDiagnostic(error: unknown): GovernedPlanningDiagnostic {
+export function classifyGovernedPlanningDiagnostic(error: unknown): GovernedPlanningDiagnostic {
   const detail = error instanceof Error ? error.message : "";
   const normalized = detail.toLowerCase();
   if (/requires confirmation|requiresconfirmation/.test(normalized)) {
@@ -244,8 +244,8 @@ function blocked(
     status: "blocked",
     correlationId,
     stage,
-    reason: stage === "feasibility" ? planningDiagnostic(error).message : reason,
-    ...(stage === "feasibility" ? { diagnostic: planningDiagnostic(error) } : {}),
+    reason: stage === "feasibility" ? classifyGovernedPlanningDiagnostic(error).message : reason,
+    ...(stage === "feasibility" ? { diagnostic: classifyGovernedPlanningDiagnostic(error) } : {}),
     audit: [...audit],
   };
 }
